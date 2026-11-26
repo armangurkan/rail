@@ -7,11 +7,10 @@ use std::collections::BTreeSet;
 use rail_core::ops::{Action as MailAction, MAX_UNDO_ROWS, RowToken};
 use rail_core::provider::Mailbox;
 use rail_core::store::filter::Filter;
-use rail_core::store::view::ThreadKey;
 
 use super::header::thousands;
 use super::selection::Picked;
-use super::{MailScreen, Modal};
+use super::{Focus, MailScreen, Modal};
 use crate::tui::app::Effect;
 use crate::tui::data::{ReadError, ScopeChoice};
 use crate::tui::keys::Action;
@@ -191,8 +190,22 @@ impl MailScreen {
             return self.end_range();
         }
         self.actions.selection.clear();
-        self.bulk.more = false;
+        self.retire_selection_gesture();
         Vec::new()
+    }
+
+    /// Retire pending selection reads and range gestures when submitting a list action.
+    pub(super) fn begin_list_action(&mut self) -> bool {
+        if self.focus == Focus::Reader {
+            return false;
+        }
+        self.retire_selection_gesture();
+        true
+    }
+
+    fn retire_selection_gesture(&mut self) {
+        self.bulk = BulkState::default();
+        self.status.dismiss_selection();
     }
 
     /// `v`: anchor a range on the cursor thread, or end a mode already on. The lasting cue is
@@ -206,7 +219,8 @@ impl MailScreen {
             return Vec::new();
         };
         self.bulk.anchor = Some(thread_id);
-        self.status.notify("range from here", self.tick);
+        self.actions.selection.edited();
+        self.status.selection_notice("range from here", self.tick);
         Vec::new()
     }
 
@@ -245,14 +259,15 @@ impl MailScreen {
     fn say_full(&mut self) {
         let cap = thousands(u64::try_from(MAX_SELECTION).unwrap_or(u64::MAX));
         let text = format!("The selection holds at most {cap} threads.");
-        self.status.notify(text, self.tick);
+        self.status.selection_notice(text, self.tick);
     }
 
     /// `* a`: read every thread this mailbox and filter match, up to one over the cap, so the
     /// answer says whether more match. One read per press, the older one dropped by its `seq`.
     pub(super) fn select_all(&mut self) -> Vec<Effect> {
+        self.actions.selection.edited();
         let request = self.match_request();
-        self.status.notify("selecting…", self.tick);
+        self.status.selection_notice("selecting…", self.tick);
         vec![self.ctx.store.matching_targets(request, MAX_SELECTION + 1)]
     }
 
@@ -263,7 +278,7 @@ impl MailScreen {
     pub(super) fn matched(
         &mut self,
         seq: u64,
-        result: Result<Vec<(ThreadKey, i64, bool, bool)>, ReadError>,
+        result: Result<Vec<crate::tui::data::MatchedThread>, ReadError>,
     ) -> Vec<Effect> {
         if seq != self.bulk.latest_match || !self.still_shown(self.bulk.match_shown.as_ref()) {
             return Vec::new();
@@ -284,13 +299,14 @@ impl MailScreen {
         let over_the_cap = answer.len() > MAX_SELECTION;
         let targets: Vec<(i64, Picked)> = answer
             .into_iter()
-            .map(|(key, account_id, starred, unread)| {
+            .map(|(key, account_id, starred, unread, split_ref)| {
                 (
                     key.thread_id,
                     Picked {
                         account_id,
                         starred,
                         unread,
+                        split_ref,
                     },
                 )
             })
@@ -298,7 +314,8 @@ impl MailScreen {
         let truncated = self.actions.selection.add(&targets);
         self.bulk.more = over_the_cap || truncated;
         let count = thousands(u64::try_from(self.actions.selection.len()).unwrap_or(u64::MAX));
-        self.status.notify(format!("{count} selected"), self.tick);
+        self.status
+            .selection_notice(format!("{count} selected"), self.tick);
         // A selection change is not a store change: no re-read, so the flags the read
         // answered are the flags the selection keeps.
         Vec::new()
@@ -310,6 +327,7 @@ impl MailScreen {
         let Some(thread_id) = self.list.selected().map(|row| row.key.thread_id) else {
             return Vec::new();
         };
+        self.actions.selection.edited();
         let seq = self.next_seq();
         self.bulk.latest_sender = seq;
         self.bulk.sender_shown = Some(self.shown());

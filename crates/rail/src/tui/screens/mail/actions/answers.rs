@@ -52,7 +52,12 @@ fn left_out(call: &ApplyCall, error: &OpError) -> bool {
 /// A failed call's selected `threads` come back to the selection, if nothing was selected
 /// since (or an earlier failed call of the record already put its threads back).
 fn put_back(record: &mut LastAction, selection: &mut Selection, threads: &[i64]) {
-    put_back_threads(&record.selected, &mut record.restored, selection, threads);
+    put_back_threads(
+        &record.selected,
+        record.selection_revision,
+        selection,
+        threads,
+    );
 }
 
 impl MailScreen {
@@ -298,7 +303,7 @@ impl MailScreen {
                 (true, true, _) => "undone in part: some were already sent",
                 (true, false, _) => "too late to undo",
                 (false, _, Record::Pushed) => "kept on this computer",
-                (false, _, Record::Threads | Record::Sent) => "undone",
+                (false, _, Record::Threads | Record::Sent | Record::Split) => "undone",
             };
             self.status.notify(text, tick);
         } else if say_nothing && !last.undo_failed {

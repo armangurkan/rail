@@ -152,9 +152,10 @@ async fn a_four_digit_count_keeps_the_undo_hint_and_a_narrow_bar_cuts_the_count(
         account_id: 1,
         starred: false,
         unread: true,
+        split_ref: None,
     };
     let ids: Vec<i64> = (1_000..2_300).collect();
-    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked)).collect();
+    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked.clone())).collect();
     assert!(!f.screen.actions.selection.add(&targets));
     snooze_unanswered(&mut f).await;
     // Seven calls of up to 200; the last snoozed 34 of its 100, so 1,234 in all.
@@ -274,8 +275,9 @@ fn snoozed_selection(f: &mut Fixture, n: usize) -> Vec<i64> {
         account_id: 1,
         starred: false,
         unread: true,
+        split_ref: None,
     };
-    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked)).collect();
+    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked.clone())).collect();
     assert!(!f.screen.actions.selection.add(&targets));
     ids
 }
@@ -345,8 +347,9 @@ async fn an_older_returns_answer_is_not_counted() {
         account_id: 1,
         starred: false,
         unread: true,
+        split_ref: None,
     };
-    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked)).collect();
+    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked.clone())).collect();
     assert!(!f.screen.actions.selection.add(&targets));
     press(&mut f, KeyCode::Char('h')).await;
     let _unrun = f.screen.update(Msg::Key(key(KeyCode::Enter)));
@@ -477,6 +480,7 @@ fn three_calls(f: &mut Fixture) -> (Vec<i64>, Vec<i64>) {
         account_id,
         starred: false,
         unread: true,
+        split_ref: None,
     };
     let work: Vec<i64> = (1..=201).collect();
     let home = vec![1_001, 1_002];
@@ -517,7 +521,7 @@ async fn refused_threads_stay_left_out_when_the_snooze_took_some_whatever_answer
 }
 
 #[tokio::test]
-async fn an_older_returns_failed_call_gives_its_threads_back() {
+async fn an_older_returns_failure_keeps_a_resubmitted_selection_cleared() {
     let mut f = fixture(2).await;
     let ids = snoozed_selection(&mut f, 2);
     press(&mut f, KeyCode::Char('h')).await;
@@ -527,8 +531,9 @@ async fn an_older_returns_failed_call_gives_its_threads_back() {
         account_id: 1,
         starred: false,
         unread: true,
+        split_ref: None,
     };
-    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked)).collect();
+    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked.clone())).collect();
     assert!(!f.screen.actions.selection.add(&targets));
     press(&mut f, KeyCode::Char('h')).await;
     let _unrun = f.screen.update(Msg::Key(key(KeyCode::Enter)));
@@ -543,7 +548,10 @@ async fn an_older_returns_failed_call_gives_its_threads_back() {
         line.contains("Could not return to the inbox: the daemon said no"),
         "{line}"
     );
-    assert_eq!(selected_of(&f, 1), ids, "its threads are back");
+    assert!(
+        selected_of(&f, 1).is_empty(),
+        "the newer Return consumed these marks"
+    );
 }
 
 #[tokio::test]
@@ -591,8 +599,9 @@ async fn an_older_returns_answer_does_not_replace_a_newer_ones_error() {
         account_id: 1,
         starred: false,
         unread: true,
+        split_ref: None,
     };
-    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked)).collect();
+    let targets: Vec<(i64, Picked)> = ids.iter().map(|id| (*id, picked.clone())).collect();
     assert!(!f.screen.actions.selection.add(&targets));
     press(&mut f, KeyCode::Char('h')).await;
     let _unrun = f.screen.update(Msg::Key(key(KeyCode::Enter)));

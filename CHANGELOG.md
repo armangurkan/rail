@@ -8,6 +8,14 @@ All notable changes to Rail are recorded here. The format follows
 
 ### Added
 
+- **Optional split inboxes.** Open the command palette and choose **Enable split inboxes**
+  to select the accounts Jev may evaluate. Give each view a question, review why a
+  conversation appears there, or route it yourself. Manual choices take precedence.
+  Split views leave your provider's folders and labels alone. [Using split inboxes](docs/reading.md#split-inboxes)
+- **Teach me.** File a conversation once or teach Rail to recognize similar mail in the
+  same account and split. Mark several conversations to review them together. Local
+  learning runs in the background. The standard `rail` executable includes Jev
+  Question v3 and preserves the question version on existing filings.
 - **Arch Linux in the README.** The install section points to the community-maintained
   [`rail-bin`](https://aur.archlinux.org/packages/rail-bin) AUR package.
 - **A Nix flake.** `nix run github:vitosans/rail` runs Rail without installing it, `nix profile

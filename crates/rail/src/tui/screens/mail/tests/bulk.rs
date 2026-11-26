@@ -109,6 +109,7 @@ fn select(f: &mut Fixture, account_id: i64, ids: &[i64]) -> bool {
                     account_id,
                     starred: false,
                     unread: true,
+                    split_ref: None,
                 },
             )
         })
@@ -258,8 +259,11 @@ async fn a_capped_select_all_says_more_match() {
         f.screen.actions.selection.is_empty(),
         "the five real matches are cleared"
     );
+    assert!(!f.screen.status_line().contains("5 selected"));
+    // The canceled request is retired. Hold a fresh select-all to exercise its cap.
+    assert_eq!(f.screen.act(Action::ListSelectAll).len(), 1);
     // One more than the cap, newest first, as `Store::matching_targets` answers.
-    let answer: Vec<(ThreadKey, i64, bool, bool)> = (0..=MAX_SELECTION)
+    let answer: Vec<crate::tui::data::MatchedThread> = (0..=MAX_SELECTION)
         .map(|i| {
             let id = i64::try_from(MAX_SELECTION - i).unwrap() + 1;
             (
@@ -270,6 +274,7 @@ async fn a_capped_select_all_says_more_match() {
                 1,
                 false,
                 true,
+                None,
             )
         })
         .collect();
@@ -282,6 +287,7 @@ async fn a_capped_select_all_says_more_match() {
                     account_id: 1,
                     starred: false,
                     unread: true,
+                    split_ref: None,
                 },
             )
         })

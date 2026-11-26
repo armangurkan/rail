@@ -71,6 +71,12 @@ so an AI coding agent can help you set it up without ever seeing your secrets.
 
 - **Local first.** A unified inbox and per-account and per-label lists over a local store, kept
   current by a background daemon that can start at login.
+- **Split inboxes.** Give each view a question and Jev sorts incoming mail using the wording
+  built into `rail`. Open **Teach me**, select a split, and press `i` or `e` to include or
+  exclude this conversation once. Press `t` to teach Rail how to file similar mail in the
+  same account and split. You can also mark 2–32 conversations with `Space` and review
+  them together. The local learner updates in the background while you read.
+  [Split inboxes and Teach me](docs/reading.md#split-inboxes)
 - **A reader built for threads.** Opens on the newest message with the older ones as cards,
   folded quotes, numbered (clickable) links, and HTML mail drawn with its styles and pictures
   (remote pictures only when you ask).

@@ -20,6 +20,7 @@ use crate::tui::keys::Action;
 use crate::tui::modals::Command;
 
 mod answers;
+mod split_undo;
 
 /// Ticks the undo notice stays: `UNDO_GRACE` (10 s) at one tick per 250 ms.
 pub const UNDO_TICKS: usize = 40;
@@ -47,8 +48,8 @@ pub(super) struct LastAction {
     some_undone: bool,
     /// The targets that came from the selection, put back if a call fails.
     selected: Vec<(i64, Picked)>,
-    /// Some failed call already put its targets back.
-    restored: bool,
+    /// Selection version just after this action consumed its marks.
+    selection_revision: u64,
     /// Some call failed: its error stays on the bar while the others answer.
     failed: bool,
     /// Some undo was answered.
@@ -57,6 +58,8 @@ pub(super) struct LastAction {
     undo_failed: bool,
     /// What the record is: undoing a send reopens its review.
     kind: Record,
+    /// A split commit shares this record's order and pending-Undo intent.
+    split: Option<split_undo::SplitUndo>,
     /// What a snooze's answered calls snoozed, and left out (no mail in the inbox).
     snoozed: usize,
     left_out: usize,
@@ -72,6 +75,7 @@ enum Record {
     Threads,
     Sent,
     Pushed,
+    Split,
 }
 
 /// Counts and flags only: the record's thread ids and rows are not named.
@@ -96,7 +100,13 @@ impl fmt::Debug for LastAction {
 }
 
 impl LastAction {
-    fn new(seq: u64, count: usize, until: usize, selected: Vec<(i64, Picked)>) -> Self {
+    fn new(
+        seq: u64,
+        count: usize,
+        until: usize,
+        selected: Vec<(i64, Picked)>,
+        selection_revision: u64,
+    ) -> Self {
         Self {
             seq,
             rows: Vec::new(),
@@ -109,11 +119,12 @@ impl LastAction {
             too_late: false,
             some_undone: false,
             selected,
-            restored: false,
+            selection_revision,
             failed: false,
             undid: false,
             undo_failed: false,
             kind: Record::Threads,
+            split: None,
             snoozed: 0,
             left_out: 0,
             refused: Vec::new(),
@@ -164,24 +175,20 @@ pub(crate) fn verbs(action: &MailAction) -> (&'static str, &'static str) {
     }
 }
 
-/// After a failed call, the threads of `threads` among `selected` come back to the selection,
-/// if nothing was selected since (or an earlier failed call already put its threads back:
-/// `restored`).
+/// A failed call returns only the marks it owned, while the user's selection is still current.
 pub(super) fn put_back_threads(
     selected: &[(i64, Picked)],
-    restored: &mut bool,
+    revision: u64,
     selection: &mut Selection,
     threads: &[i64],
 ) {
-    if *restored || selection.is_empty() {
-        *restored = true;
+    if revision == selection.revision() {
         let threads: HashSet<i64> = threads.iter().copied().collect();
-        let back: Vec<(i64, Picked)> = selected
+        let back = selected
             .iter()
             .filter(|(id, _)| threads.contains(id))
-            .copied()
-            .collect();
-        selection.restore(&back);
+            .cloned();
+        selection.restore(revision, back);
     }
 }
 
@@ -240,6 +247,7 @@ impl MailScreen {
                         account_id: d.account_id,
                         starred: d.messages.iter().any(|m| m.is_starred),
                         unread: d.messages.iter().any(|m| !m.is_read),
+                        split_ref: d.split_ref.clone(),
                     };
                     vec![(d.thread_id, picked)]
                 })
@@ -332,19 +340,21 @@ impl MailScreen {
         let by_account = self.group_by_account(targets);
         self.actions.seq += 1;
         let seq = self.actions.seq;
+        let effects = self.dispatch(seq, by_account, action, (grace, snooze));
+        if effects.is_empty() {
+            return effects;
+        }
         if grace {
-            let from_selection = self.targets_are_selection(targets);
-            let selected = if from_selection {
-                targets.to_vec()
-            } else {
-                Vec::new()
-            };
-            let until = self.tick + UNDO_TICKS;
-            self.replace_last(LastAction::new(seq, targets.len(), until, selected));
-            if from_selection {
-                self.actions.selection.clear();
-                self.bulk.more = false;
-            }
+            let selected = self.take_mail_selection(targets);
+            let mut record = LastAction::new(
+                seq,
+                targets.len(),
+                self.tick + UNDO_TICKS,
+                selected,
+                self.actions.selection.revision(),
+            );
+            record.pending = effects.len();
+            self.replace_last(record);
         }
         let leaves = matches!(
             action,
@@ -355,14 +365,6 @@ impl MailScreen {
         } else {
             Vec::new()
         };
-        let effects = self.dispatch(seq, by_account, action, (grace, snooze));
-        if grace {
-            if effects.is_empty() {
-                self.actions.last = None;
-            } else if let Some(last) = self.actions.last.as_mut() {
-                last.pending = effects.len();
-            }
-        }
         closed.into_iter().chain(effects).collect()
     }
 
@@ -427,19 +429,33 @@ impl MailScreen {
         effects
     }
 
-    /// The targets are the list's selection (not the open thread or the cursor row).
-    pub(super) fn targets_are_selection(&self, targets: &[(i64, Picked)]) -> bool {
-        let selected = self.actions.selection.targets();
-        self.focus != Focus::Reader
-            && !selected.is_empty()
-            && selected
-                .iter()
-                .map(|(id, _)| id)
-                .eq(targets.iter().map(|(id, _)| id))
+    /// Save only submitted marks so a failed account or chunk can restore its rows.
+    pub(super) fn take_mail_selection(&mut self, targets: &[(i64, Picked)]) -> Vec<(i64, Picked)> {
+        if !self.begin_list_action() {
+            return Vec::new();
+        }
+        let selection = &mut self.actions.selection;
+        targets
+            .iter()
+            .filter(|(_, picked)| self.account_ids.contains(&Some(picked.account_id)))
+            .filter_map(|(id, p)| selection.take(*id, p.account_id, p.split_ref.as_ref()))
+            .collect()
     }
 
     /// `z`: take back the newest action. Calls still unanswered are undone as they answer.
     fn undo(&mut self) -> Vec<Effect> {
+        if self
+            .actions
+            .last
+            .as_ref()
+            .is_some_and(|last| last.kind == Record::Split)
+        {
+            return self.undo_split_action();
+        }
+        self.undo_mail_action()
+    }
+
+    fn undo_mail_action(&mut self) -> Vec<Effect> {
         let tick = self.tick;
         let Some(last) = self.actions.last.as_mut() else {
             self.status.notify("Nothing to undo.", tick);
@@ -460,7 +476,7 @@ impl MailScreen {
         let refused = std::mem::take(&mut last.refused);
         if !refused.is_empty() {
             let selection = &mut self.actions.selection;
-            put_back_threads(&last.selected, &mut last.restored, selection, &refused);
+            put_back_threads(&last.selected, last.selection_revision, selection, &refused);
         }
         let rows = std::mem::take(&mut last.rows);
         let waiting = last.pending > 0;
@@ -499,6 +515,7 @@ impl MailScreen {
             account_id: detail.account_id,
             starred: false,
             unread: true,
+            split_ref: detail.split_ref.clone(),
         };
         self.send_action(
             MailAction::Read { on: true },
@@ -587,7 +604,13 @@ impl MailScreen {
     fn draft_record(&mut self, row: RowToken, kind: Record, done: &str) {
         self.actions.seq += 1;
         let until = self.tick + UNDO_TICKS;
-        let mut last = LastAction::new(self.actions.seq, 1, until, Vec::new());
+        let mut last = LastAction::new(
+            self.actions.seq,
+            1,
+            until,
+            Vec::new(),
+            self.actions.selection.revision(),
+        );
         last.rows.push(row);
         last.kind = kind;
         self.replace_last(last);
