@@ -35,9 +35,7 @@ All notable changes to Rail are recorded here. The format follows
 
 ### Upgrading
 
-- Building Rail from source needs Rust 1.90 or newer (was 1.89). It already did in practice:
-  `quantette`, which inline pictures use since 0.10.0, requires 1.90, and the unchecked job
-  hid that. The release binaries are unaffected.
+- Building Rail from source now requires Rust 1.100.0 or newer.
 
 ## [0.10.3] - 2026-11-11
 
