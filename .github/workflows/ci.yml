@@ -76,8 +76,18 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Test coverage badge generator
+      - name: Test project scripts
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - name: Test GEPA qualification against local fixtures
+        run: |
+          python -m venv "$RUNNER_TEMP/rail-gepa-tests"
+          py="$RUNNER_TEMP/rail-gepa-tests/bin/python"
+          "$py" -m pip install --only-binary=:all: --no-deps --require-hashes \
+            -r scripts/gepa_qualification/requirements.txt
+          "$py" -B -m unittest discover -s scripts/gepa_qualification/tests
       - run: cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 80
       - name: Generate coverage badge
         run: |

@@ -14,6 +14,8 @@ __pycache__/
 # Logs and local scratch
 *.log
 .superpowers/
+/.serena/
+/.taskplane/
 
 # Nix build output and direnv state
 /result
@@ -37,6 +39,10 @@ Thumbs.db
 
 # Local design specs and plans (kept on disk, not in the repository)
 docs/superpowers/
+/docs/jev-split-inboxes/*.md
+/docs/jev-split-inboxes/agents/
+# The local study notebook links to private run logs. Its synthetic fixtures are shared.
+/docs/jev-split-inboxes/fixtures/gepa/qualification.md
 
 # Local architecture contracts and their drift reports (kept on disk, not in the repository)
 EGM.md
