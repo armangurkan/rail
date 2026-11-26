@@ -62,6 +62,28 @@ fn every_operation_name_is_unique_and_matches_its_marker() {
         SavedSearchRemove::NAME,
         AttachmentImage::NAME,
         ImageRemote::NAME,
+        SplitList::NAME,
+        SplitEnable::NAME,
+        SplitPut::NAME,
+        SplitDelete::NAME,
+        SplitReorder::NAME,
+        SplitRoute::NAME,
+        SplitRoutePreview::NAME,
+        SplitRulesList::NAME,
+        SplitRulesReset::NAME,
+        SplitTeachRead::NAME,
+        SplitTeachApply::NAME,
+        SplitTeachFeedback::NAME,
+        SplitTeachUndo::NAME,
+        SplitTeachBulkRead::NAME,
+        SplitTeachBulkApply::NAME,
+        SplitTeachBulkUndo::NAME,
+        SplitUndo::NAME,
+        SplitRetry::NAME,
+        SplitSetupBegin::NAME,
+        SplitSetupVerify::NAME,
+        SplitSetupCommit::NAME,
+        SplitSetupCancel::NAME,
     ];
     assert_eq!(markers, names::ALL);
     for internal in [Hello::NAME, DaemonInfoOp::NAME, DaemonStop::NAME] {
@@ -102,6 +124,9 @@ fn every_request_and_response_has_an_object_schema() {
         object_schemas::<AttachmentOpen>(),
         object_schemas::<AttachmentImage>(),
         object_schemas::<ImageRemote>(),
+        object_schemas::<SplitTeachBulkRead>(),
+        object_schemas::<SplitTeachBulkApply>(),
+        object_schemas::<SplitTeachBulkUndo>(),
     ];
     for (request, response) in all {
         assert_eq!(request["type"], "object", "{request}");

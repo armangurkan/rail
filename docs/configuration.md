@@ -278,6 +278,22 @@ and Rail's own terminal uses them. They are not offered over MCP: no agent tool 
 yet, so today the key is only recorded and reported (`rail doctor`, `rail_status`,
 `rail_accounts_list`).
 
+## Split inboxes
+
+**Enable split inboxes** in the palette guides you through account consent,
+credential storage and request limits. **Jev setup settings** reopens those
+controls. The `[split_inboxes]` configuration defaults to disabled, with no
+selected accounts or split definitions. Setup offers the OS keyring, a private
+file or 1Password for the credential.
+
+The default model is `jev-1.14.0`. Omitting `daily_request_limit` under
+`[split_inboxes]` gives you 100 requests per UTC day. To set a daily cap, enter
+a whole number from 1 to 10,000 in setup. To remove the cap, type `Unlimited`
+in setup or set `daily_request_limit = 0` in `config.toml`. Rail counts each
+attempt, including retries, in either mode. The provider bills usage separately.
+Use **Manage split inboxes** to review or edit your definitions.
+[Reading split inboxes](reading.md#split-inboxes)
+
 ## Tokens in 1Password
 
 With the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`, version 2) installed and

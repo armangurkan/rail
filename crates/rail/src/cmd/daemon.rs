@@ -78,7 +78,7 @@ pub fn describe(info: &DaemonInfo) -> String {
     let build = info
         .build
         .map_or_else(String::new, |build| format!(" (build {build})"));
-    format!(
+    let mut text = format!(
         "rail daemon running: pid {}, Rail {}{build}, protocol {}, {} pending, {} connected (including this one), socket {}",
         info.pid,
         info.version,
@@ -86,7 +86,33 @@ pub fn describe(info: &DaemonInfo) -> String {
         info.pending,
         info.clients,
         info.socket.display()
-    )
+    );
+    if let Some(job) = &info.last_split_training {
+        use std::fmt::Write as _;
+        let backend = match job.backend.as_str() {
+            "metal" => "Metal",
+            "vulkan" => "Vulkan",
+            "dx12" => "DirectX 12",
+            "cpu" => "CPU",
+            name => name,
+        };
+        let _ = write!(text, "\nLast Teach me update used {backend}");
+        if let Some(device) = &job.device_name {
+            let _ = write!(text, " on {device}");
+        }
+        let plural = if job.signed_examples == 1 { "" } else { "s" };
+        let _ = write!(text, " ({} signed example{plural}).", job.signed_examples);
+        if let Some(reason) = &job.fallback_reason {
+            match reason.as_str() {
+                "no_hardware" => text.push_str(" Rail found no usable hardware GPU."),
+                "device_error" => text.push_str(" The GPU could not complete this update."),
+                other => {
+                    let _ = write!(text, " CPU fallback ({other}).");
+                }
+            }
+        }
+    }
+    text
 }
 
 /// Stop a running daemon and wait until it has exited (it releases `daemon.lock` last, after
@@ -145,6 +171,7 @@ mod tests {
             started_at: 0,
             clients: 3,
             pending: 2,
+            last_split_training: None,
         };
         assert_eq!(
             describe(&info),
@@ -163,8 +190,29 @@ mod tests {
             started_at: 0,
             clients: 1,
             pending: 0,
+            last_split_training: None,
         };
         assert!(describe(&info).contains("Rail 0.1.0, protocol 1"));
+        let mut info = info;
+        info.last_split_training = Some(rail_core::ops::daemon::SplitTrainingStatus {
+            backend: "metal".into(),
+            device_name: Some("Apple M3 Max".into()),
+            fallback_reason: None,
+            signed_examples: 1,
+        });
+        assert!(
+            describe(&info)
+                .ends_with("Last Teach me update used Metal on Apple M3 Max (1 signed example).")
+        );
+        let job = info.last_split_training.as_mut().unwrap();
+        job.backend = "cpu".into();
+        job.device_name = None;
+        job.fallback_reason = Some("no_hardware".into());
+        job.signed_examples = 2;
+        assert!(
+            describe(&info)
+                .ends_with("used CPU (2 signed examples). Rail found no usable hardware GPU.")
+        );
     }
 
     #[test]

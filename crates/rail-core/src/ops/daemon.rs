@@ -120,6 +120,8 @@ pub struct DaemonInfo {
     pub clients: usize,
     /// Logins and consents waiting on a browser or saving.
     pub pending: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_split_training: Option<SplitTrainingStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

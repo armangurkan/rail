@@ -103,6 +103,26 @@ The per-account [`ai_send`](configuration.md#ai_send-what-an-ai-agent-may-do-wit
 policy will govern sending once send tools exist. See [the honest limit](mcp.md#the-honest-limit)
 for agents with shell access.
 
+## Jev split inboxes
+
+Enabling split inboxes authorizes classification for the accounts you select
+in setup. For eligible inbox conversations, Rail sends TypeSafe your split
+questions and bounded conversation details, including sender and recipient
+details, subjects, snippets and available cached plain text. Attachments,
+images, HTML and raw MIME stay out of the request. Rail uses the mail already
+cached for reading and does not fetch missing bodies for classification.
+
+When an evaluation already contains a complete conversation ending in incoming
+mail, Rail can include one factual question about the message's purpose in the
+same request. It uses the available space within the request limit and stores
+the answer locally. Teaching, undoing a lesson and applying lessons to other
+conversations run on your device.
+
+Choosing accounts for Jev is separate from permission to send mail through
+an AI agent. To stop new evaluations, choose **Disable split inboxes** in the
+palette. To change the accounts, choose **Jev setup settings**.
+[Split inbox controls](reading.md#split-inboxes)
+
 ## The daemon
 
 - It listens on a Unix socket in a directory only you can open (0700).
