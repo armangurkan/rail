@@ -1,6 +1,6 @@
 use rusqlite::{Connection, TransactionBehavior};
 
-use super::StoreError;
+use super::{StoreError, splits::view::count_projection};
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("migrations/0001_init.sql")),
@@ -76,8 +76,31 @@ pub(crate) fn migrate_up_to(conn: &mut Connection, target: i64) -> Result<(), St
             continue;
         }
         tracing::info!(version, "applying store migration");
+        if matches!(*version, 18 | 20)
+            && let Err(error) = count_projection::restore_before_fence_migration(&tx)
+        {
+            tracing::debug!(%error, "optional count trigger restoration deferred");
+        }
+        let count_shape = if matches!(*version, 16..=21) {
+            count_projection::budget_migration_shape(&tx).unwrap_or_else(|error| {
+                tracing::debug!(%error, "optional count publication could not be verified");
+                None
+            })
+        } else {
+            None
+        };
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", version)?;
+        if let Some(shape) = count_shape {
+            let result = if matches!(*version, 18 | 20) {
+                count_projection::finish_fence_migration(&tx, &shape, *version)
+            } else {
+                count_projection::finish_budget_migration(&tx, &shape)
+            };
+            if let Err(error) = result {
+                tracing::debug!(%error, "optional count publication will use normal restoration");
+            }
+        }
         tx.commit()?;
     }
     Ok(())

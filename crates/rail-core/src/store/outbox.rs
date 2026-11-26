@@ -608,6 +608,56 @@ pub(crate) fn recover(tx: &Transaction, account: i64) -> Result<Vec<OutboxId>, S
     Ok(ids.collect::<Result<_, _>>()?)
 }
 
+/// Resolve identities before outbox completion/deletion can erase their source rows.
+fn split_affected(
+    tx: &Transaction,
+    write: &OutboxWrite,
+) -> Result<(BTreeSet<i64>, BTreeSet<i64>), StoreError> {
+    let mut touched = BTreeSet::new();
+    let mut semantic = BTreeSet::new();
+    let rows = match write {
+        OutboxWrite::Enqueue(new) => {
+            touched.extend(&new.threads);
+            Vec::new()
+        }
+        OutboxWrite::Snooze(new) => {
+            touched.extend(&new.threads);
+            Vec::new()
+        }
+        OutboxWrite::Unsnooze { threads, .. } => {
+            touched.extend(threads);
+            Vec::new()
+        }
+        OutboxWrite::Complete { id, .. }
+        | OutboxWrite::Fail { id, .. }
+        | OutboxWrite::Retry { id, .. } => vec![*id],
+        OutboxWrite::Undo { rows } => rows.iter().map(|row| row.row).collect(),
+        _ => Vec::new(),
+    };
+    for id in rows {
+        if let Some(row) = one(tx, id)? {
+            touched.extend(row.thread_ids);
+            if matches!(write, OutboxWrite::Complete { .. })
+                && matches!(row.action, Action::Send { .. })
+            {
+                let source: Option<i64> = tx
+                    .query_row(
+                        "SELECT COALESCE(m.thread_id,t.id) FROM drafts d
+                    LEFT JOIN messages m ON m.account_id=d.account_id AND m.remote_id=d.source_remote_id
+                    LEFT JOIN threads t ON t.id=d.thread_id AND t.account_id=d.account_id
+                    WHERE d.id=?1 AND d.account_id=?2",
+                        rusqlite::params![row.draft_id, row.account_id],
+                        |row| row.get::<_, Option<i64>>(0),
+                    )
+                    .optional()?.flatten();
+                semantic.extend(source);
+            }
+        }
+    }
+    touched.extend(&semantic);
+    Ok((touched, semantic))
+}
+
 impl Store {
     /// One outbox write in one `IMMEDIATE` transaction.
     pub fn outbox_write(
@@ -618,6 +668,7 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (mut touched, semantic) = split_affected(&tx, write)?;
         let outcome = match write {
             OutboxWrite::Enqueue(new) => {
                 let (rows, applied) =
@@ -661,6 +712,13 @@ impl Store {
             } => snoozes::clear(&tx, *account_id, threads, now)?,
             OutboxWrite::Wake { account_id } => snoozes::wake(&tx, *account_id, now)?,
         };
+        if let OutboxOutcome::Woke { threads } = &outcome {
+            touched.extend(threads);
+        }
+        super::sync_write::refresh_splits(&tx, &touched, &semantic)?;
+        if self.count_projection_enabled {
+            super::splits::view::count_projection::foreground(&tx);
+        }
         tx.commit()?;
         Ok(outcome)
     }

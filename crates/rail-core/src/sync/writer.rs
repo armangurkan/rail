@@ -3,21 +3,32 @@
 //! fast provider waits for the disk; each batch commits in one transaction.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::batch::{Batch, BatchOutcome};
 use crate::auth::unix_now;
+use crate::config::AccountConfig;
 use crate::error::ErrorClass;
 use crate::ops::{ErrorCode, OpError};
 use crate::store::Store;
 use crate::store::outbox::{OutboxOutcome, OutboxWrite};
+use crate::store::splits::{SplitWrite, SplitWriteOutcome};
 
 /// Batches that may wait for the writer.
 pub const WRITER_QUEUE: usize = 4;
 
+// Other SQLite connections cannot signal the writer's mailbox. Leave the database
+// unlocked between bursts of optional count work so their busy handlers can acquire it.
+const COUNT_WORK_SLICE: Duration = Duration::from_millis(12);
+const COUNT_WRITE_GAP: Duration = Duration::from_millis(10);
+
 enum Job {
+    Accounts(
+        Vec<AccountConfig>,
+        oneshot::Sender<Result<Vec<i64>, OpError>>,
+    ),
     Batch(Box<Batch>, oneshot::Sender<Result<BatchOutcome, OpError>>),
     /// A write, stamped with the caller's time when it has one.
     Outbox(
@@ -25,12 +36,18 @@ enum Job {
         Option<i64>,
         oneshot::Sender<Result<OutboxOutcome, OpError>>,
     ),
+    Split(
+        Box<SplitWrite>,
+        i64,
+        oneshot::Sender<Result<SplitWriteOutcome, OpError>>,
+    ),
 }
 
 /// Where batches go. Cheap to clone; the writer ends once every handle is dropped.
 #[derive(Clone)]
 pub struct WriterHandle {
     jobs: mpsc::Sender<Job>,
+    changes: watch::Receiver<u64>,
 }
 
 /// Waits for the writer to end.
@@ -48,6 +65,26 @@ fn stopped() -> OpError {
 }
 
 impl WriterHandle {
+    /// Observe successful mail, outbox and local correction commits without message content.
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.clone()
+    }
+
+    /// Synchronize at most one hundred account rows, using the same writer as mail.
+    pub async fn sync_accounts(&self, accounts: Vec<AccountConfig>) -> Result<Vec<i64>, OpError> {
+        if accounts.len() > 100 {
+            return Err(OpError::invalid_input(
+                "account synchronization page is too large",
+            ));
+        }
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(Job::Accounts(accounts, reply))
+            .await
+            .map_err(|_| stopped())?;
+        answer.await.map_err(|_| stopped())?
+    }
+
     /// True once the writer thread is gone (it panicked, or it ended): every write fails.
     pub fn is_closed(&self) -> bool {
         self.jobs.is_closed()
@@ -77,6 +114,24 @@ impl WriterHandle {
         self.outbox_job(write, Some(now)).await
     }
 
+    /// Queue a split command on the same bounded channel as sync and outbox writes.
+    /// The caller's clock determines lease expiry, budgets and undo expiry.
+    ///
+    /// # Errors
+    /// A sanitized split operation error, or a permanent error if the writer stopped.
+    pub async fn split_at(
+        &self,
+        write: SplitWrite,
+        now: i64,
+    ) -> Result<SplitWriteOutcome, OpError> {
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(Job::Split(Box::new(write), now, reply))
+            .await
+            .map_err(|_| stopped())?;
+        answer.await.map_err(|_| stopped())?
+    }
+
     async fn outbox_job(
         &self,
         write: OutboxWrite,
@@ -100,8 +155,11 @@ impl WriterTask {
 }
 
 /// Commit one job and answer its sender.
-fn run_job(store: &mut Store, job: Job) {
+fn run_job(store: &mut Store, job: Job, changed: &watch::Sender<u64>) {
     match job {
+        Job::Accounts(accounts, reply) => {
+            let _ = reply.send(store.sync_account_rows(&accounts).map_err(OpError::from));
+        }
         Job::Batch(batch, reply) => {
             #[cfg(test)]
             if batch.panic_writer {
@@ -112,6 +170,9 @@ fn run_job(store: &mut Store, job: Job) {
             if let Err(error) = &outcome {
                 tracing::warn!(account = batch.account_id, error = %error.message, "a sync batch was rolled back");
             }
+            if outcome.is_ok() {
+                changed.send_modify(|revision| *revision = revision.wrapping_add(1));
+            }
             let _ = reply.send(outcome);
         }
         Job::Outbox(write, at, reply) => {
@@ -120,6 +181,19 @@ fn run_job(store: &mut Store, job: Job) {
                 .map_err(OpError::from);
             if let Err(error) = &outcome {
                 tracing::warn!(error = %error.message, "an outbox write was rolled back");
+            }
+            if outcome.is_ok() {
+                changed.send_modify(|revision| *revision = revision.wrapping_add(1));
+            }
+            let _ = reply.send(outcome);
+        }
+        Job::Split(write, now, reply) => {
+            let outcome = store.split_write(&write, now).map_err(OpError::from);
+            if let Err(error) = &outcome {
+                tracing::warn!(error = %error.message, "a split write was rolled back");
+            } else if write.notifies_on_commit() {
+                // Publish before answering, even when the caller has already disconnected.
+                changed.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
             let _ = reply.send(outcome);
         }
@@ -148,21 +222,114 @@ fn spawn(
     let mut store = Store::open(db)?;
     let (jobs, mut queue) = mpsc::channel::<Job>(WRITER_QUEUE);
     let (finished, done) = oneshot::channel();
+    let (events, changes) = watch::channel(0);
     std::thread::Builder::new()
         .name("rail-writer".into())
         .spawn(move || {
-            while let Some(job) = queue.blocking_recv() {
-                if let Some(permits) = &permits
-                    && permits.recv().is_err()
-                {
-                    break;
-                }
-                run_job(&mut store, job);
-            }
+            writer_loop(&mut store, &mut queue, &events, permits);
             let _ = finished.send(());
         })
         .map_err(|e| OpError::io(ErrorCode::Store, "starting the store writer", &e))?;
-    Ok((WriterHandle { jobs }, WriterTask { done }))
+    Ok((WriterHandle { jobs, changes }, WriterTask { done }))
+}
+
+fn writer_loop(
+    store: &mut Store,
+    queue: &mut mpsc::Receiver<Job>,
+    events: &watch::Sender<u64>,
+    permits: Option<std::sync::mpsc::Receiver<()>>,
+) {
+    // Between quanta a queued foreground job always wins. Previously used profiles
+    // also notice legacy config re-enablement while our own mailbox is asleep.
+    let mut more = true;
+    let mut timer = None;
+    let mut data_version = None;
+    let mut retry_busy = false;
+    let mut count_started = None;
+    let mut next_count = Instant::now();
+    loop {
+        let job = match queue.try_recv() {
+            Ok(job) => job,
+            Err(mpsc::error::TryRecvError::Disconnected) => break,
+            Err(mpsc::error::TryRecvError::Empty) if more && Instant::now() >= next_count => {
+                let started = *count_started.get_or_insert_with(Instant::now);
+                data_version = store
+                    .conn()
+                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                    .ok();
+                more = store.count_projection_step().unwrap_or_else(|error| {
+                    retry_busy = matches!(
+                        error.sqlite_error_code(),
+                        Some(
+                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                        )
+                    );
+                    tracing::debug!(%error,"optional count worker deferred");
+                    false
+                });
+                if !more {
+                    count_started = None;
+                } else if started.elapsed() >= COUNT_WORK_SLICE {
+                    next_count = Instant::now() + COUNT_WRITE_GAP;
+                    count_started = None;
+                }
+                continue;
+            }
+            Err(mpsc::error::TryRecvError::Empty)
+                if more || store.count_projection_watch || retry_busy =>
+            {
+                let delay = if more {
+                    next_count.saturating_duration_since(Instant::now())
+                } else {
+                    Duration::from_millis(250)
+                };
+                let timer = timer.get_or_insert_with(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                });
+                if let Ok(rt) = timer {
+                    match rt.block_on(async { tokio::time::timeout(delay, queue.recv()).await }) {
+                        Ok(Some(job)) => job,
+                        Ok(None) => break,
+                        Err(_) if more => continue,
+                        Err(_) => {
+                            let current = store
+                                .conn()
+                                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                                .ok();
+                            more = retry_busy || current != data_version;
+                            retry_busy = false;
+                            continue;
+                        }
+                    }
+                } else if more {
+                    // A timer initialization failure must not strand an unfinished scan.
+                    std::thread::sleep(delay);
+                    continue;
+                } else if let Some(job) = queue.blocking_recv() {
+                    job
+                } else {
+                    break;
+                }
+            }
+            Err(mpsc::error::TryRecvError::Empty) => {
+                let Some(job) = queue.blocking_recv() else {
+                    break;
+                };
+                job
+            }
+        };
+        count_started = None;
+        if let Some(permits) = &permits
+            && permits.recv().is_err()
+        {
+            break;
+        }
+        let configuration_finished = matches!(&job,Job::Split(write,_,_) if matches!(write.as_ref(),SplitWrite::FinishReconcile{..}));
+        run_job(store, job, events);
+        more |= configuration_finished || store.count_projection_enabled;
+    }
 }
 
 #[cfg(test)]

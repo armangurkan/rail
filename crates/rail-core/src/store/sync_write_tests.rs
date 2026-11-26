@@ -807,3 +807,93 @@ fn a_nested_folder_keeps_its_parent_even_when_listed_first() {
     store.apply(&flat, NOW).unwrap();
     assert_eq!(parent_of(&store, "child"), None, "moved to the top");
 }
+
+#[test]
+fn identical_folder_snapshot_only_rolls_up_threads_changed_by_the_batch() {
+    let mut store = store();
+    let mut batch = Batch {
+        folders: Some(vec![
+            RemoteFolder {
+                remote_id: "child".into(),
+                name: "Child".into(),
+                kind: FolderKind::Label,
+                parent: Some("INBOX".into()),
+            },
+            RemoteFolder {
+                remote_id: "INBOX".into(),
+                name: "Inbox".into(),
+                kind: FolderKind::Inbox,
+                parent: None,
+            },
+        ]),
+        upserts: vec![envelope("m1", "t1", DAY_MS), envelope("m2", "t2", DAY_MS)],
+        ..Batch::new(1)
+    };
+    store.apply(&batch, NOW).unwrap();
+    store.conn().execute_batch(
+        "INSERT INTO accounts (id,name,kind,address) VALUES (2,'other','gmail','other@example.com');
+         INSERT INTO folders (account_id,remote_id,name,kind) VALUES (2,'INBOX','Other','inbox');
+         CREATE TEMP TABLE rollup_visits (remote_id TEXT);
+         CREATE TEMP TRIGGER observe_rollup AFTER UPDATE OF message_count ON threads BEGIN
+           INSERT INTO rollup_visits VALUES (NEW.remote_id);
+         END;",
+    ).unwrap();
+    batch.upserts.clear();
+    batch.folders.as_mut().unwrap().reverse();
+    batch.state.cursor = Some(Some("folder-pass".into()));
+    store.apply(&batch, NOW).unwrap();
+    let visits = || {
+        store
+            .conn()
+            .query_row("SELECT count(*) FROM rollup_visits", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(visits(), 0);
+    assert_eq!(
+        store.sync_state(1).unwrap().cursor.as_deref(),
+        Some("folder-pass")
+    );
+
+    batch.relabels.push(Relabel {
+        remote_id: "m1".into(),
+        read: Some(true),
+        ..Relabel::default()
+    });
+    store.apply(&batch, NOW).unwrap();
+    let visited: String = store
+        .conn()
+        .query_row(
+            "SELECT group_concat(remote_id) FROM rollup_visits",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(visited, "t1");
+    assert_eq!(thread(&store, "t1").unwrap().1, 0);
+}
+
+#[test]
+fn duplicate_folder_ids_and_an_empty_snapshot_remove_stale_links() {
+    let mut store = store();
+    let mut message = envelope("m1", "t1", DAY_MS);
+    message.folders = vec!["INBOX".into(), "stale".into()];
+    store.apply(&upserts(vec![message]), NOW).unwrap();
+    let inbox = RemoteFolder {
+        remote_id: "INBOX".into(),
+        name: "INBOX".into(),
+        kind: FolderKind::Label,
+        parent: None,
+    };
+    let mut batch = Batch {
+        folders: Some(vec![inbox.clone(), inbox]),
+        ..Batch::new(1)
+    };
+    store.apply(&batch, NOW).unwrap();
+    assert_eq!(folders_of(&store, "m1"), ["INBOX"]);
+    batch.folders = Some(Vec::new());
+    store.apply(&batch, NOW).unwrap();
+    assert!(folders_of(&store, "m1").is_empty());
+    assert_eq!(ids(&store), ["m1"]);
+}

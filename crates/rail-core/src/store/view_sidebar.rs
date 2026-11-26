@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 
-use rusqlite::params;
+use rusqlite::{params, params_from_iter, types::Value};
 
 use super::filter::Filter;
 use super::snoozes::HELD;
-use super::view::{AccountFilter, IN_INBOX, MAX_SIDEBAR_FOLDERS, count, ids_json, int};
+use super::view::{
+    AccountFilter, IN_INBOX, MAX_SIDEBAR_FOLDERS, count, ids_json, int, sparse_inbox_condition,
+};
 use super::{Store, StoreError};
 
 /// An account's inbox: its threads and how many have unread mail.
@@ -79,14 +81,19 @@ impl Store {
             .map(|&id| Ok((id, self.drafts_count(&[id])?)))
             .collect::<Result<Vec<(i64, u64)>, StoreError>>()?;
         let drafts = drafts_by_account.iter().map(|(_, n)| n).sum();
+        let (inbox, values) = sparse_inbox_condition(self, &ids)?.unwrap_or_else(|| {
+            (
+                format!("t.account_id IN (SELECT value FROM json_each(?)) AND {IN_INBOX}"),
+                vec![Value::Text(ids.clone())],
+            )
+        });
         let sql = format!(
             "SELECT t.account_id, count(*), sum(t.unread_count > 0) FROM threads t
-             WHERE t.account_id IN (SELECT value FROM json_each(?1)) AND {IN_INBOX}
-             GROUP BY t.account_id"
+             WHERE {inbox} GROUP BY t.account_id"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let found: HashMap<i64, (u64, u64)> = stmt
-            .query_map(params![ids], |r| {
+            .query_map(params_from_iter(values), |r| {
                 Ok((r.get(0)?, (count(r.get(1)?), count(r.get(2)?))))
             })?
             .collect::<Result<_, _>>()?;

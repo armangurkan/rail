@@ -563,6 +563,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM outbox WHERE draft_id = ?1", [id])?;
         tx.execute("DELETE FROM drafts WHERE id = ?1", [id])?;
+        if self.count_projection_enabled {
+            super::splits::view::count_projection::foreground(&tx);
+        }
         tx.commit()?;
         Ok(())
     }

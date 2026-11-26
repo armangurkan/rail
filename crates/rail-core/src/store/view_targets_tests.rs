@@ -137,7 +137,7 @@ fn matching_targets_returns_keys_and_flags_only() {
 
     // The privacy assertion is on the projection: a `subject:` term legitimately puts
     // `m.subject` in the WHERE, so only the columns read are pinned.
-    let (base, values) = where_clause(&query);
+    let (base, values) = where_clause(&store, &query).unwrap();
     let (sql, _) = targets_statement(&base, &values, 10);
     let projection = sql
         .split("FROM threads t")

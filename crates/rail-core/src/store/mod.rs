@@ -39,6 +39,8 @@ mod snoozes_single_tests;
 mod snoozes_tests;
 #[cfg(test)]
 mod snoozes_view_tests;
+pub mod split_creation;
+pub mod splits;
 pub mod sync_read;
 mod sync_write;
 #[cfg(test)]
@@ -88,6 +90,8 @@ pub enum StoreError {
     },
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Split(#[from] splits::SplitStoreError),
     #[error(
         "database schema version {found} is newer than this build supports ({supported}); upgrade rail"
     )]
@@ -104,6 +108,7 @@ impl StoreError {
     /// than this build included.
     pub fn class(&self) -> ErrorClass {
         match self {
+            Self::Split(error) => error.class(),
             Self::Sqlite(e)
                 if matches!(
                     e.sqlite_error_code(),
@@ -127,6 +132,8 @@ pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Store {
     conn: Connection,
+    pub(crate) count_projection_enabled: bool,
+    pub(crate) count_projection_watch: bool,
 }
 
 impl Store {
@@ -162,7 +169,11 @@ impl Store {
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrations::migrate_up_to(&mut conn, version)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            count_projection_enabled: false,
+            count_projection_watch: false,
+        })
     }
 
     /// A connection that can only read, for the sync engine and search. The database must
@@ -182,7 +193,11 @@ impl Store {
                 expected: migrations::LATEST_VERSION,
             });
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            count_projection_enabled: false,
+            count_projection_watch: false,
+        })
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
@@ -191,11 +206,80 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         migrations::migrate(&mut conn)?;
-        Ok(Self { conn })
+        let mut store = Self::attached(conn);
+        if store.count_projection_watch
+            && let Err(error) = splits::view::count_projection::restore_on_open(&mut store.conn)
+        {
+            tracing::debug!(%error,"optional count schema repair deferred");
+        }
+        if store.count_projection_watch {
+            store.count_projection_enabled = !splits::view::count_projection::dormant(&store.conn);
+        }
+        Ok(store)
+    }
+
+    fn attached(conn: Connection) -> Self {
+        let count_projection_watch = splits::view::count_projection::installed(&conn);
+        let count_projection_enabled =
+            count_projection_watch && !splits::view::count_projection::dormant(&conn);
+        Self {
+            conn,
+            count_projection_enabled,
+            count_projection_watch,
+        }
     }
 
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Apply one split command on the existing writer connection in one transaction.
+    /// Successful budget pauses commit their state; errors roll back the whole command.
+    pub fn split_write(
+        &mut self,
+        write: &splits::SplitWrite,
+        now: i64,
+    ) -> Result<splits::SplitWriteOutcome, splits::SplitStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        #[cfg(any(test, feature = "test-gates"))]
+        let count_acquired = std::time::Instant::now();
+        let outcome = splits::apply(&tx, write, now)?;
+        let disabling = matches!(write,splits::SplitWrite::StartReconcile{snapshot}|splits::SplitWrite::BeginReconcile{snapshot}|splits::SplitWrite::Reconcile{snapshot} if !snapshot.enabled)
+            || matches!(&outcome,splits::SplitWriteOutcome::Finished(Some(state)) if !state.enabled);
+        let retired = disabling
+            && splits::view::count_projection::retire(&tx).unwrap_or_else(|error| {
+                tracing::debug!(%error,"optional count retirement deferred");
+                false
+            });
+        if self.count_projection_enabled {
+            splits::view::count_projection::foreground(&tx);
+        }
+        tx.commit()?;
+        #[cfg(any(test, feature = "test-gates"))]
+        splits::view::count_projection::timed(
+            match write {
+                splits::SplitWrite::StartReconcile { .. }
+                | splits::SplitWrite::BeginReconcile { .. } => "begin",
+                splits::SplitWrite::ReconcilePage { .. } => "reconcile_page",
+                splits::SplitWrite::FinishReconcile { .. } => "finish",
+                _ => "split",
+            },
+            count_acquired,
+        );
+        self.count_projection_watch |= retired;
+        if disabling
+            || matches!(
+                write,
+                splits::SplitWrite::StartReconcile { .. }
+                    | splits::SplitWrite::BeginReconcile { .. }
+                    | splits::SplitWrite::SuspendProjection
+            )
+        {
+            self.count_projection_enabled = false;
+        }
+        Ok(outcome)
     }
 
     /// Hand the connection back; used by tests and by the Phase 2 writer actor.
@@ -566,7 +650,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, migrations::LATEST_VERSION);
-        let store = Store { conn };
+        let store = Store::attached(conn);
         let state = store.sync_state(1).unwrap();
         assert_eq!(state.backfill_before, Some(1_700_000_000_000));
         assert_eq!(state.backfill_cursor.as_deref(), Some("42"));

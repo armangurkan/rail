@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params, types::Type};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, types::Type};
 
 use super::{Store, StoreError};
 use crate::config::{AccountConfig, AccountKind, Config, FolderModel};
@@ -35,19 +35,40 @@ impl Store {
 
     /// Insert or update by address. Addresses are stored lowercase.
     pub fn upsert_account(&self, account: &AccountConfig) -> Result<i64, StoreError> {
-        let address = account.address.to_ascii_lowercase();
-        self.conn.execute(
-            "INSERT INTO accounts (name, kind, address, color) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(address) DO UPDATE SET
-               name = excluded.name, kind = excluded.kind, color = excluded.color",
-            params![account.name, account.kind.as_str(), address, account.color],
-        )?;
-        let id = self.conn.query_row(
-            "SELECT id FROM accounts WHERE address = ?1",
-            params![address],
-            |r| r.get(0),
-        )?;
-        Ok(id)
+        upsert(&self.conn, account)
+    }
+
+    /// Synchronize one bounded config page through the daemon's existing writer.
+    /// Account names participate in split filters, so changed names withdraw publication.
+    pub(crate) fn sync_account_rows(
+        &mut self,
+        accounts: &[AccountConfig],
+    ) -> Result<Vec<i64>, StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let changed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE address=?1
+                 AND (name IS NOT ?2 OR kind IS NOT ?3))",
+                params![
+                    account.address.to_ascii_lowercase(),
+                    account.name,
+                    account.kind.as_str()
+                ],
+                |row| row.get(0),
+            )?;
+            ids.push(upsert(&tx, account)?);
+            if changed {
+                tx.execute("UPDATE split_runtime SET ready=0 WHERE singleton=1", [])?;
+            }
+        }
+        if self.count_projection_enabled {
+            super::splits::view::count_projection::foreground(&tx);
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     pub fn list_accounts(&self) -> Result<Vec<AccountRow>, StoreError> {
@@ -81,6 +102,22 @@ impl Store {
             .map(|a| self.upsert_account(a))
             .collect()
     }
+}
+
+fn upsert(conn: &Connection, account: &AccountConfig) -> Result<i64, StoreError> {
+    let address = account.address.to_ascii_lowercase();
+    conn.execute(
+        "INSERT INTO accounts (name, kind, address, color) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(address) DO UPDATE SET
+               name = excluded.name, kind = excluded.kind, color = excluded.color",
+        params![account.name, account.kind.as_str(), address, account.color],
+    )?;
+    let id = conn.query_row(
+        "SELECT id FROM accounts WHERE address = ?1",
+        params![address],
+        |r| r.get(0),
+    )?;
+    Ok(id)
 }
 
 #[cfg(test)]

@@ -57,32 +57,55 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let account = batch.account_id;
+        #[cfg(any(test, feature = "test-gates"))]
+        let count_acquired = std::time::Instant::now();
         let mut touched = BTreeSet::new();
+        let mut folder_touched = BTreeSet::new();
+        let mut semantic = BTreeSet::new();
         let mut outcome = BatchOutcome::default();
-        if let Some(folders) = &batch.folders {
+        if let Some(folders) = &batch.folders
+            && !folders_match(&tx, account, folders)?
+        {
+            folder_threads(&tx, account, &mut folder_touched)?;
             replace_folders(&tx, account, folders)?;
         }
         for envelope in &batch.upserts {
+            let changed = envelope_changed(&tx, account, envelope)?;
+            let old = message_row(&tx, account, &envelope.remote_id)?;
             upsert(&tx, account, envelope, batch.origin, now, &mut touched)?;
+            if changed {
+                semantic.extend(old.map(|(_, thread)| thread));
+                semantic.extend(
+                    message_row(&tx, account, &envelope.remote_id)?.map(|(_, thread)| thread),
+                );
+            }
         }
         outcome.upserted = batch.upserts.len();
         for change in &batch.relabels {
             relabel(&tx, account, change, &mut touched)?;
         }
-        outcome.deleted = delete(&tx, account, &batch.deletes, &mut touched)?;
+        outcome.deleted = delete(&tx, account, &batch.deletes, &mut semantic)?;
+        touched.extend(&semantic);
         // What the server said about these threads settles their failed actions (a body
         // fetched for the reader, a sweep or a prune does not).
         outcome.failed_cleared = super::outbox::clear_failed(&tx, account, &touched)?;
+        // Folder metadata affects local rollups and split eligibility, but contains
+        // no server message state that could settle a failed action.
+        touched.extend(folder_touched);
         for (id, body) in &batch.bodies {
+            if body_changed(&tx, account, id, body)? {
+                semantic.extend(message_row(&tx, account, id)?.map(|(_, thread)| thread));
+            }
             store_body(&tx, account, id, body, now, &mut touched)?;
         }
         mark_searched(&tx, account, &batch.searched, now)?;
         if let Some(sweep) = batch.sweep {
-            outcome.swept = sweep_unseen(&tx, account, sweep, &mut touched)?;
+            outcome.swept = sweep_unseen(&tx, account, sweep, &mut semantic)?;
         }
         if let Some(prune) = batch.prune {
-            outcome.pruned = prune_old(&tx, account, prune, &mut touched)?;
+            outcome.pruned = prune_old(&tx, account, prune, &mut semantic)?;
         }
+        touched.extend(&semantic);
         // Before the waiting actions are applied again: a snooze's own archive never hides it.
         outcome.snoozes_due = incoming_snoozes(&tx, batch, now)?;
         // The conflict rule: actions still waiting for Gmail stay on top of what it said.
@@ -91,14 +114,133 @@ impl Store {
         rollup::refresh(&tx, &touched)?;
         // A thread the rollup deleted leaves the outbox before its rowid can be reused.
         super::apply_local::forget_threads(&tx, &touched)?;
+        refresh_splits(&tx, &touched, &semantic)?;
         update_state(&tx, account, &batch.state)?;
         #[cfg(test)]
         if batch.poison {
             return Err(StoreError::Sqlite(rusqlite::Error::InvalidQuery));
         }
+        if self.count_projection_enabled {
+            super::splits::view::count_projection::foreground(&tx);
+        }
         tx.commit()?;
+        #[cfg(any(test, feature = "test-gates"))]
+        super::splits::view::count_projection::timed("sync", count_acquired);
         Ok(outcome)
     }
+}
+
+/// Each sync pass supplies its folder snapshot. Only changed metadata can invalidate
+/// every folder-linked thread, so compare the account's folders before visiting its mail.
+fn folders_match(
+    tx: &Transaction,
+    account: i64,
+    folders: &[RemoteFolder],
+) -> Result<bool, StoreError> {
+    let count: i64 = tx.query_row(
+        "SELECT count(*) FROM folders WHERE account_id = ?1",
+        [account],
+        |row| row.get(0),
+    )?;
+    if usize::try_from(count) != Ok(folders.len()) {
+        return Ok(false);
+    }
+    let mut matches = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM folders f
+         WHERE f.account_id = ?1 AND f.remote_id = ?2 AND f.name = ?3 AND f.kind = ?4
+         AND ((?5 IS NULL AND f.parent_id IS NULL) OR f.parent_id =
+              (SELECT id FROM folders WHERE account_id = ?1 AND remote_id = ?5)))",
+    )?;
+    let mut seen = HashSet::with_capacity(folders.len());
+    for folder in folders {
+        if !seen.insert(&folder.remote_id) {
+            return Ok(false);
+        }
+        let same: bool = matches.query_row(
+            params![
+                account,
+                folder.remote_id,
+                folder.name,
+                folder.kind.as_str(),
+                folder.parent
+            ],
+            |row| row.get(0),
+        )?;
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn folder_threads(
+    tx: &Transaction,
+    account: i64,
+    ids: &mut BTreeSet<i64>,
+) -> Result<(), StoreError> {
+    let mut statement = tx.prepare(
+        "SELECT DISTINCT m.thread_id FROM messages m
+        JOIN message_folders mf ON mf.message_id=m.id WHERE m.account_id=?1",
+    )?;
+    for id in statement.query_map([account], |row| row.get::<_, i64>(0))? {
+        ids.insert(id?);
+    }
+    Ok(())
+}
+
+fn envelope_changed(tx: &Transaction, account: i64, env: &Envelope) -> Result<bool, StoreError> {
+    let same: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages m
+        JOIN threads t ON t.id=m.thread_id WHERE m.account_id=?1 AND m.remote_id=?2
+        AND t.remote_id=?3 AND m.from_json=?4 AND m.to_json=?5 AND m.cc_json=?6
+        AND m.subject IS ?7 AND m.date IS ?8 AND m.internal_date=?9
+        AND m.snippet IS ?10 AND m.is_draft=?11)",
+        params![
+            account,
+            env.remote_id,
+            env.thread_id,
+            json(&env.from),
+            json(&env.to),
+            json(&env.cc),
+            env.subject,
+            env.date,
+            env.internal_date,
+            env.snippet,
+            env.is_draft
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(!same)
+}
+
+fn body_changed(
+    tx: &Transaction,
+    account: i64,
+    remote: &str,
+    body: &Body,
+) -> Result<bool, StoreError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM messages WHERE account_id=?1 AND remote_id=?2
+        AND (body_text IS NOT ?3 OR body_fetched_at IS NULL))",
+        params![account, remote, body.text],
+        |row| row.get(0),
+    )?)
+}
+
+pub(super) fn refresh_splits(
+    tx: &Transaction,
+    touched: &BTreeSet<i64>,
+    semantic: &BTreeSet<i64>,
+) -> Result<(), StoreError> {
+    let semantic_ids: Vec<_> = semantic.iter().copied().collect();
+    for page in semantic_ids.chunks(100) {
+        super::splits::mark_dirty(tx, page, super::splits::DirtyReason::Semantic)?;
+    }
+    let metadata: Vec<_> = touched.difference(semantic).copied().collect();
+    for page in metadata.chunks(100) {
+        super::splits::mark_dirty(tx, page, super::splits::DirtyReason::Eligibility)?;
+    }
+    Ok(())
 }
 
 /// Mail the batch put in the inbox brings a snoozed thread back early: how many snoozes that

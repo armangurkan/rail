@@ -99,6 +99,7 @@ mod tests {
 
     fn row(id: i64, account: i64, unread: u32, starred: bool) -> ThreadRow {
         ThreadRow {
+            split_ref: None,
             key: ThreadKey {
                 last_date: id,
                 thread_id: id,
