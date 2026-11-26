@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use crossterm::cursor::Show;
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -41,7 +42,23 @@ pub fn suspend() -> io::Result<()> {
 /// frame repaints in full.
 pub fn resume() -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)
+    enter_screen(&mut io::stdout())
+}
+
+fn enter_screen(out: &mut impl Write) -> io::Result<()> {
+    execute!(out, DisableBracketedPaste, EnterAlternateScreen)
+}
+
+pub fn set_bracketed_paste(enabled: bool) -> io::Result<()> {
+    write_paste_mode(&mut io::stdout(), enabled)
+}
+
+fn write_paste_mode(out: &mut impl Write, enabled: bool) -> io::Result<()> {
+    if enabled {
+        execute!(out, EnableBracketedPaste)
+    } else {
+        execute!(out, DisableBracketedPaste)
+    }
 }
 
 /// Enter raw mode and the alternate screen. The guard exists before the alternate screen
@@ -52,7 +69,7 @@ pub fn enter() -> io::Result<Tui> {
     activate_after(hook_state(), restored.clone(), move || {
         enable_raw_mode()?;
         let guard = TerminalGuard::new(io::stdout(), restored);
-        execute!(io::stdout(), EnterAlternateScreen)?;
+        enter_screen(&mut io::stdout())?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
         Ok(Tui {
             terminal,
@@ -116,6 +133,7 @@ impl<W: Write> Drop for TerminalGuard<W> {
 /// to go, and each step is attempted even if an earlier one failed. Disabling raw mode is a
 /// no-op when this process never enabled it.
 fn restore(out: &mut impl Write) {
+    let _ = write_paste_mode(out, false);
     let _ = disable_raw_mode();
     let _ = execute!(out, LeaveAlternateScreen, Show);
 }
@@ -273,10 +291,47 @@ mod tests {
     }
 
     #[test]
+    fn split_paste_entry_resets_inherited_mode_before_entering_screen() {
+        let mut buf = SharedBuf::default();
+        enter_screen(&mut buf).unwrap();
+        assert_eq!(written(&buf), "\x1b[?2004l\x1b[?1049h");
+    }
+
+    #[test]
+    fn split_paste_mode_writes_enable_and_disable_sequences() {
+        let mut buf = SharedBuf::default();
+        write_paste_mode(&mut buf, true).unwrap();
+        write_paste_mode(&mut buf, false).unwrap();
+        assert_eq!(written(&buf), "\x1b[?2004h\x1b[?2004l");
+    }
+
+    #[test]
+    fn split_paste_panic_restore_disables_mode_before_leaving_screen() {
+        let buf = SharedBuf::default();
+        let output = buf.clone();
+        let state = HookState {
+            active: Mutex::new(Some(Active {
+                thread: thread::current().id(),
+                restored: Restored::default(),
+            })),
+            restore: Box::new(move || restore(&mut output.clone())),
+        };
+        state.restore_once();
+        state.restore_once();
+        let out = written(&buf);
+        assert_eq!(out.matches("\x1b[?2004l").count(), 1);
+        assert!(out.find("\x1b[?2004l").unwrap() < out.find("\x1b[?1049l").unwrap());
+    }
+
+    #[test]
     fn guard_leaves_the_alternate_screen_and_shows_the_cursor_on_drop() {
         let buf = SharedBuf::default();
         drop(TerminalGuard::new(buf.clone(), Restored::default()));
         let out = written(&buf);
+        assert!(
+            out.contains("\x1b[?2004l"),
+            "bracketed paste disabled on every restore"
+        );
         assert!(out.contains("\x1b[?1049l"), "{out:?}");
         assert!(out.contains("\x1b[?25h"), "{out:?}");
     }
