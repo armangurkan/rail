@@ -15,9 +15,33 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("migrations/0010_snoozes.sql")),
     (11, include_str!("migrations/0011_content_id.sql")),
     (12, include_str!("migrations/0012_vouched_domains.sql")),
+    (13, include_str!("migrations/0013_splits.sql")),
+    (14, include_str!("migrations/0014_split_lifecycle.sql")),
+    (
+        15,
+        include_str!("migrations/0015_split_body_completeness.sql"),
+    ),
+    (
+        16,
+        include_str!("migrations/0016_split_unlimited_budget.sql"),
+    ),
+    (
+        17,
+        include_str!("migrations/0017_split_provider_recovery.sql"),
+    ),
+    (
+        18,
+        include_str!("migrations/0018_split_personal_lessons.sql"),
+    ),
+    (19, include_str!("migrations/0019_split_mail_evidence.sql")),
+    (20, include_str!("migrations/0020_split_reward_policy.sql")),
+    (
+        21,
+        include_str!("migrations/0021_split_bulk_teach_undo.sql"),
+    ),
 ];
 
-pub const LATEST_VERSION: i64 = 12;
+pub const LATEST_VERSION: i64 = 21;
 
 /// Apply every migration newer than the database's `user_version`, each in its own transaction.
 pub fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
