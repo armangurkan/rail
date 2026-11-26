@@ -94,8 +94,15 @@ impl MailScreen {
             MailEvent::Picture {
                 message_id,
                 source,
+                request,
                 image,
-            } => self.picture_read(message_id, source, image),
+            } => self.picture_read(message_id, source, &request, image),
+            MailEvent::PictureEncoded(answer) => {
+                if let Some(reader) = &mut self.reader {
+                    reader.picture_encoded(*answer);
+                }
+                Vec::new()
+            }
             event @ (MailEvent::AttachmentSaved { .. } | MailEvent::AttachmentOpened { .. }) => {
                 self.attachment_event(event)
             }

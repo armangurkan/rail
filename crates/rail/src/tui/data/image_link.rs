@@ -5,6 +5,7 @@
 //! which step failed, never which picture.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rail_core::ops::op::{AttachmentImage, ImageRemote};
 use rail_core::ops::{
@@ -16,7 +17,16 @@ use rail_core::daemon::Connector;
 use super::daemon_link::Link;
 use super::{DaemonLink, MailEvent, job, send};
 use crate::tui::app::Effect;
-use crate::tui::screens::reader::{DecodedPicture, PictureSource, decode_picture};
+use crate::tui::screens::reader::{DecodedPicture, PictureEncoding, PictureSource, decode_picture};
+
+impl PictureEncoding {
+    pub(crate) fn job(self) -> Effect {
+        job(move |sink| async move {
+            let answer = self.encode().await;
+            send(&sink, MailEvent::PictureEncoded(Box::new(answer)));
+        })
+    }
+}
 
 impl DaemonLink {
     /// The picture `source` of message `message_id` (its provider id `remote_id`), fetched
@@ -27,6 +37,7 @@ impl DaemonLink {
         message_id: i64,
         remote_id: String,
         source: PictureSource,
+        request: Arc<()>,
     ) -> Effect {
         match self.link.clone() {
             Link::Daemon(connector) => job(move |sink| async move {
@@ -37,6 +48,7 @@ impl DaemonLink {
                     MailEvent::Picture {
                         message_id,
                         source,
+                        request,
                         image,
                     },
                 );
@@ -55,6 +67,7 @@ impl DaemonLink {
                     MailEvent::Picture {
                         message_id,
                         source,
+                        request,
                         image,
                     },
                 );

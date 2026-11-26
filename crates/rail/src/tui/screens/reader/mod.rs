@@ -11,6 +11,7 @@ mod keys_tests;
 mod lines;
 #[cfg(test)]
 mod lines_tests;
+mod picture_protocols;
 mod pictures;
 #[cfg(test)]
 mod pictures_tests;
@@ -33,6 +34,7 @@ use rail_core::store::view::{BodyState, MessageView, ThreadDetail};
 use ratatui::style::Color;
 
 pub use lines::{LineKind, ReaderLine, Tone};
+pub(crate) use picture_protocols::{EncodedPicture, PictureEncoding};
 pub use pictures::{
     DecodedPicture, Source as PictureSource, decode as decode_picture, domain_entry,
 };
@@ -131,10 +133,14 @@ pub struct Reader {
     picker: Option<ratatui_image::picker::Picker>,
     /// The pictures asked for or read, by (message id, source).
     pictures: pictures::Pictures,
-    /// Each drawn picture encoded for the terminal at its last size, by (message id, source).
-    protocols: RefCell<pictures::Protocols>,
+    /// Visible sizes and their background terminal encodings.
+    protocols: picture_protocols::Protocols,
     /// This thread's remote pictures are fetched (`remote_images`, or the key).
     remote: bool,
+    /// Messages explicitly released by a sender choice in this reader, including unverified mail.
+    released_pictures: HashSet<i64>,
+    /// The message and address actually named by the open trust chooser.
+    trust_prompt: Option<(i64, String)>,
     /// Senders whose remote pictures are always fetched (`remote_images_from`), lower case.
     trusted: HashSet<String>,
     /// What a body with remote pictures held back starts with.
@@ -193,8 +199,10 @@ impl Reader {
             rich_asked: HashSet::new(),
             picker: None,
             pictures: HashMap::new(),
-            protocols: RefCell::new(HashMap::new()),
+            protocols: picture_protocols::Protocols::default(),
             remote: false,
+            released_pictures: HashSet::new(),
+            trust_prompt: None,
             trusted: HashSet::new(),
             remote_hint: String::new(),
             read_error: None,

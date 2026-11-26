@@ -74,6 +74,14 @@ impl Screen for MailScreen {
         };
         self.yield_split_capture_to_ui();
         effects.extend(self.apply_status_after_capture());
+        if let Some(reader) = &mut self.reader {
+            effects.extend(
+                reader
+                    .picture_encodings()
+                    .into_iter()
+                    .map(|work| work.job()),
+            );
+        }
         if self.focus != focus {
             // A chord's first key belongs to the view it was typed in.
             self.chord.clear();

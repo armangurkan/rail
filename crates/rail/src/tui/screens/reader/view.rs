@@ -116,6 +116,7 @@ impl Reader {
     /// Each picture with a row in view, once, over the rows its lines keep for it: from above
     /// the area when its top has scrolled away, so only its visible slices are drawn.
     fn draw_pictures(&self, frame: &mut Frame, area: Rect, lines: &[ReaderLine], scroll: usize) {
+        self.begin_picture_frame();
         let mut drawn = HashSet::new();
         let visible = lines
             .iter()
@@ -143,7 +144,7 @@ impl Reader {
             let Ok(y) = i16::try_from(top) else {
                 continue;
             };
-            frame.render_widget(SlicedImage::new(&encoded, SignedPosition { x: 0, y }), area);
+            frame.render_widget(SlicedImage::new(encoded, SignedPosition { x: 0, y }), area);
         }
     }
 

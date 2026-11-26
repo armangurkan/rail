@@ -434,8 +434,9 @@ one tells its sender you opened the mail.
 - The message starts with
   `Remote pictures are not shown; i loads them, I always for this sender or domain.`
 - A remote picture with alt text shows `[image: …]` in its place.
-- `i` loads the open thread's remote pictures. It loads every remote picture of the thread, a
-  tracking pixel too when the mail does not declare its size.
+- `i` loads the open thread's remote pictures. It can fetch a tracking pixel when the mail
+  omits its size. If a picture shows `[image unavailable]` or `[image unavailable: …]`, press
+  `i` again to retry it.
 - `remote_images = true` under `[general]`, or `:remote-images`, loads them in every thread.
 
 ### Trusting a sender or a domain
@@ -447,9 +448,9 @@ one tells its sender you opened the mail.
 | `jira@example.com  (this sender)` | That address | `"jira@example.com"` |
 | `@example.com  (everyone at this domain)` | Every address at exactly that domain, not its subdomains | `"@example.com"` |
 
-`Enter` trusts the highlighted row, loads this thread's pictures and says so (`remote pictures
-from @example.com: always`). `Esc` trusts no one. The first row is the sender, so `I` `Enter` is
-what `I` did before.
+`Enter` saves the highlighted choice and loads the selected message's pictures. Other messages
+from verified senders covered by the choice also load their pictures. Use `i` to release the
+whole thread. `Esc` closes the chooser.
 
 The domain row is offered only when the receiving server vouched for this message's domain (see
 below). Otherwise it reads `(not verified for this mail)`, and choosing it trusts nothing.

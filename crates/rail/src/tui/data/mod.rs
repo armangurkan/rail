@@ -117,8 +117,11 @@ pub enum MailEvent {
     Picture {
         message_id: i64,
         source: crate::tui::screens::reader::PictureSource,
+        request: std::sync::Arc<()>,
         image: Option<crate::tui::screens::reader::DecodedPicture>,
     },
+    /// An image encoded for the terminal at one visible size.
+    PictureEncoded(Box<crate::tui::screens::reader::EncodedPicture>),
     /// A message's HTML part scanned for rich mode; `None` when it has none.
     RichHtml {
         message_id: i64,
@@ -365,6 +368,7 @@ impl fmt::Debug for MailEvent {
                 .field("message_id", message_id)
                 .field("ok", &image.is_some())
                 .finish(),
+            Self::PictureEncoded(_) => f.write_str("PictureEncoded"),
             Self::RichHtml { message_id, .. } => f
                 .debug_struct("RichHtml")
                 .field("message_id", message_id)

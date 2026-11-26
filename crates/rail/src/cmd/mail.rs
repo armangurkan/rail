@@ -169,10 +169,10 @@ fn hint_for(error: &ThemeError) -> &'static str {
 /// picture query through to an outer terminal that is not there (`tmux_has_client`). Each of
 /// those gets half blocks.
 fn picker() -> Option<ratatui_image::picker::Picker> {
-    if test_hooks::no_image_query() {
-        return None;
-    }
     let halfblocks = ratatui_image::picker::Picker::halfblocks;
+    if test_hooks::no_image_query() {
+        return Some(halfblocks());
+    }
     let in_tmux = std::env::var_os("TMUX").is_some();
     if !asks_terminal(std::env::var("TERM").ok().as_deref())
         || !answers_queries()
