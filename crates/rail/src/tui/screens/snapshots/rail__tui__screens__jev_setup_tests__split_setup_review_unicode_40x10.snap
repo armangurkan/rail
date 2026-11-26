@@ -1,0 +1,14 @@
+---
+source: crates/rail/src/tui/screens/jev_setup_tests.rs
+expression: text
+---
+3  REVIEW
+  Rail sends sender/recipient details,
+  subjects, snippets and cached
+  plain-text messages from the accounts
+  you select.
+  Attachments and images are not sent.
+  [Back]
+  [Cancel]
+› [Enable split inboxes]
+Esc back | Tab/Enter | PgUp/PgDn

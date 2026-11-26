@@ -1,0 +1,14 @@
+---
+source: crates/rail/src/tui/screens/jev_setup_tests.rs
+expression: text
+---
+1  DATA AND ACCOUNTS
+  Rail sends sender/recipient details,
+  subjects, snippets and cached
+  plain-text messages from the accounts
+  you select.
+  Attachments and images are not sent.
+  No accounts are configured. Add an
+  account before enabling split inboxes.
+› [Cancel]
+Esc back | Tab/Enter | PgUp/PgDn

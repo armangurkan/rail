@@ -1,0 +1,22 @@
+---
+source: crates/rail/src/tui/screens/jev_setup_tests.rs
+expression: text
+---
+3  REVIEW
+  SELECTED ACCOUNTS
+  reader@example.test
+  PINNED MODEL
+  jev-1.14.0
+  REQUEST LIMIT PER UTC DAY
+  100
+  Enter 1 to 10000 or Unlimited. Retries count. Jev fees may
+  apply.
+  Rail sends sender/recipient details, subjects, snippets
+  and cached plain-text messages from the accounts you
+  select.
+  Attachments and images are not sent.
+  [Back]
+  [Cancel]
+> [Enable split inboxes]
+
+Esc back | Tab/Enter | PgUp/PgDn

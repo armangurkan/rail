@@ -1,0 +1,41 @@
+---
+source: crates/rail/src/tui/screens/jev_setup_tests.rs
+expression: text
+---
+
+
+
+             ┌ Set up split inboxes ──────────────────────────────────────────────────────────────────────┐
+             │1  DATA AND ACCOUNTS                                                                        │
+             │  Jev sorts conversations by meaning.                                                       │
+             │  Rail sends sender/recipient details, subjects, snippets and cached plain-text messages    │
+             │  from the accounts you select.                                                             │
+             │  Attachments and images are not sent.                                                      │
+             │  Manual choices always win. You can turn this off at any time.                             │
+             │  No accounts are configured. Add an account before enabling split inboxes.                 │
+             │› [Cancel]                                                                                  │
+             │  [Continue] (unavailable)                                                                  │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │                                                                                            │
+             │Tab focus  Enter choose  PgUp/PgDn scroll  Esc back/cancel                                  │
+             └────────────────────────────────────────────────────────────────────────────────────────────┘

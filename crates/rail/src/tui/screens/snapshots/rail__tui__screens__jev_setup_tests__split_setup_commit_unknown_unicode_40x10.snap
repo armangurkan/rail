@@ -1,0 +1,14 @@
+---
+source: crates/rail/src/tui/screens/jev_setup_tests.rs
+expression: text
+---
+3  REVIEW
+  you select.
+  Attachments and images are not sent.
+  Error: Save outcome unknown. Reload
+  before trying again.
+  [Back]
+  [Cancel]
+  [Enable split inboxes] (unavailable)
+› [Reload / Retry]
+Esc back | Tab/Enter | PgUp/PgDn
