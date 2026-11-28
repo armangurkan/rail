@@ -74,20 +74,24 @@ async fn split_create_cold_manager_accepts_definitions_while_view_moves() {
     f.stop().await;
 }
 
-async fn create_while_sorting(action: Action) {
-    let mut f = Fixture::new().await;
+async fn hold_background_list(f: &mut Fixture) -> (SplitViewRevision, Vec<TaskResult>) {
     let read = f.screen.read_split_snapshot();
     settle(&mut f.screen, read).await;
     let mut listing = f.screen.split.snapshot.clone().unwrap();
     listing.feature_state = SplitFeatureState::Ready;
-    let revision = listing.view_revision.0;
+    let revision = listing.view_revision;
     drop(f.screen.split_listed(listing));
     drop(f.screen.split_changed(SplitChangedNotice {
-        view_revision: SplitViewRevision(revision + 1),
+        view_revision: SplitViewRevision(revision.0 + 1),
     }));
     let jobs = f.screen.refresh_split_snapshot();
     assert_eq!(jobs.len(), 1, "hold the background split.list reply");
-    let held_list = execute(jobs).await;
+    (revision, execute(jobs).await)
+}
+
+async fn create_while_sorting(action: Action) {
+    let mut f = Fixture::new().await;
+    let (revision, held_list) = hold_background_list(&mut f).await;
     drop(f.screen.split_action(action));
     if action == Action::SplitManage {
         // An empty manager focuses New.
@@ -103,12 +107,17 @@ async fn create_while_sorting(action: Action) {
         next_retry_at: None,
     }));
     drop(f.screen.split_changed(SplitChangedNotice {
-        view_revision: SplitViewRevision(revision + 2),
+        view_revision: SplitViewRevision(revision.0 + 2),
     }));
     let save = f.screen.update(Msg::Key(key(KeyCode::Enter)));
     assert_eq!(save.len(), 1, "one Save dispatches one guarded split.put");
     assert!(f.screen.update(Msg::Key(key(KeyCode::Enter))).is_empty());
     drop(f.layer(save).await);
+    assert_created_split_is_navigable(&mut f, held_list);
+    f.stop().await;
+}
+
+fn assert_created_split_is_navigable(f: &mut Fixture, held_list: Vec<TaskResult>) {
     assert_eq!(
         f.screen.split.manager.as_ref().unwrap().1.page(),
         Page::Manage
@@ -138,7 +147,6 @@ async fn create_while_sorting(action: Action) {
         },
         "an acknowledged creation is navigable while its follow-up list is held"
     );
-    f.stop().await;
 }
 
 fn fill_draft(ui: &mut SplitUi) {

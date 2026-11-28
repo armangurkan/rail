@@ -155,30 +155,18 @@ impl MailScreen {
         else {
             return Vec::new();
         };
-        if let SetupEvent::Response { id, .. } = &event
-            && !setup.inflight.remove(id)
-        {
-            return Vec::new();
-        }
-        if matches!(
-            &event,
-            SetupEvent::Response {
-                reply: SetupReply::Failed(SetupFailure::Disconnected),
-                ..
+        if let SetupEvent::Response { id, reply } = &event {
+            if !setup.inflight.remove(id) {
+                return Vec::new();
             }
-        ) {
-            // The correlated reply already reports this loss. A later tick must not
-            // erase CommitUnknown by applying the same disconnect a second time.
-            setup.client = None;
-        }
-        if matches!(
-            &event,
-            SetupEvent::Response {
-                reply: SetupReply::Committed(_),
-                ..
+            match reply {
+                SetupReply::Failed(SetupFailure::Disconnected) => {
+                    // A later tick must not erase CommitUnknown by applying this disconnect again.
+                    setup.client = None;
+                }
+                SetupReply::Committed(_) => self.ctx.split_setup_recorded = true,
+                _ => {}
             }
-        ) {
-            self.ctx.split_setup_recorded = true;
         }
         let requests = setup.screen.apply(event);
         let awaiting_reconcile = setup.screen.model().step() == SetupStep::Done

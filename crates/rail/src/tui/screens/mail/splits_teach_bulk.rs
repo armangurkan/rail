@@ -110,6 +110,30 @@ impl Review {
         }
     }
 
+    fn key(&mut self, code: KeyCode) -> Option<(SplitCommand, Stage)> {
+        match code {
+            KeyCode::Char('p') if self.practice_key_visible.get() => {
+                self.practice = !self.practice;
+                self.first = 0;
+                self.clear_seen();
+            }
+            KeyCode::Char(choice @ ('i' | 'e')) => {
+                let decision = if choice == 'i' {
+                    RuleDecision::Include
+                } else {
+                    RuleDecision::Exclude
+                };
+                let request = self.apply(decision)?;
+                return Some((
+                    SplitCommand::TeachBulkApply(request),
+                    Stage::Saving(self.counts()),
+                ));
+            }
+            _ => self.navigate(code),
+        }
+        None
+    }
+
     fn apply(&self, decision: RuleDecision) -> Option<SplitTeachBulkApplyRequest> {
         if !self.armed.get() || self.reviewed() != self.read.rows.len() {
             return None;
@@ -236,7 +260,7 @@ impl SplitUi {
         let Some(bulk) = self.bulk.as_mut() else {
             return UiOutcome::default();
         };
-        let (command, next) = match (&mut bulk.stage, key.code) {
+        let transition = match (&mut bulk.stage, key.code) {
             (Stage::Review(_) | Stage::Loading, KeyCode::Char('s')) => {
                 bulk.stage = Stage::Choose;
                 self.pending = None;
@@ -245,68 +269,17 @@ impl SplitUi {
             }
             (Stage::Choose, KeyCode::Up | KeyCode::Down) => {
                 let selected = bulk.split;
-                let choices = self
-                    .bulk_choices()
-                    .map(|split| split.id)
-                    .collect::<Vec<_>>();
-                let current = choices
-                    .iter()
-                    .position(|&id| Some(id) == selected)
-                    .unwrap_or(0);
-                let pos = if key.code == KeyCode::Up {
-                    current.saturating_sub(1)
-                } else {
-                    (current + 1).min(choices.len().saturating_sub(1))
-                };
-                self.bulk.as_mut().expect("bulk dialog").split = choices.get(pos).copied();
-                self.error = None;
+                self.move_bulk_choice(selected, key.code);
                 return UiOutcome::default();
             }
-            (Stage::Choose, KeyCode::Enter) => {
-                let Some(split_id) = bulk.split else {
-                    return UiOutcome::default();
-                };
-                let threads = bulk.threads.clone();
-                if !(2..=MAX_TEACH_BULK_THREADS).contains(&threads.len())
-                    || !self.teach_allowed()
-                    || !self.bulk_choices().any(|split| split.id == split_id)
-                {
-                    return UiOutcome::default();
-                }
-                (
-                    SplitCommand::TeachBulkRead(SplitTeachBulkReadRequest {
-                        threads,
-                        split_id,
-                        expected_revision: self.snapshot.revision.clone(),
-                    }),
-                    Stage::Loading,
-                )
-            }
-            (Stage::Review(review), KeyCode::Char('p')) if review.practice_key_visible.get() => {
-                review.practice = !review.practice;
-                review.first = 0;
-                review.clear_seen();
-                return UiOutcome::default();
-            }
-            (Stage::Review(review), KeyCode::Char(choice @ ('i' | 'e'))) => {
-                let decision = if choice == 'i' {
-                    RuleDecision::Include
-                } else {
-                    RuleDecision::Exclude
-                };
-                let Some(request) = review.apply(decision) else {
-                    return UiOutcome::default();
-                };
-                (
-                    SplitCommand::TeachBulkApply(request),
-                    Stage::Saving(review.counts()),
-                )
-            }
-            (Stage::Review(review), code) => {
-                review.navigate(code);
-                return UiOutcome::default();
-            }
-            _ => return UiOutcome::default(),
+            (Stage::Choose, KeyCode::Enter) => self
+                .bulk_read_command()
+                .map(|command| (command, Stage::Loading)),
+            (Stage::Review(review), code) => review.key(code),
+            _ => None,
+        };
+        let Some((command, next)) = transition else {
+            return UiOutcome::default();
         };
         let effect = self.send(command);
         if effect.is_some() {
@@ -316,6 +289,40 @@ impl SplitUi {
             effect,
             ..UiOutcome::default()
         }
+    }
+
+    fn move_bulk_choice(&mut self, selected: Option<SplitId>, key: KeyCode) {
+        let choices = self
+            .bulk_choices()
+            .map(|split| split.id)
+            .collect::<Vec<_>>();
+        let current = choices
+            .iter()
+            .position(|&id| Some(id) == selected)
+            .unwrap_or(0);
+        let pos = if key == KeyCode::Up {
+            current.saturating_sub(1)
+        } else {
+            (current + 1).min(choices.len().saturating_sub(1))
+        };
+        self.bulk.as_mut().expect("bulk dialog").split = choices.get(pos).copied();
+        self.error = None;
+    }
+
+    fn bulk_read_command(&self) -> Option<SplitCommand> {
+        let bulk = self.bulk.as_ref()?;
+        let split_id = bulk.split?;
+        if !(2..=MAX_TEACH_BULK_THREADS).contains(&bulk.threads.len())
+            || !self.teach_allowed()
+            || !self.bulk_choices().any(|split| split.id == split_id)
+        {
+            return None;
+        }
+        Some(SplitCommand::TeachBulkRead(SplitTeachBulkReadRequest {
+            threads: bulk.threads.clone(),
+            split_id,
+            expected_revision: self.snapshot.revision.clone(),
+        }))
     }
 
     pub(super) fn bulk_read_done(

@@ -1,8 +1,10 @@
 //! Render complete review rows before authorizing their corresponding feedback.
 
-use super::super::bulk_teach::{Review, Stage, signed_proposal};
+use super::super::bulk_teach::{BulkTeach, Review, Stage, signed_proposal};
 use super::*;
-use rail_core::ops::splits::{SplitTeachAction, SplitTeachBulkRow, SplitTeachProposalSource};
+use rail_core::ops::splits::{
+    SplitTeachAction, SplitTeachBulkRow, SplitTeachProposal, SplitTeachProposalSource,
+};
 
 impl SplitUi {
     pub(super) fn draw_bulk(
@@ -14,6 +16,34 @@ impl SplitUi {
         undo: TeachUndo,
     ) {
         let Some(bulk) = &self.bulk else { return };
+        let mut rows = self.bulk_header(bulk, &modal, theme);
+        if matches!(bulk.stage, Stage::Choose) {
+            self.bulk_choice_rows(&mut rows, bulk, modal.width, theme, icons);
+            modal.draw(frame, theme, rows);
+            return;
+        }
+        if let Some(split) = self
+            .snapshot
+            .definitions
+            .iter()
+            .find(|split| Some(split.id) == bulk.split)
+        {
+            wrapped(
+                &mut rows,
+                &format!("Split: {}", split.name),
+                modal.width,
+                theme.accent,
+            );
+        }
+        if let Stage::Review(review) = &bulk.stage {
+            draw_review(frame, modal, theme, rows, review, self.can_send(true));
+        } else {
+            bulk_status_rows(&mut rows, bulk, modal.width, theme, undo);
+            modal.draw(frame, theme, rows);
+        }
+    }
+
+    fn bulk_header(&self, bulk: &BulkTeach, modal: &TeachModal, theme: &Theme) -> Vec<Row> {
         let mut rows = Vec::new();
         let width = modal.width;
         if modal.compact && !matches!(bulk.stage, Stage::Review(_)) {
@@ -34,121 +64,84 @@ impl SplitUi {
                 theme.muted,
             );
         }
-        if matches!(bulk.stage, Stage::Choose) {
-            wrapped(
-                &mut rows,
-                &format!(
-                    "Choose a split for {} selected conversations.",
-                    bulk.threads.len()
-                ),
-                width,
-                theme.text,
-            );
-            if !self.teach_allowed() {
-                wrapped(
-                    &mut rows,
-                    "Local teaching is unavailable. Esc closes.",
-                    width,
-                    theme.error,
-                );
-            } else if self.bulk_choices().next().is_none() {
-                wrapped(
-                    &mut rows,
-                    "No enabled split is available. Esc closes.",
-                    width,
-                    theme.muted,
-                );
-            } else {
-                wrapped(
-                    &mut rows,
-                    "One filing choice will confirm or correct the suggestions you review.",
-                    width,
-                    theme.text,
-                );
-                wrapped(
-                    &mut rows,
-                    "Up/Down Choose split   Enter Review   Esc Close",
-                    width,
-                    theme.muted,
-                );
-                for split in self.bulk_choices() {
-                    control(
-                        &mut rows,
-                        &split.name,
-                        Some(split.id) == bulk.split,
-                        true,
-                        theme,
-                        icons,
-                    );
-                }
-            }
-            modal.draw(frame, theme, rows);
+        rows
+    }
+
+    fn bulk_choice_rows(
+        &self,
+        rows: &mut Vec<Row>,
+        bulk: &BulkTeach,
+        width: usize,
+        theme: &Theme,
+        icons: Icons,
+    ) {
+        let count = bulk.threads.len();
+        let prompt = format!("Choose a split for {count} selected conversations.");
+        wrapped(rows, &prompt, width, theme.text);
+        let mut choices = self.bulk_choices().peekable();
+        let unavailable = if !self.teach_allowed() {
+            Some(("Local teaching is unavailable. Esc closes.", theme.error))
+        } else if choices.peek().is_none() {
+            Some(("No enabled split is available. Esc closes.", theme.muted))
+        } else {
+            None
+        };
+        if let Some((notice, style)) = unavailable {
+            wrapped(rows, notice, width, style);
             return;
         }
-        if let Some(split) = self
-            .snapshot
-            .definitions
-            .iter()
-            .find(|split| Some(split.id) == bulk.split)
-        {
-            wrapped(
-                &mut rows,
-                &format!("Split: {}", split.name),
-                width,
-                theme.accent,
-            );
+        wrapped(
+            rows,
+            "One filing choice will confirm or correct the suggestions you review.",
+            width,
+            theme.text,
+        );
+        wrapped(
+            rows,
+            "Up/Down Choose split   Enter Review   Esc Close",
+            width,
+            theme.muted,
+        );
+        for split in choices {
+            let selected = Some(split.id) == bulk.split;
+            control(rows, &split.name, selected, true, theme, icons);
         }
-        match &bulk.stage {
-            Stage::Review(review) => {
-                draw_review(frame, modal, theme, rows, review, self.can_send(true))
-            }
-            Stage::Choose => unreachable!(),
-            stage => {
-                let status = match stage {
-                    Stage::Loading => "Reading selected conversations…".to_owned(),
-                    Stage::Saving(_) => format!("Saving {} conversations…", bulk.threads.len()),
-                    Stage::Saved(_) => format!("Saved {} conversations.", bulk.threads.len()),
-                    Stage::Undone => "Group undone.".to_owned(),
-                    _ => unreachable!(),
-                };
-                wrapped(&mut rows, &status, width, theme.text);
-                if let Stage::Saved(counts) = stage {
-                    if counts.signed > 0 {
-                        wrapped(
-                            &mut rows,
-                            &format!("Feedback queued for learning: {}", counts.signed),
-                            width,
-                            theme.text,
-                        );
-                    }
-                    if counts.examples > 0 {
-                        wrapped(
-                            &mut rows,
-                            &format!("Unsigned examples saved: {}", counts.examples),
-                            width,
-                            theme.text,
-                        );
-                    }
-                    if counts.file_only > 0 {
-                        wrapped(
-                            &mut rows,
-                            &format!("Filed only: {}", counts.file_only),
-                            width,
-                            theme.text,
-                        );
-                    }
-                }
-                let keys = match (stage, undo) {
-                    (Stage::Saved(_), TeachUndo::Available) => "u Undo group   Esc Close",
-                    (Stage::Saved(_), TeachUndo::Undoing) => "Undoing group…   Esc Close",
-                    (Stage::Loading, _) => "s Change split   Esc Close",
-                    _ => "Esc Close",
-                };
-                wrapped(&mut rows, keys, width, theme.muted);
-                modal.draw(frame, theme, rows);
+    }
+}
+
+fn bulk_status_rows(
+    rows: &mut Vec<Row>,
+    bulk: &BulkTeach,
+    width: usize,
+    theme: &Theme,
+    undo: TeachUndo,
+) {
+    let status = match &bulk.stage {
+        Stage::Loading => "Reading selected conversations…".to_owned(),
+        Stage::Saving(_) => format!("Saving {} conversations…", bulk.threads.len()),
+        Stage::Saved(_) => format!("Saved {} conversations.", bulk.threads.len()),
+        Stage::Undone => "Group undone.".to_owned(),
+        Stage::Choose | Stage::Review(_) => unreachable!(),
+    };
+    wrapped(rows, &status, width, theme.text);
+    if let Stage::Saved(counts) = &bulk.stage {
+        for (label, count) in [
+            ("Feedback queued for learning", counts.signed),
+            ("Unsigned examples saved", counts.examples),
+            ("Filed only", counts.file_only),
+        ] {
+            if count > 0 {
+                wrapped(rows, &format!("{label}: {count}"), width, theme.text);
             }
         }
     }
+    let keys = match (&bulk.stage, undo) {
+        (Stage::Saved(_), TeachUndo::Available) => "u Undo group   Esc Close",
+        (Stage::Saved(_), TeachUndo::Undoing) => "Undoing group…   Esc Close",
+        (Stage::Loading, _) => "s Change split   Esc Close",
+        _ => "Esc Close",
+    };
+    wrapped(rows, keys, width, theme.muted);
 }
 
 fn draw_review(
@@ -162,25 +155,7 @@ fn draw_review(
     let width = modal.width;
     let height = usize::from(modal.height);
     let total = review.read.rows.len();
-    let mut keys = Vec::new();
-    wrapped(
-        &mut keys,
-        "Up/Down Rows  s Change split  Esc Close",
-        width,
-        theme.muted,
-    );
-    if review.offers_practice() {
-        wrapped(
-            &mut keys,
-            if review.practice {
-                "p Hide practice suggestions"
-            } else {
-                "p Show practice suggestions"
-            },
-            width,
-            theme.muted,
-        );
-    }
+    let mut keys = review_keys(review, width, theme);
     let mut choices = Vec::new();
     wrapped(
         &mut choices,
@@ -191,19 +166,7 @@ fn draw_review(
     // Reserve the confirmation keys even on the last page so revealing them cannot push
     // out a proposal the user is about to judge. No focused row scrolls this layout.
     let body_end = height.saturating_sub(1 + keys.len() + choices.len());
-    let mut painted = 0;
-    if width >= 20 && rows.iter().all(|row| row.fits(width)) {
-        for (index, row) in review.read.rows.iter().enumerate().skip(review.first) {
-            let item = review_item(row, review.practice, width, theme);
-            if rows.len() + item.len() > body_end || item.iter().any(|line| !line.fits(width)) {
-                break;
-            }
-            rows.extend(item);
-            review.seen[index].set(true);
-            painted += 1;
-        }
-    }
-    review.page_len.set(painted);
+    let painted = append_review_page(&mut rows, review, width, body_end, theme);
     let reviewed = review.reviewed();
     if painted == 0 {
         wrapped(
@@ -227,6 +190,48 @@ fn draw_review(
         .practice_key_visible
         .set(review.offers_practice() && rows.len() <= height);
     modal.draw(frame, theme, rows);
+}
+
+fn review_keys(review: &Review, width: usize, theme: &Theme) -> Vec<Row> {
+    let mut keys = Vec::new();
+    wrapped(
+        &mut keys,
+        "Up/Down Rows  s Change split  Esc Close",
+        width,
+        theme.muted,
+    );
+    if review.offers_practice() {
+        let label = if review.practice {
+            "p Hide practice suggestions"
+        } else {
+            "p Show practice suggestions"
+        };
+        wrapped(&mut keys, label, width, theme.muted);
+    }
+    keys
+}
+
+fn append_review_page(
+    rows: &mut Vec<Row>,
+    review: &Review,
+    width: usize,
+    body_end: usize,
+    theme: &Theme,
+) -> usize {
+    let mut painted = 0;
+    if width >= 20 && rows.iter().all(|row| row.fits(width)) {
+        for (index, row) in review.read.rows.iter().enumerate().skip(review.first) {
+            let item = review_item(row, review.practice, width, theme);
+            if rows.len() + item.len() > body_end || item.iter().any(|line| !line.fits(width)) {
+                break;
+            }
+            rows.extend(item);
+            review.seen[index].set(true);
+            painted += 1;
+        }
+    }
+    review.page_len.set(painted);
+    painted
 }
 
 fn review_item(row: &SplitTeachBulkRow, practice: bool, width: usize, theme: &Theme) -> Vec<Row> {
@@ -261,28 +266,7 @@ fn review_item(row: &SplitTeachBulkRow, practice: bool, width: usize, theme: &Th
             theme.muted,
         );
     } else if let Some(proposal) = signed_proposal(row, practice) {
-        let decision = match proposal.action {
-            SplitTeachAction::Include => "Include",
-            SplitTeachAction::Exclude => "Exclude",
-            SplitTeachAction::Abstain => unreachable!(),
-        };
-        let label = if proposal.source == SplitTeachProposalSource::Practice {
-            "Practice suggestion"
-        } else {
-            "Local suggestion"
-        };
-        wrapped(
-            &mut rows,
-            &format!("{label}: {decision}"),
-            width,
-            theme.accent,
-        );
-        let source = match proposal.source {
-            SplitTeachProposalSource::Learned => format!("Local model v{}", proposal.model_version),
-            SplitTeachProposalSource::CurrentFiling => "Based on the current filing.".to_owned(),
-            SplitTeachProposalSource::Practice => "Example filing for practice.".to_owned(),
-        };
-        wrapped(&mut rows, &source, width, theme.muted);
+        review_proposal(&mut rows, proposal, width, theme);
     } else {
         wrapped(
             &mut rows,
@@ -292,4 +276,33 @@ fn review_item(row: &SplitTeachBulkRow, practice: bool, width: usize, theme: &Th
         );
     }
     rows
+}
+
+fn review_proposal(
+    rows: &mut Vec<Row>,
+    proposal: &SplitTeachProposal,
+    width: usize,
+    theme: &Theme,
+) {
+    let decision = match proposal.action {
+        SplitTeachAction::Include => "Include",
+        SplitTeachAction::Exclude => "Exclude",
+        SplitTeachAction::Abstain => unreachable!(),
+    };
+    let (label, source) = match proposal.source {
+        SplitTeachProposalSource::Learned => (
+            "Local suggestion",
+            format!("Local model v{}", proposal.model_version),
+        ),
+        SplitTeachProposalSource::CurrentFiling => (
+            "Local suggestion",
+            "Based on the current filing.".to_owned(),
+        ),
+        SplitTeachProposalSource::Practice => (
+            "Practice suggestion",
+            "Example filing for practice.".to_owned(),
+        ),
+    };
+    wrapped(rows, &format!("{label}: {decision}"), width, theme.accent);
+    wrapped(rows, &source, width, theme.muted);
 }

@@ -257,22 +257,9 @@ fn split_teach_keeps_navigation_responsive_and_only_acknowledges_saved_feedback(
         "{moved}"
     );
     assert!(ui.key(key(KeyCode::Char('i'))).effect.is_none());
-    let answer = SplitRouteResponse {
-        view_revision: SplitViewRevision(2),
-        rules_revision: RulesRevision(2),
-        undo_token: UndoToken::new(),
-        affected_conversations: 1,
-        selected_outcomes: vec![RouteOutcome {
-            thread: thread(1),
-            source_resolution: None,
-            destination_resolution: Some(resolution(
-                ResolutionKind::Included,
-                ResolutionSource::Conversation,
-            )),
-            requested_effect_applied: true,
-        }],
-    };
-    let outcome = ui.finish(request.ticket, Ok(SplitReply::Route(answer)));
+    let included = resolution(ResolutionKind::Included, ResolutionSource::Conversation);
+    let answer = correction_reply(UndoToken::new(), None, Some(included));
+    let outcome = ui.finish(request.ticket, Ok(answer));
     assert_eq!(
         outcome.notice.unwrap().text,
         "Feedback saved. Local learning queued."

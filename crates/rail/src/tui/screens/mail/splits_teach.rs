@@ -119,25 +119,46 @@ impl Teach {
             }
             TeachFeedback::Applied(..) => "Choice saved. Checking current membership.",
             TeachFeedback::Undone(revision, _) if latest.0 > revision.0 => return None,
-            TeachFeedback::Undone(revision, Some(split))
-                if self.verified && displayed == *revision =>
-            {
-                match self.lessons.get(split) {
-                    Some(RuleDecision::Include) => {
-                        "Split choices restored. Saved example: Include."
-                    }
-                    Some(RuleDecision::Exclude) => {
-                        "Split choices restored. Saved example: Exclude."
-                    }
-                    None => "Split choices restored. No example saved for this split.",
-                }
-            }
-            TeachFeedback::Undone(revision, _) if self.verified && displayed == *revision => {
-                "Split choices restored."
+            TeachFeedback::Undone(revision, split) if self.verified && displayed == *revision => {
+                self.restored_feedback(*split)
             }
             TeachFeedback::Undone(..) => "Undo saved. Refreshing membership...",
         };
         Some(Cow::Borrowed(text))
+    }
+
+    fn restored_feedback(&self, split: Option<SplitId>) -> &'static str {
+        let Some(split) = split else {
+            return "Split choices restored.";
+        };
+        match self.lessons.get(&split) {
+            Some(RuleDecision::Include) => "Split choices restored. Saved example: Include.",
+            Some(RuleDecision::Exclude) => "Split choices restored. Saved example: Exclude.",
+            None => "Split choices restored. No example saved for this split.",
+        }
+    }
+
+    fn retire(&mut self) {
+        self.verified = false;
+        self.retired = true;
+        self.feedback = None;
+    }
+
+    fn reconcile_feedback(
+        &mut self,
+        shown: &SplitRulesListResponse,
+        answer: &SplitRulesListResponse,
+    ) {
+        let matches_reply = matches!(
+            self.feedback,
+            Some(TeachFeedback::Undone(revision, _) | TeachFeedback::Applied(revision, ..))
+                if revision == answer.rules_revision
+        );
+        if shown.revision != answer.revision
+            || (shown.rules_revision != answer.rules_revision && !matches_reply)
+        {
+            self.feedback = None;
+        }
     }
 }
 
@@ -331,25 +352,7 @@ impl SplitUi {
 
     pub(super) fn teach_key(&mut self, key: KeyEvent) -> UiOutcome {
         if self.example_prompt_open() {
-            if key.kind == KeyEventKind::Press
-                && key.modifiers == KeyModifiers::NONE
-                && self.example_prompt_current()
-            {
-                if let Some(outcome) = self.proposal_key(key.code) {
-                    return outcome;
-                }
-                match key.code {
-                    KeyCode::Char(ch @ ('i' | 'e')) if self.can_teach_example() => {
-                        return self.teach_answer(ch == 'i', TeachIntent::Example);
-                    }
-                    KeyCode::Char('f') if let Some(decision) = self.selected_lesson() => {
-                        return self
-                            .teach_answer(decision == RuleDecision::Include, TeachIntent::Forget);
-                    }
-                    _ => {}
-                }
-            }
-            return UiOutcome::default();
+            return self.example_key(key);
         }
         let Some(teach) = &mut self.teach else {
             return UiOutcome::default();
@@ -392,6 +395,27 @@ impl SplitUi {
             _ => {}
         }
         UiOutcome::default()
+    }
+
+    fn example_key(&mut self, key: KeyEvent) -> UiOutcome {
+        if key.kind != KeyEventKind::Press
+            || key.modifiers != KeyModifiers::NONE
+            || !self.example_prompt_current()
+        {
+            return UiOutcome::default();
+        }
+        if let Some(outcome) = self.proposal_key(key.code) {
+            return outcome;
+        }
+        match key.code {
+            KeyCode::Char(ch @ ('i' | 'e')) if self.can_teach_example() => {
+                self.teach_answer(ch == 'i', TeachIntent::Example)
+            }
+            KeyCode::Char('f') if let Some(decision) = self.selected_lesson() => {
+                self.teach_answer(decision == RuleDecision::Include, TeachIntent::Forget)
+            }
+            _ => UiOutcome::default(),
+        }
     }
 
     pub(in crate::tui::screens::mail) fn example_prompt_open(&self) -> bool {
@@ -488,17 +512,7 @@ impl SplitUi {
                 ..UiOutcome::default()
             };
         }
-        let Some(id) = self
-            .teach
-            .as_ref()
-            .and_then(|teach| teach.selected)
-            .filter(|id| {
-                self.snapshot
-                    .definitions
-                    .iter()
-                    .any(|split| split.enabled && split.id == *id)
-            })
-        else {
+        let Some(id) = self.selected_teach_split().map(|split| split.id) else {
             self.error = Some("Choose an available split first.");
             return UiOutcome::default();
         };
@@ -508,37 +522,13 @@ impl SplitUi {
             );
             return UiOutcome::default();
         }
-        let kind = if include {
-            ResolutionKind::Included
-        } else {
-            ResolutionKind::Excluded
-        };
         let decision = if include {
             RuleDecision::Include
         } else {
             RuleDecision::Exclude
         };
-        let already_saved = match intent {
-            TeachIntent::Conversation => true,
-            TeachIntent::Example => self
-                .teach
-                .as_ref()
-                .is_some_and(|teach| teach.lessons.get(&id) == Some(&decision)),
-            TeachIntent::Forget => false,
-        };
-        if already_saved
-            && rules.resolutions.get(&id).is_some_and(|result| {
-                result.source == ResolutionSource::Conversation && result.kind == kind
-            })
-        {
-            self.error = None;
-            self.close_example_prompt();
-            self.teach_feedback(if intent == TeachIntent::Example {
-                "This example is already saved for this split."
-            } else {
-                "This conversation already has that choice."
-            });
-            return UiOutcome::default();
+        if self.choice_already_saved(rules, id, decision, intent) {
+            return self.report_saved_choice(intent);
         }
         let Some(expected_epoch) = self.teach.as_ref().and_then(|teach| teach.epoch) else {
             return UiOutcome::default();
@@ -554,6 +544,42 @@ impl SplitUi {
             expected_epoch,
         };
         self.send_teach_change(SplitCommand::TeachApply(request))
+    }
+
+    fn choice_already_saved(
+        &self,
+        rules: &SplitRulesListResponse,
+        id: SplitId,
+        decision: RuleDecision,
+        intent: TeachIntent,
+    ) -> bool {
+        let already_saved = match intent {
+            TeachIntent::Conversation => true,
+            TeachIntent::Example => self
+                .teach
+                .as_ref()
+                .is_some_and(|teach| teach.lessons.get(&id) == Some(&decision)),
+            TeachIntent::Forget => false,
+        };
+        let kind = match decision {
+            RuleDecision::Include => ResolutionKind::Included,
+            RuleDecision::Exclude => ResolutionKind::Excluded,
+        };
+        already_saved
+            && rules.resolutions.get(&id).is_some_and(|result| {
+                result.source == ResolutionSource::Conversation && result.kind == kind
+            })
+    }
+
+    fn report_saved_choice(&mut self, intent: TeachIntent) -> UiOutcome {
+        self.error = None;
+        self.close_example_prompt();
+        self.teach_feedback(if intent == TeachIntent::Example {
+            "This example is already saved for this split."
+        } else {
+            "This conversation already has that choice."
+        });
+        UiOutcome::default()
     }
 
     fn send_teach_change(&mut self, command: SplitCommand) -> UiOutcome {
@@ -591,27 +617,7 @@ impl SplitUi {
                 ..UiOutcome::default()
             };
         }
-        let include = request.decision == RuleDecision::Include;
-        let name = self
-            .snapshot
-            .definitions
-            .iter()
-            .find(|split| split.id == request.split_id && split.enabled)
-            .map(|split| split.name.as_str());
-        let current = self.snapshot.revision == request.expected_revision
-            && answer.view_revision.0 >= self.known_view_revision.0
-            && answer.rules_revision.0 >= self.snapshot.rules_revision.0;
-        let feedback = match name {
-            _ if request.forget_example => String::new(),
-            Some(name) if current => {
-                if include {
-                    format!("Included in {name}.")
-                } else {
-                    format!("Excluded from {name}.")
-                }
-            }
-            _ => "Choice saved. Checking current membership.".into(),
-        };
+        let feedback = self.committed_teach_message(request, answer);
         if let Some(teach) = &mut self.teach {
             teach.verified = false;
             teach.feedback = Some(TeachFeedback::Applied(
@@ -644,6 +650,33 @@ impl SplitUi {
         outcome
     }
 
+    fn committed_teach_message(
+        &self,
+        request: &SplitTeachApplyRequest,
+        answer: &SplitRouteResponse,
+    ) -> String {
+        if request.forget_example {
+            return String::new();
+        }
+        let current = self.snapshot.revision == request.expected_revision
+            && answer.view_revision.0 >= self.known_view_revision.0
+            && answer.rules_revision.0 >= self.snapshot.rules_revision.0;
+        if current
+            && let Some(split) = self
+                .snapshot
+                .definitions
+                .iter()
+                .find(|split| split.id == request.split_id && split.enabled)
+        {
+            match request.decision {
+                RuleDecision::Include => format!("Included in {}.", split.name),
+                RuleDecision::Exclude => format!("Excluded from {}.", split.name),
+            }
+        } else {
+            "Choice saved. Checking current membership.".into()
+        }
+    }
+
     pub(super) fn teach_rules_done(
         &mut self,
         request: SplitTeachReadRequest,
@@ -659,9 +692,7 @@ impl SplitUi {
             || response.rules.revision != request.expected_revision
             || teach.epoch.is_some_and(|epoch| epoch != response.epoch)
         {
-            teach.verified = false;
-            teach.retired = true;
-            teach.feedback = None;
+            teach.retire();
             self.error = Some(
                 "This conversation or split configuration changed. Close and reopen Teach me.",
             );
@@ -677,12 +708,8 @@ impl SplitUi {
                 ..UiOutcome::default()
             };
         }
-        if self.rules.as_ref().is_some_and(|(_, shown)| {
-            answer.revision != shown.revision || (answer.rules_revision != shown.rules_revision
-                && !matches!(teach.feedback, Some(TeachFeedback::Undone(revision, _) | TeachFeedback::Applied(revision, ..)) if revision == answer.rules_revision))
-        })
-        {
-            teach.feedback = None;
+        if let Some((_, shown)) = &self.rules {
+            teach.reconcile_feedback(shown, &answer);
         }
         let refresh = answer.revision != self.snapshot.revision
             || answer.rules_revision != self.snapshot.rules_revision;

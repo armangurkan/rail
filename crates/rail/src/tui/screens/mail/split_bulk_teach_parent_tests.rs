@@ -85,35 +85,7 @@ fn group_commit(f: &CaptureFixture, token: UndoToken) -> SplitReply {
 async fn split_bulk_teach_captures_marks_and_one_undo_even_if_dialog_closes_mid_save() {
     for close in [false, true] {
         let mut f = CaptureFixture::new();
-        select_both(&mut f);
-        assert!(f.screen.act(Action::SplitExplain).is_empty());
-        assert!(frame(&f).contains("Choose a split for 2 selected conversations."));
-        f.select(1); // Underlying list status may change while the captured dialog is open.
-        assert_eq!(f.screen.update(Msg::Key(key(KeyCode::Enter))).len(), 1);
-        let read_seq = manager_seq(&f.screen);
-        let read = review(&f);
-        drop(
-            f.screen
-                .split_answer(read_seq, Ok(SplitReply::TeachBulkRead(read.clone()))),
-        );
-        let shown = frame(&f);
-        assert!(
-            shown.contains("Reviewed 2/2") && shown.contains("File only."),
-            "{shown}"
-        );
-        drop(f.screen.update(Msg::Resize(20, 5)));
-        assert!(
-            f.screen
-                .update(Msg::Key(key(KeyCode::Char('i'))))
-                .is_empty()
-        );
-        assert!(frame(&f).contains("Reviewed 2/2"));
-        assert_eq!(f.screen.actions.selection.len(), 1, "review retains marks");
-        assert_eq!(f.screen.update(Msg::Key(key(KeyCode::Char('i')))).len(), 1);
-        assert!(
-            f.screen.actions.selection.is_empty(),
-            "submission consumes the reviewed marks"
-        );
+        let read = submit_marked_review(&mut f);
         let save = manager_seq(&f.screen);
         if close {
             drop(f.screen.update(Msg::Key(key(KeyCode::Esc))));
@@ -123,48 +95,11 @@ async fn split_bulk_teach_captures_marks_and_one_undo_even_if_dialog_closes_mid_
         let answer = group_commit(&f, token);
         drop(f.screen.split_answer(save, Ok(answer)));
         assert_eq!(f.screen.actions.selection.len(), usize::from(close));
-        if !close {
-            let saved = frame(&f);
-            for label in [
-                "Saved 2 conversations.",
-                "Unsigned examples saved: 1",
-                "Filed only: 1",
-                "u Undo group",
-            ] {
-                assert!(saved.contains(label), "{label}\n{saved}");
-            }
-        }
-        if close {
-            assert!(
-                f.screen
-                    .palette_entries()
-                    .iter()
-                    .any(|entry| entry.text == "Undo group teaching")
-            );
-        }
+        assert_group_undo_available(&f, close);
         let undo = key(KeyCode::Char(if close { 'z' } else { 'u' }));
         assert_eq!(f.screen.update(Msg::Key(undo)).len(), 1);
         assert!(f.screen.update(Msg::Key(undo)).is_empty());
-        let pending: Vec<_> = f
-            .screen
-            .split
-            .pending
-            .iter()
-            .filter_map(|(seq, pending)| match pending {
-                Pending::Undo {
-                    request: UndoRequest::TeachBulk(req),
-                    ..
-                } => Some((*seq, req)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(pending.len(), 1);
-        let (seq, req) = pending[0];
-        assert_eq!(req.threads, f.targets);
-        assert_eq!(req.split_id, read.split_id);
-        assert_eq!(req.expected_epoch, read.epoch);
-        assert_eq!(req.expected_rules_revision, RulesRevision(1));
-        assert_eq!(req.undo_token, token);
+        let seq = assert_group_undo_request(&f, &read, token);
         drop(f.screen.split_answer(
             seq,
             Ok(SplitReply::Undo(SplitUndoResponse {
@@ -185,6 +120,88 @@ async fn split_bulk_teach_captures_marks_and_one_undo_even_if_dialog_closes_mid_
             "Undo restores filing only"
         );
     }
+}
+
+fn submit_marked_review(f: &mut CaptureFixture) -> SplitTeachBulkReadResponse {
+    select_both(f);
+    assert!(f.screen.act(Action::SplitExplain).is_empty());
+    assert!(frame(f).contains("Choose a split for 2 selected conversations."));
+    f.select(1); // Underlying list status may change while the captured dialog is open.
+    assert_eq!(f.screen.update(Msg::Key(key(KeyCode::Enter))).len(), 1);
+    let read_seq = manager_seq(&f.screen);
+    let read = review(f);
+    drop(
+        f.screen
+            .split_answer(read_seq, Ok(SplitReply::TeachBulkRead(read.clone()))),
+    );
+    let shown = frame(f);
+    assert!(
+        shown.contains("Reviewed 2/2") && shown.contains("File only."),
+        "{shown}"
+    );
+    drop(f.screen.update(Msg::Resize(20, 5)));
+    assert!(
+        f.screen
+            .update(Msg::Key(key(KeyCode::Char('i'))))
+            .is_empty()
+    );
+    assert!(frame(f).contains("Reviewed 2/2"));
+    assert_eq!(f.screen.actions.selection.len(), 1, "review retains marks");
+    assert_eq!(f.screen.update(Msg::Key(key(KeyCode::Char('i')))).len(), 1);
+    assert!(
+        f.screen.actions.selection.is_empty(),
+        "submission consumes the reviewed marks"
+    );
+    read
+}
+
+fn assert_group_undo_available(f: &CaptureFixture, closed: bool) {
+    if closed {
+        assert!(
+            f.screen
+                .palette_entries()
+                .iter()
+                .any(|entry| entry.text == "Undo group teaching")
+        );
+    } else {
+        let saved = frame(f);
+        for label in [
+            "Saved 2 conversations.",
+            "Unsigned examples saved: 1",
+            "Filed only: 1",
+            "u Undo group",
+        ] {
+            assert!(saved.contains(label), "{label}\n{saved}");
+        }
+    }
+}
+
+fn assert_group_undo_request(
+    f: &CaptureFixture,
+    read: &SplitTeachBulkReadResponse,
+    token: UndoToken,
+) -> u64 {
+    let pending: Vec<_> = f
+        .screen
+        .split
+        .pending
+        .iter()
+        .filter_map(|(seq, pending)| match pending {
+            Pending::Undo {
+                request: UndoRequest::TeachBulk(req),
+                ..
+            } => Some((*seq, req)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pending.len(), 1);
+    let (seq, req) = pending[0];
+    assert_eq!(req.threads, f.targets);
+    assert_eq!(req.split_id, read.split_id);
+    assert_eq!(req.expected_epoch, read.epoch);
+    assert_eq!(req.expected_rules_revision, RulesRevision(1));
+    assert_eq!(req.undo_token, token);
+    seq
 }
 
 #[tokio::test]

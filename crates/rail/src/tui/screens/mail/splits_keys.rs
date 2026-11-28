@@ -7,6 +7,19 @@ use rail_core::splits::{SplitId, SplitScope};
 
 use super::{EditorField, Page, RouteFocus, SplitCommand, SplitUi, UiOutcome};
 
+fn pending_teach_key(command: &SplitCommand, key: KeyCode) -> bool {
+    match command {
+        SplitCommand::TeachRead(_) => true,
+        SplitCommand::TeachApply(_) | SplitCommand::TeachFeedback(_) => {
+            matches!(
+                key,
+                KeyCode::Down | KeyCode::Up | KeyCode::Tab | KeyCode::BackTab
+            )
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ManageAction {
     New,
@@ -50,25 +63,12 @@ impl SplitUi {
         if self.page == Page::TeachBulk {
             return self.bulk_key(key);
         }
-        if self.page == Page::Teach
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|work| match work.command {
-                    SplitCommand::TeachRead(_) => true,
-                    SplitCommand::TeachApply(_) | SplitCommand::TeachFeedback(_) => {
-                        matches!(
-                            key.code,
-                            KeyCode::Down | KeyCode::Up | KeyCode::Tab | KeyCode::BackTab
-                        )
-                    }
-                    _ => false,
-                })
-        {
-            return self.teach_key(key);
-        }
-        if self.pending.is_some() {
-            return UiOutcome::default();
+        if let Some(work) = &self.pending {
+            return if self.page == Page::Teach && pending_teach_key(&work.command, key.code) {
+                self.teach_key(key)
+            } else {
+                UiOutcome::default()
+            };
         }
         match self.page {
             Page::Manage => self.manage_key(key),
@@ -82,22 +82,24 @@ impl SplitUi {
             Page::TeachBulk => self.bulk_key(key),
             Page::Rules => self.rules_key(key),
             Page::Delete { id, confirm } => self.delete_key(key, id, confirm),
-            Page::Discard { discard } => {
-                match key.code {
-                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
-                        self.page = Page::Discard { discard: !discard }
-                    }
-                    KeyCode::Enter => {
-                        self.page = if discard { Page::Manage } else { Page::Editor };
-                        if discard {
-                            self.editor = None;
-                        }
-                    }
-                    _ => {}
-                }
-                UiOutcome::default()
-            }
+            Page::Discard { discard } => self.discard_key(key, discard),
         }
+    }
+
+    fn discard_key(&mut self, key: KeyEvent, discard: bool) -> UiOutcome {
+        match key.code {
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+                self.page = Page::Discard { discard: !discard }
+            }
+            KeyCode::Enter => {
+                self.page = if discard { Page::Manage } else { Page::Editor };
+                if discard {
+                    self.editor = None;
+                }
+            }
+            _ => {}
+        }
+        UiOutcome::default()
     }
 
     fn field_escape(&mut self, key: KeyEvent) -> bool {

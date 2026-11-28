@@ -288,27 +288,7 @@ fn bulk_picker_review_and_save_each_fit_their_current_rows() {
         let SplitCommand::TeachBulkApply(request) = save.command else {
             panic!("group apply")
         };
-        let selected_outcomes = request
-            .items
-            .into_iter()
-            .map(|item| {
-                let mut outcome = included_outcome();
-                outcome.thread = item.thread;
-                outcome.destination_resolution.as_mut().unwrap().source =
-                    ResolutionSource::Conversation;
-                outcome
-            })
-            .collect();
-        ui.finish(
-            save.ticket,
-            Ok(SplitReply::Route(SplitRouteResponse {
-                rules_revision: RulesRevision(2),
-                view_revision: SplitViewRevision(2),
-                undo_token: UndoToken::new(),
-                affected_conversations: 2,
-                selected_outcomes,
-            })),
-        );
+        ui.finish(save.ticket, Ok(group_include_reply(request)));
         let saved = paint(&ui, width, height);
         assert!(
             saved.contains("Saved 2 conversations.")
@@ -317,6 +297,27 @@ fn bulk_picker_review_and_save_each_fit_their_current_rows() {
         );
         assert!(fitted_box_size(&saved).1 < review.1);
     }
+}
+
+fn group_include_reply(request: SplitTeachBulkApplyRequest) -> SplitReply {
+    let selected_outcomes = request
+        .items
+        .into_iter()
+        .map(|item| {
+            let mut outcome = included_outcome();
+            outcome.thread = item.thread;
+            outcome.destination_resolution.as_mut().unwrap().source =
+                ResolutionSource::Conversation;
+            outcome
+        })
+        .collect();
+    SplitReply::Route(SplitRouteResponse {
+        rules_revision: RulesRevision(2),
+        view_revision: SplitViewRevision(2),
+        undo_token: UndoToken::new(),
+        affected_conversations: 2,
+        selected_outcomes,
+    })
 }
 
 #[test]

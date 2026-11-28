@@ -134,28 +134,32 @@ async fn split_view_unsorted_uses_only_current_conversation_totals() {
             .split_rows()
             .find(|row| row.key == sidebar_tree::RowKey::Split(None));
         assert_eq!(row.map(|row| row.count), expected);
-        assert_eq!(
-            sidebar_text(&screen, Icons::Ascii).contains("Unsorted"),
-            expected.is_some()
-        );
-        assert_eq!(screen.sidebar.unread(&ScopeChoice::Unsorted), 0);
-        assert_eq!(
-            screen
-                .sidebar
-                .split_scopes()
-                .contains(&ScopeChoice::Unsorted),
-            expected.is_some()
-        );
-        assert_eq!(
-            screen
-                .palette_entries()
-                .iter()
-                .any(|entry| entry.text == "Split: Unsorted"),
-            expected.is_some()
-        );
+        assert_unsorted_visibility(&screen, expected.is_some());
         assert_eq!(screen.scope, scope);
     }
     assert_eq!(screen.ctx.store.queries(), reads);
+}
+
+fn assert_unsorted_visibility(screen: &MailScreen, visible: bool) {
+    assert_eq!(
+        sidebar_text(screen, Icons::Ascii).contains("Unsorted"),
+        visible
+    );
+    assert_eq!(screen.sidebar.unread(&ScopeChoice::Unsorted), 0);
+    assert_eq!(
+        screen
+            .sidebar
+            .split_scopes()
+            .contains(&ScopeChoice::Unsorted),
+        visible
+    );
+    assert_eq!(
+        screen
+            .palette_entries()
+            .iter()
+            .any(|entry| entry.text == "Split: Unsorted"),
+        visible
+    );
 }
 
 #[tokio::test]

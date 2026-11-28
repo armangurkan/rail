@@ -172,19 +172,23 @@ fn split_u04_list_enable_rules_and_retry_have_distinct_typed_wire_boundaries() {
     for (command, method, reply) in cases {
         assert_eq!(command.method(), method);
         assert!(command.params().unwrap().is_object());
-        match (method, command.decode(reply).unwrap()) {
-            ("split.list", SplitReply::List(answer)) => assert_eq!(answer.definitions.len(), 2),
-            ("split.enable", SplitReply::Enable(answer)) => {
-                assert_eq!(answer.state, SplitApplyState::Applied)
-            }
-            ("split.rules.list", SplitReply::Rules(answer)) => {
-                assert!(answer.routing_sender.is_some())
-            }
-            ("split.retry", SplitReply::Retry(answer)) => {
-                assert_eq!(answer.queued, 0);
-                assert_eq!(answer.paused_reason, Some(SplitPauseReason::BudgetPaused));
-            }
-            _ => panic!("typed reply must match the requested operation"),
+        assert_typed_reply(method, command.decode(reply).unwrap());
+    }
+}
+
+fn assert_typed_reply(method: &str, reply: SplitReply) {
+    match (method, reply) {
+        ("split.list", SplitReply::List(answer)) => assert_eq!(answer.definitions.len(), 2),
+        ("split.enable", SplitReply::Enable(answer)) => {
+            assert_eq!(answer.state, SplitApplyState::Applied)
         }
+        ("split.rules.list", SplitReply::Rules(answer)) => {
+            assert!(answer.routing_sender.is_some())
+        }
+        ("split.retry", SplitReply::Retry(answer)) => {
+            assert_eq!(answer.queued, 0);
+            assert_eq!(answer.paused_reason, Some(SplitPauseReason::BudgetPaused));
+        }
+        _ => panic!("typed reply must match the requested operation"),
     }
 }

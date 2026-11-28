@@ -107,21 +107,7 @@ impl MailScreen {
                 self.attachment_event(event)
             }
             MailEvent::Daemon(event) => self.on_daemon(event),
-            MailEvent::Timer {
-                token,
-                kind: Timer::Requery,
-            } if token == self.requery_token && self.requery_pending => {
-                if self.mail_requery_due {
-                    self.requery()
-                } else {
-                    self.requery_pending = false;
-                    self.refresh_split_snapshot()
-                }
-            }
-            MailEvent::Timer {
-                token,
-                kind: Timer::Filter,
-            } if token == self.filter_token => self.apply_filter(),
+            MailEvent::Timer { token, kind } => self.mail_timer(token, kind),
             MailEvent::Snoozes { seq, result } => self.snoozes_read(seq, result),
             MailEvent::Unsnoozed {
                 seq,
@@ -133,6 +119,21 @@ impl MailScreen {
                 self.saved_searches_changed(result, renamed)
             }
             other => self.action_event(other),
+        }
+    }
+
+    fn mail_timer(&mut self, token: u64, kind: Timer) -> Vec<Effect> {
+        match kind {
+            Timer::Requery if token == self.requery_token && self.requery_pending => {
+                if self.mail_requery_due {
+                    self.requery()
+                } else {
+                    self.requery_pending = false;
+                    self.refresh_split_snapshot()
+                }
+            }
+            Timer::Filter if token == self.filter_token => self.apply_filter(),
+            _ => self.action_event(MailEvent::Timer { token, kind }),
         }
     }
 

@@ -180,11 +180,12 @@ async fn mount_selected(
     (thread, rules, split_id)
 }
 
-#[tokio::test]
-async fn split_teach_reinclude_after_undo_refreshes_the_captured_conversation() {
-    let mut fixture = Fixture::new().await;
-    let (thread, rules, split_id) = mount_selected(&mut fixture).await;
-    let screen = &mut fixture.screen;
+fn confirm_selected_include(
+    screen: &mut MailScreen,
+    thread: &rail_core::splits::ThreadRef,
+    rules: &SplitRulesListResponse,
+    split_id: SplitId,
+) -> UndoToken {
     drop(screen.update(Msg::Key(key(KeyCode::Char('i')))));
     let seq = screen
         .split
@@ -203,6 +204,15 @@ async fn split_teach_reinclude_after_undo_refreshes_the_captured_conversation() 
     confirmed.resolutions.get_mut(&split_id).unwrap().kind = ResolutionKind::Included;
     confirmed.resolutions.get_mut(&split_id).unwrap().source = ResolutionSource::Conversation;
     drop(screen.split_answer(read_seq, Ok(test_teach_reply(thread.clone(), confirmed))));
+    token
+}
+
+#[tokio::test]
+async fn split_teach_reinclude_after_undo_refreshes_the_captured_conversation() {
+    let mut fixture = Fixture::new().await;
+    let (thread, rules, split_id) = mount_selected(&mut fixture).await;
+    let screen = &mut fixture.screen;
+    let token = confirm_selected_include(screen, &thread, &rules, split_id);
     drop(screen.update(Msg::Key(key(KeyCode::Char('u')))));
     let undo_seq = exact_undo(screen, token);
     assert!(
@@ -267,30 +277,32 @@ fn selected_read_seq(screen: &MailScreen) -> u64 {
         .expect("the selected conversation must refresh while global counts are pending")
 }
 
+fn close_teach_with_pending_include(screen: &mut MailScreen) -> u64 {
+    drop(screen.update(Msg::Key(key(KeyCode::Char('i')))));
+    let seq = screen
+        .split
+        .pending
+        .iter()
+        .find_map(|(seq, pending)| match pending {
+            Pending::Manage {
+                action_seq: Some(_),
+                ..
+            } => Some(*seq),
+            _ => None,
+        })
+        .expect("pending Include");
+    drop(screen.update(Msg::Key(key(KeyCode::Esc))));
+    assert!(screen.split.manager.is_none());
+    seq
+}
+
 #[tokio::test]
 async fn split_teach_escape_then_global_undo_keeps_the_original_selected_authority() {
     for early in [true, false] {
         let mut fixture = Fixture::new().await;
         let (thread, rules, split_id) = mount_selected(&mut fixture).await;
         let screen = &mut fixture.screen;
-        drop(screen.update(Msg::Key(key(KeyCode::Char('i')))));
-        let seq = *screen
-            .split
-            .pending
-            .iter()
-            .find(|(_, p)| {
-                matches!(
-                    p,
-                    Pending::Manage {
-                        action_seq: Some(_),
-                        ..
-                    }
-                )
-            })
-            .unwrap()
-            .0;
-        drop(screen.update(Msg::Key(key(KeyCode::Esc))));
-        assert!(screen.split.manager.is_none());
+        let seq = close_teach_with_pending_include(screen);
         if early {
             assert!(screen.update(Msg::Key(key(KeyCode::Char('z')))).is_empty());
         }

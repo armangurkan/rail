@@ -1,7 +1,8 @@
 //! The answer keys stay visible while the independent split choices scroll.
 
 use rail_core::ops::splits::{SplitRulesListResponse, SplitTeachAction, SplitTeachProposalSource};
-use rail_core::splits::{ResolutionKind, RuleDecision};
+use rail_core::splits::{ResolutionKind, RuleDecision, SplitDefinition, SplitId, ThreadRef};
+use ratatui::style::Style;
 
 use super::super::teach::Teach;
 use super::*;
@@ -80,7 +81,22 @@ impl SplitUi {
             width,
             theme.muted,
         );
-        let status = if undo == TeachUndo::Undoing {
+        if let Some((message, style)) = self.teach_status(undo, theme) {
+            wrapped(&mut header, message, width, style);
+        } else if let Some(message) =
+            teach.feedback(rules.rules_revision, self.snapshot.rules_revision)
+        {
+            wrapped(&mut header, &message, width, theme.accent);
+        }
+        self.teach_notices(&mut header, width, theme);
+        let choices = self.teach_membership_rows(teach, rules, width, theme, icons);
+        let footer = self.teach_actions(width, theme, undo);
+        let area = modal.fit(frame, theme, header.iter().chain(&choices).chain(&footer));
+        draw_sections(frame, area, header, choices, footer);
+    }
+
+    fn teach_status(&self, undo: TeachUndo, theme: &Theme) -> Option<(&'static str, Style)> {
+        if undo == TeachUndo::Undoing {
             Some(("Undoing split choice...", theme.muted))
         } else if matches!(
             self.pending.as_ref().map(|work| &work.command),
@@ -111,17 +127,13 @@ impl SplitUi {
             Some(("Refreshing split choices...", theme.muted))
         } else {
             None
-        };
-        if let Some((message, style)) = status {
-            wrapped(&mut header, message, width, style);
-        } else if let Some(message) =
-            teach.feedback(rules.rules_revision, self.snapshot.rules_revision)
-        {
-            wrapped(&mut header, &message, width, theme.accent);
         }
+    }
+
+    fn teach_notices(&self, header: &mut Vec<Row>, width: usize, theme: &Theme) {
         if !self.teach_allowed() {
             wrapped(
-                &mut header,
+                header,
                 "Split choices are read-only. Check split inbox settings.",
                 width,
                 theme.muted,
@@ -131,7 +143,7 @@ impl SplitUi {
             && self.teach_writable()
         {
             wrapped(
-                &mut header,
+                header,
                 "Inbox counts are still indexing.",
                 width,
                 theme.muted,
@@ -141,16 +153,12 @@ impl SplitUi {
             && self.selected_teach_split().is_none()
         {
             wrapped(
-                &mut header,
+                header,
                 "Selected split unavailable. Choose another split.",
                 width,
                 theme.muted,
             );
         }
-        let choices = self.teach_membership_rows(teach, rules, width, theme, icons);
-        let footer = self.teach_actions(width, theme, undo);
-        let area = modal.fit(frame, theme, header.iter().chain(&choices).chain(&footer));
-        draw_sections(frame, area, header, choices, footer);
     }
 
     fn teach_membership_rows(
@@ -170,16 +178,7 @@ impl SplitUi {
             .iter()
             .filter(|split| split.enabled)
         {
-            let resolution = rules.resolutions.get(&split.id).filter(|_| confirmed);
-            let state = match resolution.map(|result| result.kind) {
-                Some(ResolutionKind::Included) => "Included",
-                Some(ResolutionKind::Excluded) => "Excluded",
-                Some(ResolutionKind::Uncertain) => "Uncertain",
-                Some(ResolutionKind::Pending) => "Pending",
-                Some(ResolutionKind::Error) => "Failed",
-                None if !confirmed => "Checking",
-                None => "Unavailable",
-            };
+            let (state, reason) = membership_description(rules, split.id, confirmed);
             control(
                 &mut choices,
                 &format!("{state:<9} {}", split.name),
@@ -188,40 +187,9 @@ impl SplitUi {
                 theme,
                 icons,
             );
-            let reason = resolution.map_or_else(
-                || {
-                    if confirmed {
-                        "This split has no current choice for this conversation.".into()
-                    } else {
-                        "Current membership has not been confirmed.".into()
-                    }
-                },
-                |result| {
-                    routing::source_reason(
-                        result,
-                        rules.routing_sender.as_ref(),
-                        rules.question_versions.get(&split.id).copied(),
-                    )
-                },
-            );
             wrapped(&mut choices, &format!("  {reason}"), width, theme.muted);
             if teach.selected == Some(split.id) {
-                if confirmed && let Some(decision) = teach.lessons.get(&split.id) {
-                    plain(&mut choices, example_label(*decision), theme.text);
-                }
-                let criterion = if split.is_filter_only() {
-                    &split.filter
-                } else {
-                    &split.question
-                };
-                if !criterion.is_empty() {
-                    wrapped(
-                        &mut choices,
-                        &format!("  Criterion: {criterion}"),
-                        width,
-                        theme.muted,
-                    );
-                }
+                selected_split_details(&mut choices, teach, split, confirmed, width, theme);
             }
         }
         if choices.is_empty() {
@@ -278,106 +246,71 @@ impl SplitUi {
         let Some((thread, _)) = &self.rules else {
             return;
         };
-        let width = modal.width;
-        let mut body = Vec::new();
+        let mut rows = ExampleRows::default();
         if modal.compact {
-            plain(&mut body, modal.title, theme.accent);
+            plain(&mut rows.body, modal.title, theme.accent);
         }
-        let mut keys = Vec::new();
-        let mut proposal_keys = Vec::new();
-        let mut proposal_rows = None;
         if self.example_prompt_current()
             && let Some(split) = self.selected_teach_split()
         {
-            wrapped(
-                &mut body,
-                &format!("Account: {}", thread.account_address),
-                width,
-                theme.text,
-            );
-            wrapped(
-                &mut body,
-                &format!("Split: {}", split.name),
-                width,
-                theme.text,
-            );
-            let can_teach = self.can_teach_example();
-            proposal_rows = self.proposal_rows(&mut body, &mut proposal_keys, width, theme);
-            if proposal_rows.is_none() && can_teach {
-                plain(&mut body, "No local suggestion.", theme.muted);
-                if self.practice_available() {
-                    wrapped(
-                        &mut keys,
-                        "p Try a practice suggestion",
-                        width,
-                        theme.accent,
-                    );
-                }
-            }
-            if let Some(decision) = self.selected_lesson() {
-                plain(&mut body, example_label(decision), theme.text);
-                wrapped(
-                    &mut keys,
-                    "f Forget example (keep this choice)",
-                    width,
-                    theme.accent,
-                );
-            }
-            wrapped(
-                &mut body,
-                if can_teach {
-                    "Teach similar mail in this Inbox, now and as new mail arrives."
-                } else {
-                    "You can forget the saved example for this split."
-                },
-                width,
-                theme.text,
-            );
-            wrapped(
-                &mut body,
-                &format!("Criterion: {}", split.question),
-                width,
-                theme.muted,
-            );
-            if can_teach {
-                wrapped(
-                    &mut keys,
-                    "i Teach Include   e Teach Exclude",
-                    width,
-                    theme.accent,
-                );
-            }
+            self.example_rows(&mut rows, thread, split, modal.width, theme);
         } else {
             let reason = self.error.unwrap_or(if self.teach_membership_current() {
                 "These choices changed. Go back and review the split before teaching."
             } else {
                 "Current choices are unverified. Go back and check the split before teaching."
             });
-            wrapped(&mut body, reason, width, theme.text);
+            wrapped(&mut rows.body, reason, modal.width, theme.text);
         }
-        plain(&mut keys, "Esc Back", theme.muted);
-        let show_proposal_keys = proposal_rows.is_some_and(|rows| {
-            rows + keys.len() + proposal_keys.len() <= usize::from(modal.height)
-                && body[..rows]
-                    .iter()
-                    .chain(&proposal_keys)
-                    .all(|row| row.fits(width))
-        });
-        if show_proposal_keys {
-            proposal_keys.append(&mut keys);
-            keys = proposal_keys;
-        }
-        self.mark_proposal_displayed(show_proposal_keys);
-        let area = modal.fit(frame, theme, body.iter().chain(&keys));
-        let key_height = area.height.min(keys.len() as u16);
-        let body_height = area.height - key_height;
-        let key_area = Rect::new(area.x, area.bottom() - key_height, area.width, key_height);
-        draw_rows(
-            frame,
-            Rect::new(area.x, area.y, area.width, body_height),
-            body,
+        plain(&mut rows.keys, "Esc Back", theme.muted);
+        self.mark_proposal_displayed(rows.reveal_proposal_keys(&modal));
+        rows.draw(frame, modal, theme);
+    }
+
+    fn example_rows(
+        &self,
+        rows: &mut ExampleRows,
+        thread: &ThreadRef,
+        split: &SplitDefinition,
+        width: usize,
+        theme: &Theme,
+    ) {
+        wrapped(
+            &mut rows.body,
+            &format!("Account: {}", thread.account_address),
+            width,
+            theme.text,
         );
-        draw_rows(frame, key_area, keys);
+        wrapped(
+            &mut rows.body,
+            &format!("Split: {}", split.name),
+            width,
+            theme.text,
+        );
+        let can_teach = self.can_teach_example();
+        rows.proposal_end =
+            self.proposal_rows(&mut rows.body, &mut rows.proposal_keys, width, theme);
+        if rows.proposal_end.is_none() && can_teach {
+            plain(&mut rows.body, "No local suggestion.", theme.muted);
+            if self.practice_available() {
+                wrapped(
+                    &mut rows.keys,
+                    "p Try a practice suggestion",
+                    width,
+                    theme.accent,
+                );
+            }
+        }
+        if let Some(decision) = self.selected_lesson() {
+            plain(&mut rows.body, example_label(decision), theme.text);
+            wrapped(
+                &mut rows.keys,
+                "f Forget example (keep this choice)",
+                width,
+                theme.accent,
+            );
+        }
+        rows.teaching_instructions(can_teach, &split.question, width, theme);
     }
 
     fn proposal_rows(
@@ -416,6 +349,131 @@ impl SplitUi {
             theme.accent,
         );
         Some(body.len())
+    }
+}
+
+fn membership_description(
+    rules: &SplitRulesListResponse,
+    id: SplitId,
+    confirmed: bool,
+) -> (&'static str, String) {
+    if !confirmed {
+        return (
+            "Checking",
+            "Current membership has not been confirmed.".into(),
+        );
+    }
+    let Some(result) = rules.resolutions.get(&id) else {
+        return (
+            "Unavailable",
+            "This split has no current choice for this conversation.".into(),
+        );
+    };
+    let state = match result.kind {
+        ResolutionKind::Included => "Included",
+        ResolutionKind::Excluded => "Excluded",
+        ResolutionKind::Uncertain => "Uncertain",
+        ResolutionKind::Pending => "Pending",
+        ResolutionKind::Error => "Failed",
+    };
+    let reason = routing::source_reason(
+        result,
+        rules.routing_sender.as_ref(),
+        rules.question_versions.get(&id).copied(),
+    );
+    (state, reason)
+}
+
+fn selected_split_details(
+    rows: &mut Vec<Row>,
+    teach: &Teach,
+    split: &SplitDefinition,
+    confirmed: bool,
+    width: usize,
+    theme: &Theme,
+) {
+    if confirmed && let Some(decision) = teach.lessons.get(&split.id) {
+        plain(rows, example_label(*decision), theme.text);
+    }
+    let criterion = if split.is_filter_only() {
+        &split.filter
+    } else {
+        &split.question
+    };
+    if !criterion.is_empty() {
+        wrapped(
+            rows,
+            &format!("  Criterion: {criterion}"),
+            width,
+            theme.muted,
+        );
+    }
+}
+
+#[derive(Default)]
+struct ExampleRows {
+    body: Vec<Row>,
+    keys: Vec<Row>,
+    proposal_keys: Vec<Row>,
+    proposal_end: Option<usize>,
+}
+
+impl ExampleRows {
+    fn teaching_instructions(
+        &mut self,
+        can_teach: bool,
+        criterion: &str,
+        width: usize,
+        theme: &Theme,
+    ) {
+        let text = if can_teach {
+            "Teach similar mail in this Inbox, now and as new mail arrives."
+        } else {
+            "You can forget the saved example for this split."
+        };
+        wrapped(&mut self.body, text, width, theme.text);
+        wrapped(
+            &mut self.body,
+            &format!("Criterion: {criterion}"),
+            width,
+            theme.muted,
+        );
+        if can_teach {
+            wrapped(
+                &mut self.keys,
+                "i Teach Include   e Teach Exclude",
+                width,
+                theme.accent,
+            );
+        }
+    }
+
+    fn reveal_proposal_keys(&mut self, modal: &TeachModal) -> bool {
+        let visible = self.proposal_end.is_some_and(|end| {
+            end + self.keys.len() + self.proposal_keys.len() <= usize::from(modal.height)
+                && self.body[..end]
+                    .iter()
+                    .chain(&self.proposal_keys)
+                    .all(|row| row.fits(modal.width))
+        });
+        if visible {
+            self.proposal_keys.append(&mut self.keys);
+            std::mem::swap(&mut self.proposal_keys, &mut self.keys);
+        }
+        visible
+    }
+
+    fn draw(self, frame: &mut Frame, modal: TeachModal, theme: &Theme) {
+        let area = modal.fit(frame, theme, self.body.iter().chain(&self.keys));
+        let key_height = area.height.min(self.keys.len() as u16);
+        let body_height = area.height - key_height;
+        let key_area = Rect::new(area.x, area.bottom() - key_height, area.width, key_height);
+        draw_rows(
+            frame,
+            Rect::new(area.x, area.y, area.width, body_height),
+            self.body,
+        );
+        draw_rows(frame, key_area, self.keys);
     }
 }
 

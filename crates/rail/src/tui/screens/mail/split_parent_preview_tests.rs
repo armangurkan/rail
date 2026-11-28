@@ -439,48 +439,42 @@ async fn split_parent_preview_fix_preserves_commit_refresh_and_authoritative_und
     assert!(!fixture.screen.split.snapshot_current);
     assert!(fixture.screen.status.notice().unwrap().contains("Undo"));
     finish_route_refresh(&mut fixture.screen);
-    let previous_list = fixture.screen.split.latest_list;
-    let undo = fixture.screen.mail_action(Action::GlobalUndo).unwrap();
+    assert_undo_refreshes_committed_route(&mut fixture.screen, token);
+    fixture.stop().await;
+}
+
+fn assert_undo_refreshes_committed_route(screen: &mut MailScreen, token: UndoToken) {
+    let previous_list = screen.split.latest_list;
+    let undo = screen.mail_action(Action::GlobalUndo).unwrap();
     assert_eq!(undo.len(), 1);
     drop(undo);
-    let seq = undo_seq(&fixture.screen, token);
-    assert!(
-        fixture
-            .screen
-            .mail_action(Action::GlobalUndo)
-            .unwrap()
-            .is_empty()
-    );
+    let seq = undo_seq(screen, token);
+    assert!(screen.mail_action(Action::GlobalUndo).unwrap().is_empty());
     let restored = SplitReply::Undo(SplitUndoResponse {
         view_revision: SplitViewRevision(3),
         rules_revision: RulesRevision(3),
     });
-    drop(reply(&mut fixture.screen, seq, Ok(restored)));
+    drop(reply(screen, seq, Ok(restored)));
     assert!(
-        list_pending(&fixture.screen),
+        list_pending(screen),
         "authoritative Undo still refreshes SplitList"
     );
     assert!(
-        !fixture.screen.split.snapshot_current,
+        !screen.split.snapshot_current,
         "Undo invalidates the settled snapshot"
     );
     assert_ne!(
-        fixture.screen.split.latest_list, previous_list,
+        screen.split.latest_list, previous_list,
         "Undo requests a new List"
     );
-    assert_eq!(
-        fixture.screen.status.notice(),
-        Some("Split choices restored.")
-    );
+    assert_eq!(screen.status.notice(), Some("Split choices restored."));
     assert!(
-        fixture
-            .screen
+        screen
             .split
             .pending
             .values()
             .all(|pending| !matches!(pending, Pending::Undo { .. }))
     );
-    fixture.stop().await;
 }
 
 #[tokio::test]

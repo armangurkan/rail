@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use rail_core::ops::{
     OpError,
-    splits::{SplitErrorCode, SplitTeachBulkUndoRequest, SplitTeachUndoRequest},
+    splits::{SplitErrorCode, SplitTeachBulkUndoRequest, SplitTeachUndoRequest, SplitUndoResponse},
 };
+use rail_core::splits::{RulesRevision, SplitId, ThreadRef};
 
 use super::{LastAction, MailScreen, Record};
 use crate::tui::app::Effect;
@@ -14,7 +15,7 @@ use crate::tui::data::splits_link::{
     valid_teach_commit,
 };
 use crate::tui::screens::mail::selection::{Picked, Selection};
-use crate::tui::screens::mail::splits::TeachUndo;
+use crate::tui::screens::mail::splits::{TeachUndo, valid_outcomes};
 
 const SPLIT_UNDO_TICKS: usize = 2_400;
 const SPLIT_UNDO_GRACE: Duration = Duration::from_secs(600);
@@ -23,6 +24,39 @@ pub(super) struct SplitUndo {
     instance: u64,
     command: SplitCommand,
     undo: Option<UndoRequest>,
+}
+
+/// Identifies the original dialog and lesson independently of the global undo slot.
+struct UndoOrigin {
+    group_owner: Option<u64>,
+    teach_target: Option<(u64, ThreadRef)>,
+    lesson: Option<SplitId>,
+}
+
+impl UndoOrigin {
+    fn new(record: &LastAction, request: &UndoRequest, current_connection: bool) -> Self {
+        let split = record.split.as_ref();
+        let current = split.filter(|_| current_connection);
+        let group_owner = current
+            .filter(|_| matches!(request, UndoRequest::TeachBulk(_)))
+            .map(|split| split.instance);
+        let teach_target =
+            current.and_then(|split| Some((split.instance, split.conversation()?.clone())));
+        let lesson = split.and_then(|split| match &split.command {
+            SplitCommand::TeachApply(request)
+                if request.learn_similar || request.forget_example =>
+            {
+                Some(request.split_id)
+            }
+            SplitCommand::TeachFeedback(request) => Some(request.split_id),
+            _ => None,
+        });
+        Self {
+            group_owner,
+            teach_target,
+            lesson,
+        }
+    }
 }
 
 impl SplitUndo {
@@ -88,15 +122,7 @@ impl SplitUndo {
                 }))
             }
             (SplitCommand::Route(request), SplitReply::Route(answer))
-                if answer.selected_outcomes.len() == request.threads.len()
-                    && request.threads.iter().all(|thread| {
-                        answer
-                            .selected_outcomes
-                            .iter()
-                            .filter(|outcome| &outcome.thread == thread)
-                            .count()
-                            == 1
-                    }) =>
+                if valid_outcomes(request, &answer.selected_outcomes) =>
             {
                 Some(UndoRequest::General(answer.undo_token))
             }
@@ -330,9 +356,37 @@ impl MailScreen {
         current_connection: bool,
         result: Result<SplitReply, OpError>,
     ) -> Vec<Effect> {
-        let Some((current, mut record)) = self.take_split_record(seq) else {
+        let Some((current, record)) = self.take_pending_undo(seq, &request) else {
             return Vec::new();
         };
+        let selected = matches!(request, UndoRequest::Selected(_));
+        let origin = UndoOrigin::new(&record, &request, current_connection);
+        let feedback = match result {
+            Ok(SplitReply::Undo(answer)) if confirms_undo(&request, &answer) => {
+                self.apply_undo_revision(&origin, &answer, current_connection);
+                let message = match request {
+                    UndoRequest::TeachBulk(_) => "Group undone.",
+                    UndoRequest::Selected(_) => "Undo saved.",
+                    UndoRequest::General(_) => "Split choices restored.",
+                };
+                current.then_some((message, Some(answer.rules_revision)))
+            }
+            other => self
+                .reject_split_undo(current, record, &origin, selected, &other)
+                .map(|message| (message, None)),
+        };
+        let mut effects = Vec::new();
+        if let Some((message, revision)) = feedback {
+            effects =
+                self.show_undo_feedback(&origin, selected, current_connection, message, revision);
+        }
+        effects.extend(self.read_split_snapshot());
+        effects.extend(self.dirty());
+        effects
+    }
+
+    fn take_pending_undo(&mut self, seq: u64, request: &UndoRequest) -> Option<(bool, LastAction)> {
+        let (current, mut record) = self.take_split_record(seq)?;
         if record.undos != 1
             || record
                 .split
@@ -342,129 +396,109 @@ impl MailScreen {
                 != Some(request.token())
         {
             self.keep_split_record(current, record);
-            return Vec::new();
+            return None;
         }
         record.undos = 0;
-        let selected = matches!(request, UndoRequest::Selected(_));
-        let group = matches!(request, UndoRequest::TeachBulk(_));
-        let group_owner = record
-            .split
-            .as_ref()
-            .filter(|_| group && current_connection)
-            .map(|split| split.instance);
-        let lesson = record
-            .split
-            .as_ref()
-            .and_then(|split| match &split.command {
-                SplitCommand::TeachApply(request)
-                    if request.learn_similar || request.forget_example =>
-                {
-                    Some(request.split_id)
-                }
-                SplitCommand::TeachFeedback(request) => Some(request.split_id),
-                _ => None,
-            });
-        let teach_target = record
-            .split
-            .as_ref()
-            .filter(|_| current_connection)
-            .and_then(|split| Some((split.instance, split.conversation()?.clone())));
-        let mut feedback = None;
-        match result {
-            Ok(SplitReply::Undo(answer))
-                if match &request {
-                    UndoRequest::Selected(origin) => {
-                        answer.rules_revision.0 > origin.expected_rules_revision.0
-                    }
-                    UndoRequest::TeachBulk(origin) => {
-                        answer.rules_revision.0 > origin.expected_rules_revision.0
-                    }
-                    UndoRequest::General(_) => true,
-                } =>
-            {
-                if current_connection {
-                    self.split.known_revision =
-                        self.split.known_revision.max(answer.view_revision.0);
-                }
-                if let Some((instance, manager)) = self.split.manager.as_mut()
-                    && group_owner == Some(*instance)
-                {
-                    manager.bulk_undone(&answer);
-                }
-                if let Some((instance, manager)) = self.split.manager.as_mut()
-                    && teach_target.as_ref().is_some_and(|(owner, thread)| {
-                        instance == owner && manager.teach_thread() == Some(thread)
-                    })
-                {
-                    manager.observe_revisions(answer.view_revision, answer.rules_revision);
-                }
-                if current {
-                    feedback = Some((
-                        if group {
-                            "Group undone."
-                        } else if selected {
-                            "Undo saved."
-                        } else {
-                            "Split choices restored."
-                        },
-                        Some(answer.rules_revision),
-                    ));
-                }
+        Some((current, record))
+    }
+
+    fn apply_undo_revision(
+        &mut self,
+        origin: &UndoOrigin,
+        answer: &SplitUndoResponse,
+        current_connection: bool,
+    ) {
+        if current_connection {
+            self.split.known_revision = self.split.known_revision.max(answer.view_revision.0);
+        }
+        if let Some((instance, manager)) = self.split.manager.as_mut() {
+            if origin.group_owner == Some(*instance) {
+                manager.bulk_undone(answer);
             }
-            other => {
-                let code = other.as_ref().err().and_then(split_error_code);
-                if current {
-                    let message = match &other {
-                        Ok(_) if selected => crate::tui::screens::mail::splits::selected_error(
-                            Some(SplitErrorCode::InvalidResponse),
-                            "",
-                        ),
-                        Err(error) if selected && code.is_some() => {
-                            crate::tui::screens::mail::splits::selected_error(code, &error.message)
-                        }
-                        _ => undo_failure(code),
-                    };
-                    if let Some((instance, manager)) = self.split.manager.as_mut()
-                        && group_owner == Some(*instance)
-                    {
-                        manager.bulk_undo_failed(message);
-                    }
-                    feedback = Some((message, None));
-                }
-                if !matches!(
-                    code,
-                    Some(SplitErrorCode::UndoConflict | SplitErrorCode::UndoExpired)
-                ) {
-                    record.undo_wanted = false;
-                    self.keep_split_record(current, record);
-                }
+            if origin.teach_target.as_ref().is_some_and(|(owner, thread)| {
+                instance == owner && manager.teach_thread() == Some(thread)
+            }) {
+                manager.observe_revisions(answer.view_revision, answer.rules_revision);
             }
         }
+    }
+
+    fn reject_split_undo(
+        &mut self,
+        current: bool,
+        mut record: LastAction,
+        origin: &UndoOrigin,
+        selected: bool,
+        result: &Result<SplitReply, OpError>,
+    ) -> Option<&'static str> {
+        let code = result.as_ref().err().and_then(split_error_code);
+        let feedback = current.then(|| {
+            let message = match result {
+                Ok(_) if selected => crate::tui::screens::mail::splits::selected_error(
+                    Some(SplitErrorCode::InvalidResponse),
+                    "",
+                ),
+                Err(error) if selected && code.is_some() => {
+                    crate::tui::screens::mail::splits::selected_error(code, &error.message)
+                }
+                _ => undo_failure(code),
+            };
+            if let Some((instance, manager)) = self.split.manager.as_mut()
+                && origin.group_owner == Some(*instance)
+            {
+                manager.bulk_undo_failed(message);
+            }
+            message
+        });
+        if !matches!(
+            code,
+            Some(SplitErrorCode::UndoConflict | SplitErrorCode::UndoExpired)
+        ) {
+            record.undo_wanted = false;
+            self.keep_split_record(current, record);
+        }
+        feedback
+    }
+
+    fn show_undo_feedback(
+        &mut self,
+        origin: &UndoOrigin,
+        selected: bool,
+        current_connection: bool,
+        mut message: &'static str,
+        revision: Option<RulesRevision>,
+    ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if let Some((mut message, restored_revision)) = feedback {
-            let mut show_status = !selected || (current_connection && !self.split_overlay_open());
-            if let (Some((owner, thread)), Some((instance, manager))) =
-                (teach_target, self.split.manager.as_mut())
-                && *instance == owner
-                && manager.teach_thread() == Some(&thread)
-            {
-                show_status = true;
-                if let Some(revision) = restored_revision {
-                    manager.teach_undo_committed(revision, lesson);
-                    message = "Undo saved.";
-                    effects = self.refresh_teach_membership();
-                } else {
-                    manager.require_snapshot();
-                    manager.teach_feedback(message);
-                }
-            }
-            if show_status {
-                self.status.notify(message, self.tick);
+        let mut show_status = !selected || (current_connection && !self.split_overlay_open());
+        if let (Some((owner, thread)), Some((instance, manager))) =
+            (&origin.teach_target, self.split.manager.as_mut())
+            && *instance == *owner
+            && manager.teach_thread() == Some(thread)
+        {
+            show_status = true;
+            if let Some(revision) = revision {
+                manager.teach_undo_committed(revision, origin.lesson);
+                message = "Undo saved.";
+                effects = self.refresh_teach_membership();
+            } else {
+                manager.require_snapshot();
+                manager.teach_feedback(message);
             }
         }
-        effects.extend(self.read_split_snapshot());
-        effects.extend(self.dirty());
+        if show_status {
+            self.status.notify(message, self.tick);
+        }
         effects
+    }
+}
+
+fn confirms_undo(request: &UndoRequest, answer: &SplitUndoResponse) -> bool {
+    match request {
+        UndoRequest::Selected(origin) => answer.rules_revision.0 > origin.expected_rules_revision.0,
+        UndoRequest::TeachBulk(origin) => {
+            answer.rules_revision.0 > origin.expected_rules_revision.0
+        }
+        UndoRequest::General(_) => true,
     }
 }
 

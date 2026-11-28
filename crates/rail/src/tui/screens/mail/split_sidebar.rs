@@ -21,7 +21,7 @@ fn row(id: Option<rail_core::splits::SplitId>, label: String, count: Option<u64>
     }
 }
 
-fn rows(snapshot: &SplitListResponse, scope: &ScopeChoice, current: bool) -> Vec<SidebarRow> {
+fn heading(snapshot: &SplitListResponse) -> SidebarRow {
     let label = match (snapshot.feature_state, snapshot.service_status.pause_reason) {
         (SplitFeatureState::Paused, Some(SplitPauseReason::ReconcilePending)) => {
             "SPLITS · indexing"
@@ -33,7 +33,7 @@ fn rows(snapshot: &SplitListResponse, scope: &ScopeChoice, current: bool) -> Vec
         (SplitFeatureState::Paused, _) => "SPLITS · paused",
         _ => "SPLITS",
     };
-    let heading = SidebarRow {
+    SidebarRow {
         kind: RowKind::Heading("SPLITS"),
         key: RowKey::Heading("SPLITS"),
         label: label.into(),
@@ -42,8 +42,11 @@ fn rows(snapshot: &SplitListResponse, scope: &ScopeChoice, current: bool) -> Vec
         foldable: false,
         folded: false,
         parents: Vec::new(),
-    };
-    let mut rows = vec![heading];
+    }
+}
+
+fn rows(snapshot: &SplitListResponse, scope: &ScopeChoice, current: bool) -> Vec<SidebarRow> {
+    let mut rows = vec![heading(snapshot)];
     // During reconciliation the store can return an Inbox fallback total.
     let unsorted = if current
         && snapshot.service_status.pause_reason != Some(SplitPauseReason::ReconcilePending)

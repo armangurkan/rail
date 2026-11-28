@@ -178,78 +178,65 @@ impl SplitCommand {
     }
 
     async fn call(&self, connector: &Connector) -> Result<SplitReply, OpError> {
+        use SplitReply::*;
         match self {
-            Self::List(request) => {
-                call::<op::SplitList>(connector, request, SplitReply::List).await
-            }
-            Self::Enable(request) => {
-                call::<op::SplitEnable>(connector, request, SplitReply::Enable).await
-            }
-            Self::Put(request) => call::<op::SplitPut>(connector, request, SplitReply::Put).await,
-            Self::Delete(request) => {
-                call::<op::SplitDelete>(connector, request, SplitReply::Delete).await
-            }
-            Self::Reorder(request) => {
-                call::<op::SplitReorder>(connector, request, SplitReply::Reorder).await
-            }
+            Self::List(request) => call::<op::SplitList>(connector, request, List).await,
+            Self::Enable(request) => call::<op::SplitEnable>(connector, request, Enable).await,
+            Self::Put(request) => call::<op::SplitPut>(connector, request, Put).await,
+            Self::Delete(request) => call::<op::SplitDelete>(connector, request, Delete).await,
+            Self::Reorder(request) => call::<op::SplitReorder>(connector, request, Reorder).await,
             Self::Preview(request) => {
-                call::<op::SplitRoutePreview>(connector, request, SplitReply::Preview).await
+                call::<op::SplitRoutePreview>(connector, request, Preview).await
             }
-            Self::Route(request) => {
-                call::<op::SplitRoute>(connector, request, SplitReply::Route).await
-            }
-            Self::Rules(request) => {
-                let result =
-                    call::<op::SplitRulesList>(connector, request, SplitReply::Rules).await;
-                if request.include_question_versions
-                    && result.as_ref().is_err_and(|error| {
-                        error.code == ErrorCode::InvalidInput
-                            && error
-                                .message
-                                .contains("unknown field `include_question_versions`")
-                    })
-                {
-                    // Older daemons reject unknown request fields before entering the handler.
-                    let legacy = SplitRulesListRequest {
-                        thread: request.thread.clone(),
-                        include_question_versions: false,
-                    };
-                    call::<op::SplitRulesList>(connector, &legacy, SplitReply::Rules).await
-                } else {
-                    result
-                }
-            }
-            Self::Reset(request) => {
-                call::<op::SplitRulesReset>(connector, request, SplitReply::Reset).await
-            }
+            Self::Route(request) => call::<op::SplitRoute>(connector, request, Route).await,
+            Self::Rules(request) => call_rules(connector, request).await,
+            Self::Reset(request) => call::<op::SplitRulesReset>(connector, request, Reset).await,
             Self::TeachRead(request) => {
-                call::<op::SplitTeachRead>(connector, request, SplitReply::TeachRead).await
+                call::<op::SplitTeachRead>(connector, request, TeachRead).await
             }
             Self::TeachApply(request) => {
-                call::<op::SplitTeachApply>(connector, request, SplitReply::Route).await
+                call::<op::SplitTeachApply>(connector, request, Route).await
             }
             Self::TeachFeedback(request) => {
-                call::<op::SplitTeachFeedback>(connector, request, SplitReply::Route).await
+                call::<op::SplitTeachFeedback>(connector, request, Route).await
             }
-            Self::TeachUndo(request) => {
-                call::<op::SplitTeachUndo>(connector, request, SplitReply::Undo).await
-            }
+            Self::TeachUndo(request) => call::<op::SplitTeachUndo>(connector, request, Undo).await,
             Self::TeachBulkRead(request) => {
-                call::<op::SplitTeachBulkRead>(connector, request, SplitReply::TeachBulkRead).await
+                call::<op::SplitTeachBulkRead>(connector, request, TeachBulkRead).await
             }
             Self::TeachBulkApply(request) => {
-                call::<op::SplitTeachBulkApply>(connector, request, SplitReply::Route).await
+                call::<op::SplitTeachBulkApply>(connector, request, Route).await
             }
             Self::TeachBulkUndo(request) => {
-                call::<op::SplitTeachBulkUndo>(connector, request, SplitReply::Undo).await
+                call::<op::SplitTeachBulkUndo>(connector, request, Undo).await
             }
-            Self::Undo(request) => {
-                call::<op::SplitUndo>(connector, request, SplitReply::Undo).await
-            }
-            Self::Retry(request) => {
-                call::<op::SplitRetry>(connector, request, SplitReply::Retry).await
-            }
+            Self::Undo(request) => call::<op::SplitUndo>(connector, request, Undo).await,
+            Self::Retry(request) => call::<op::SplitRetry>(connector, request, Retry).await,
         }
+    }
+}
+
+async fn call_rules(
+    connector: &Connector,
+    request: &SplitRulesListRequest,
+) -> Result<SplitReply, OpError> {
+    let result = call::<op::SplitRulesList>(connector, request, SplitReply::Rules).await;
+    if request.include_question_versions
+        && result.as_ref().is_err_and(|error| {
+            error.code == ErrorCode::InvalidInput
+                && error
+                    .message
+                    .contains("unknown field `include_question_versions`")
+        })
+    {
+        // Older daemons reject unknown request fields before entering the handler.
+        let legacy = SplitRulesListRequest {
+            thread: request.thread.clone(),
+            include_question_versions: false,
+        };
+        call::<op::SplitRulesList>(connector, &legacy, SplitReply::Rules).await
+    } else {
+        result
     }
 }
 

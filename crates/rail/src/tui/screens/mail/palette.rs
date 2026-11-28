@@ -15,6 +15,45 @@ impl MailScreen {
     pub(super) fn command_palette(&self) -> Palette {
         let unavailable = self.unavailable_palette_targets();
         let key = |a: Action| self.ctx.keymap.label(a);
+        let mut entries = self.palette_key_actions(&unavailable);
+        entries.extend(self.command_entries());
+        entries.extend(self.accounts.iter().enumerate().map(|(i, a)| PaletteEntry {
+            text: format!("Go to {}'s inbox", a.label),
+            search: format!(
+                "Go to {}'s inbox account {} {} {}",
+                a.label, a.label, a.name, a.address
+            ),
+            key: account_action(i + 1).map(key).unwrap_or_default(),
+            target: Target::Scope(ScopeChoice::Account(i)),
+        }));
+        entries.extend(mailbox_entries());
+        // Keep the built-in target at a stable index so an open palette can hide and
+        // restore it without moving the user's selection to a different command.
+        let named = self
+            .sidebar
+            .split_rows()
+            .filter_map(|row| match row.scope()? {
+                scope @ ScopeChoice::Split { .. } => Some((row.label.as_str(), scope)),
+                _ => None,
+            });
+        for (label, scope) in std::iter::once(("Unsorted", ScopeChoice::Unsorted)).chain(named) {
+            let name = format!("Split: {label}");
+            entries.push(PaletteEntry {
+                text: name.clone(),
+                search: name,
+                key: String::new(),
+                target: Target::Scope(scope),
+            });
+        }
+        entries.extend(self.saved_entries());
+        entries.extend(self.label_entries());
+        let mut palette = Palette::new(entries);
+        palette.set_unavailable(unavailable);
+        palette
+    }
+
+    fn palette_key_actions(&self, unavailable: &[Target]) -> Vec<PaletteEntry> {
+        let key = |a: Action| self.ctx.keymap.label(a);
         let views = self.views();
         let mut entries: Vec<PaletteEntry> = Action::ALL
             .iter()
@@ -54,40 +93,7 @@ impl MailScreen {
                 target: Target::Action(Action::GlobalUndo),
             });
         }
-        entries.extend(self.command_entries());
-        entries.extend(self.accounts.iter().enumerate().map(|(i, a)| PaletteEntry {
-            text: format!("Go to {}'s inbox", a.label),
-            search: format!(
-                "Go to {}'s inbox account {} {} {}",
-                a.label, a.label, a.name, a.address
-            ),
-            key: account_action(i + 1).map(key).unwrap_or_default(),
-            target: Target::Scope(ScopeChoice::Account(i)),
-        }));
-        entries.extend(mailbox_entries());
-        // Keep the built-in target at a stable index so an open palette can hide and
-        // restore it without moving the user's selection to a different command.
-        let named = self
-            .sidebar
-            .split_rows()
-            .filter_map(|row| match row.scope()? {
-                scope @ ScopeChoice::Split { .. } => Some((row.label.as_str(), scope)),
-                _ => None,
-            });
-        for (label, scope) in std::iter::once(("Unsorted", ScopeChoice::Unsorted)).chain(named) {
-            let name = format!("Split: {label}");
-            entries.push(PaletteEntry {
-                text: name.clone(),
-                search: name,
-                key: String::new(),
-                target: Target::Scope(scope),
-            });
-        }
-        entries.extend(self.saved_entries());
-        entries.extend(self.label_entries());
-        let mut palette = Palette::new(entries);
-        palette.set_unavailable(unavailable);
-        palette
+        entries
     }
 
     fn unavailable_palette_targets(&self) -> Vec<Target> {

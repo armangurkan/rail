@@ -60,13 +60,11 @@ pub(crate) fn prepare_public_split_action(
             let effect = ui
                 .retry(thread)
                 .ok_or("Retry is unavailable. Refresh and try again.")?;
-            return Ok((
-                None,
-                UiOutcome {
-                    effect: Some(effect),
-                    ..UiOutcome::default()
-                },
-            ));
+            let outcome = UiOutcome {
+                effect: Some(effect),
+                ..UiOutcome::default()
+            };
+            return Ok((None, outcome));
         }
     }
     Ok((Some(ui), UiOutcome::default()))

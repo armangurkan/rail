@@ -362,12 +362,7 @@ async fn split_setup_create_shortcut_rechecks_availability_on_return_to_mail() {
     f.stop().await;
 }
 
-#[tokio::test]
-async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_ready() {
-    let (mut f, boundary) = fixture().await;
-    let opening = f.opening().await;
-    settle(&mut f.screen, opening).await;
-    review(&mut f).await;
+async fn pending_commit_reply_after_indexing(f: &mut Fixture) -> Vec<TaskResult> {
     let commit = activate(&mut f.screen, SetupFocus::Primary);
     let mut replies = execute(commit).await;
     let [TaskResult::Mail(MailEvent::Split(event))] = replies.as_mut_slice() else {
@@ -399,30 +394,44 @@ async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_rea
     })
     .await
     .unwrap();
-    let refresh = deliver(&mut f.screen, replies);
-    assert_eq!(setup(&f.screen).controls(), [SetupFocus::Read]);
-    assert!(!refresh.is_empty());
-    let mut paused = f.screen.split.snapshot.clone().unwrap();
+    replies
+}
+
+fn assert_create_waits_for_saved_revision(screen: &mut MailScreen) {
+    let mut paused = screen.split.snapshot.clone().unwrap();
     paused.feature_state = SplitFeatureState::Paused;
     for (reason, message) in [
         (SplitPauseReason::BudgetPaused, "daily request limit"),
         (SplitPauseReason::AuthFailed, "credential needs attention"),
     ] {
         paused.service_status.pause_reason = Some(reason);
-        f.screen.split_listed(paused.clone());
+        screen.split_listed(paused.clone());
         let text = crate::tui::test_util::snapshot(120, 40, |frame| {
-            setup(&f.screen).render(frame, &Default::default(), rail_core::config::Icons::Ascii)
+            setup(screen).render(frame, &Default::default(), rail_core::config::Icons::Ascii)
         });
         assert!(text.contains(message));
         assert!(!text.contains("preparing your split inboxes"));
-        assert_eq!(setup(&f.screen).controls(), [SetupFocus::Read]);
+        assert_eq!(setup(screen).controls(), [SetupFocus::Read]);
     }
     let mut stale = paused;
     stale.feature_state = SplitFeatureState::Ready;
     stale.service_status.pause_reason = None;
     stale.revision = rail_core::splits::ConfigRevision::from_bytes(b"different settings");
-    f.screen.split_listed(stale);
+    screen.split_listed(stale);
+    assert_eq!(setup(screen).controls(), [SetupFocus::Read]);
+}
+
+#[tokio::test]
+async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_ready() {
+    let (mut f, boundary) = fixture().await;
+    let opening = f.opening().await;
+    settle(&mut f.screen, opening).await;
+    review(&mut f).await;
+    let replies = pending_commit_reply_after_indexing(&mut f).await;
+    let refresh = deliver(&mut f.screen, replies);
     assert_eq!(setup(&f.screen).controls(), [SetupFocus::Read]);
+    assert!(!refresh.is_empty());
+    assert_create_waits_for_saved_revision(&mut f.screen);
     settle(&mut f.screen, refresh).await;
     assert_eq!(
         setup(&f.screen).controls(),

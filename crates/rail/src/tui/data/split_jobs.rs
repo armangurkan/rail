@@ -109,17 +109,7 @@ pub(super) fn capture_targets(
     allow_newer_view: bool,
     after_header: impl FnOnce(),
 ) -> Result<CaptureRead, StoreError> {
-    use std::collections::BTreeSet;
-
-    if targets.is_empty()
-        || targets.len() > 100
-        || targets
-            .iter()
-            .map(|thread| thread.thread_id)
-            .collect::<BTreeSet<_>>()
-            .len()
-            != targets.len()
-    {
+    if !valid_capture_selection(targets) {
         return Ok(CaptureRead::Ineligible);
     }
     let conn = store.conn();
@@ -153,6 +143,11 @@ pub(super) fn capture_targets(
         transaction.commit()?;
     }
     Ok(CaptureRead::Current)
+}
+
+fn valid_capture_selection(targets: &[ThreadRef]) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    (1..=100).contains(&targets.len()) && targets.iter().all(|thread| ids.insert(thread.thread_id))
 }
 
 impl DaemonLink {

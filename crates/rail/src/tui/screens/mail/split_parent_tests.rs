@@ -350,9 +350,7 @@ async fn split_parent_authoritative_state_retains_settings_after_disable() {
     f.stop().await;
 }
 
-#[tokio::test]
-async fn split_parent_overlapping_toggles_preserve_one_live_setup_and_draft() {
-    let mut f = Fixture::new().await;
+async fn open_setup_during_overlapping_actions(f: &mut Fixture) -> u64 {
     let read = f.screen.split_action(Action::SplitToggle).unwrap();
     assert!(
         f.screen
@@ -381,6 +379,13 @@ async fn split_parent_overlapping_toggles_preserve_one_live_setup_and_draft() {
         f.screen.split.setup.as_ref().unwrap().screen.model().step(),
         SetupStep::Consent
     );
+    instance
+}
+
+#[tokio::test]
+async fn split_parent_overlapping_toggles_preserve_one_live_setup_and_draft() {
+    let mut f = Fixture::new().await;
+    let instance = open_setup_during_overlapping_actions(&mut f).await;
     f.screen.update(Msg::Key(key(KeyCode::Char(' '))));
     let accounts = f
         .screen
@@ -430,21 +435,7 @@ async fn split_parent_escape_waits_for_late_begin_and_cancels_its_actual_session
     let client = client.clone();
     let begin = deliver(&mut f.screen, connected);
     let replies = execute(begin).await;
-    let [TaskResult::Mail(MailEvent::Split(event))] = replies.as_slice() else {
-        panic!("setup response")
-    };
-    let SplitEvent::Setup {
-        event:
-            SetupEvent::Response {
-                reply: SetupReply::Begun(answer),
-                ..
-            },
-        ..
-    } = &**event
-    else {
-        panic!("actual Begin")
-    };
-    let session_id = answer.session_id;
+    let session_id = begun_session(&replies);
     let effects = f.screen.update(Msg::Key(key(KeyCode::Esc)));
     assert!(effects.is_empty(), "wait for the allocated session reply");
     assert!(f.screen.split.setup.is_some());
@@ -470,6 +461,24 @@ async fn split_parent_escape_waits_for_late_begin_and_cancels_its_actual_session
         CONFIG
     );
     f.stop().await;
+}
+
+fn begun_session(replies: &[TaskResult]) -> rail_core::splits::SetupSessionId {
+    let [TaskResult::Mail(MailEvent::Split(event))] = replies else {
+        panic!("setup response")
+    };
+    let SplitEvent::Setup {
+        event:
+            SetupEvent::Response {
+                reply: SetupReply::Begun(answer),
+                ..
+            },
+        ..
+    } = &**event
+    else {
+        panic!("actual Begin")
+    };
+    answer.session_id
 }
 
 #[tokio::test]

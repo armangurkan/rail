@@ -1,6 +1,13 @@
 use super::*;
 use crate::tui::screens::mail::splits::{TeachUndo, test_teach_epoch, test_teach_reply};
 
+#[path = "splits_teach_tests/corrections.rs"]
+mod corrections;
+use corrections::{
+    assert_next_split_correction, assert_published_membership, assert_reopened_example,
+    assert_selected_correction, confirmed_rules, correction_reply, teaching_frame,
+};
+
 #[path = "splits_teach_proposal_tests.rs"]
 mod proposal;
 
@@ -156,32 +163,10 @@ fn split_teach_example_reports_exact_readback_and_can_forget_after_reopening() {
         ui.key(key(KeyCode::Char('t')));
         let request = ui.key(key(KeyCode::Char('e'))).effect.unwrap();
         let excluded = resolution(ResolutionKind::Excluded, ResolutionSource::Conversation);
-        let answer = SplitRouteResponse {
-            view_revision: SplitViewRevision(2),
-            rules_revision: RulesRevision(2),
-            undo_token: UndoToken::new(),
-            affected_conversations: 1,
-            selected_outcomes: vec![RouteOutcome {
-                thread: thread(1),
-                source_resolution: Some(excluded.clone()),
-                destination_resolution: None,
-                requested_effect_applied: true,
-            }],
-        };
-        let read = ui
-            .finish(request.ticket, Ok(SplitReply::Route(answer)))
-            .effect
-            .unwrap();
-        let screen = |ui: &SplitUi| {
-            snapshot(90, 24, |f| {
-                ui.view(f, f.area(), &Theme::default(), Icons::Ascii)
-            })
-        };
-        assert!(!screen(&ui).contains("Local example saved."));
-        let mut rules = teaching_rules();
-        rules.rules_revision = RulesRevision(2);
-        rules.view_revision = SplitViewRevision(2);
-        rules.resolutions.insert(id(2), excluded);
+        let answer = correction_reply(UndoToken::new(), Some(excluded.clone()), None);
+        let read = ui.finish(request.ticket, Ok(answer)).effect.unwrap();
+        assert!(!teaching_frame(&ui).contains("Local example saved."));
+        let rules = confirmed_rules(excluded);
         let lessons: BTreeMap<_, _> = saved
             .then_some((id(2), RuleDecision::Exclude))
             .into_iter()
@@ -194,7 +179,7 @@ fn split_teach_example_reports_exact_readback_and_can_forget_after_reopening() {
             proposals: Default::default(),
         };
         ui.finish(read.ticket, Ok(SplitReply::TeachRead(readback)));
-        let screen_after = screen(&ui);
+        let screen_after = teaching_frame(&ui);
         assert!(
             screen_after.contains(if saved {
                 "Local example saved."
@@ -204,30 +189,7 @@ fn split_teach_example_reports_exact_readback_and_can_forget_after_reopening() {
             "{screen_after}"
         );
         // Opening a fresh dialog gets lesson state from the daemon, independent of this UI's Undo.
-        let mut reopened = SplitUi::new(ui.snapshot.clone(), FieldKeys::Readline);
-        reopened.open_teach(thread(1), rules, Some(id(2)));
-        reopened.set_teach_authority(test_teach_epoch(), lessons, Default::default());
-        reopened.key(key(KeyCode::Char('t')));
-        assert_eq!(screen(&reopened).contains("f Forget example"), saved);
-        let forget = reopened.key(key(KeyCode::Char('f'))).effect;
-        if saved {
-            let SplitCommand::TeachApply(request) = forget.unwrap().command else {
-                panic!("forget")
-            };
-            assert_eq!(request.decision, RuleDecision::Exclude);
-            assert!(request.forget_example && !request.learn_similar);
-        } else {
-            assert!(forget.is_none());
-            let SplitCommand::TeachApply(request) = reopened
-                .key(key(KeyCode::Char('e')))
-                .effect
-                .unwrap()
-                .command
-            else {
-                panic!("teach existing correction")
-            };
-            assert!(request.learn_similar);
-        }
+        assert_reopened_example(ui.snapshot.clone(), rules, lessons, saved);
     }
 }
 
@@ -470,22 +432,7 @@ fn split_teach_corrections_target_one_split_and_keep_the_conversation_open() {
     for (keycode, include) in [('i', true), ('e', false)] {
         let mut ui = teaching();
         let effect = ui.key(key(KeyCode::Char(keycode))).effect.unwrap();
-        let SplitCommand::TeachApply(request) = effect.command else {
-            panic!("selected conversation choice")
-        };
-        assert_eq!(request.thread, thread(1));
-        assert_eq!(request.split_id, id(2));
-        assert_eq!(
-            request.decision,
-            if include {
-                RuleDecision::Include
-            } else {
-                RuleDecision::Exclude
-            }
-        );
-        assert_eq!(request.expected_epoch, test_teach_epoch());
-        assert_eq!(request.expected_revision, listing().revision);
-        assert_eq!(request.expected_rules_revision, listing().rules_revision);
+        assert_selected_correction(&effect.command, include);
         assert!(
             ui.key(key(KeyCode::Char(keycode))).effect.is_none(),
             "single flight"
@@ -497,21 +444,12 @@ fn split_teach_corrections_target_one_split_and_keep_the_conversation_open() {
         };
         let result = resolution(kind, ResolutionSource::Conversation);
         let token = UndoToken::new();
-        let outcome = ui.finish(
-            effect.ticket,
-            Ok(SplitReply::Route(SplitRouteResponse {
-                view_revision: SplitViewRevision(2),
-                rules_revision: RulesRevision(2),
-                undo_token: token,
-                affected_conversations: 1,
-                selected_outcomes: vec![RouteOutcome {
-                    thread: thread(1),
-                    source_resolution: (!include).then(|| result.clone()),
-                    destination_resolution: include.then(|| result.clone()),
-                    requested_effect_applied: true,
-                }],
-            })),
+        let answer = correction_reply(
+            token,
+            (!include).then(|| result.clone()),
+            include.then(|| result.clone()),
         );
+        let outcome = ui.finish(effect.ticket, Ok(answer));
         assert_eq!(outcome.notice.unwrap().undo_token, Some(token));
         assert!(!outcome.close);
         assert_eq!(ui.page(), Page::Teach);
@@ -519,41 +457,16 @@ fn split_teach_corrections_target_one_split_and_keep_the_conversation_open() {
             .effect
             .expect("commit refreshes authority before reusing it");
         assert!(ui.key(key(KeyCode::Char(keycode))).effect.is_none());
-        let mut confirmed = teaching_rules();
-        confirmed.view_revision = SplitViewRevision(2);
-        confirmed.rules_revision = RulesRevision(2);
-        confirmed.resolutions.insert(id(2), result);
-        ui.finish(read.ticket, Ok(test_teach_reply(thread(1), confirmed)));
-        let frame = snapshot(90, 24, |frame| {
-            ui.view(frame, frame.area(), &Theme::default(), Icons::Ascii)
-        });
-        assert!(
-            frame.contains(if include {
-                "Included in Needs reply."
-            } else {
-                "Excluded from Needs reply."
-            }),
-            "{frame}"
+        ui.finish(
+            read.ticket,
+            Ok(test_teach_reply(thread(1), confirmed_rules(result))),
         );
-        assert!(
-            frame.contains("You chose this for this conversation.")
-                && frame.contains("Jev matched your criterion."),
-            "{frame}"
-        );
+        assert_published_membership(&ui, include);
         assert!(
             ui.key(key(KeyCode::Char(keycode))).effect.is_none(),
             "a repeat keeps the original Undo"
         );
-        ui.key(key(KeyCode::Up));
-        let next = ui.key(key(KeyCode::Char('e'))).effect.unwrap();
-        let SplitCommand::TeachApply(next) = next.command else {
-            panic!("second correction")
-        };
-        assert_eq!(next.split_id, id(1));
-        assert_eq!(next.decision, RuleDecision::Exclude);
-        assert_eq!(next.thread, thread(1));
-        assert_eq!(next.expected_rules_revision, RulesRevision(2));
-        assert!(ui.key(key(KeyCode::Esc)).close);
+        assert_next_split_correction(&mut ui);
     }
 }
 

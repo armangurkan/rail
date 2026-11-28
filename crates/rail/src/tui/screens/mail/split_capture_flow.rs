@@ -15,6 +15,7 @@ use crate::tui::screens::mail::Focus;
 use crate::tui::screens::mail::split_public_actions::{
     PublicSplitAction, prepare_public_split_action,
 };
+use crate::tui::screens::mail::splits::selected_error;
 
 pub(super) struct Capture {
     invocation: u64,
@@ -41,6 +42,74 @@ struct CapturedTeaching {
     epoch: SplitTeachEpoch,
     lessons: BTreeMap<SplitId, RuleDecision>,
     proposals: BTreeMap<SplitId, SplitTeachProposal>,
+}
+
+impl Capture {
+    fn accepts_rules(&self, rules: &SplitRulesListResponse, known_revision: i64) -> bool {
+        let view_current = if self.action == PublicSplitAction::Explain {
+            rules.view_revision.0 >= self.snapshot.view_revision.0
+                && rules.view_revision.0 >= known_revision
+        } else {
+            rules.view_revision == self.snapshot.view_revision
+        };
+        view_current
+            && rules.revision == self.snapshot.revision
+            && rules.rules_revision == self.snapshot.rules_revision
+    }
+}
+
+fn source_removed(snapshot: &SplitListResponse, source: Option<SplitId>) -> bool {
+    source.is_some_and(|id| {
+        !snapshot
+            .definitions
+            .iter()
+            .any(|split| split.id == id && split.enabled)
+    })
+}
+
+impl OpeningTeach {
+    fn needs_read(&mut self, snapshot: &SplitListResponse) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        if !matches!(
+            snapshot.feature_state,
+            SplitFeatureState::Ready | SplitFeatureState::Paused
+        ) {
+            self.error = Some("Split inboxes are unavailable for this conversation.");
+            return false;
+        }
+        if source_removed(snapshot, self.source) {
+            self.error =
+                Some("The split you opened is no longer available. Close to choose another.");
+            return false;
+        }
+        let stamp = (
+            snapshot.revision.clone(),
+            snapshot.rules_revision,
+            snapshot.view_revision,
+            snapshot.service_status.pause_reason,
+        );
+        if self.last_read.as_ref() == Some(&stamp) {
+            return false;
+        }
+        self.last_read = Some(stamp);
+        true
+    }
+}
+
+fn selection_notice(action: PublicSplitAction, count: usize) -> Option<String> {
+    if action == PublicSplitAction::Explain && count > MAX_TEACH_BULK_THREADS {
+        Some(format!(
+            "Teach me supports up to {MAX_TEACH_BULK_THREADS} selected conversations. Reduce the selection to review it."
+        ))
+    } else if !(1..=100).contains(&count) {
+        Some("Select between 1 and 100 conversations for a split action.".into())
+    } else if count != 1 && matches!(action, PublicSplitAction::Reset | PublicSplitAction::Retry) {
+        Some("Select one conversation for this action.".into())
+    } else {
+        None
+    }
 }
 
 fn same_snapshot(left: &SplitListResponse, right: &SplitListResponse) -> bool {
@@ -157,22 +226,8 @@ impl MailScreen {
             .pending
             .retain(|_, pending| !matches!(pending, Pending::Rules { .. }));
         let picked = self.targets();
-        if action == PublicSplitAction::Explain && picked.len() > MAX_TEACH_BULK_THREADS {
-            self.status.notify(format!("Teach me supports up to {MAX_TEACH_BULK_THREADS} selected conversations. Reduce the selection to review it."), self.tick);
-            return Vec::new();
-        }
-        if picked.is_empty() || picked.len() > 100 {
-            self.status.notify(
-                "Select between 1 and 100 conversations for a split action.",
-                self.tick,
-            );
-            return Vec::new();
-        }
-        if picked.len() != 1
-            && matches!(action, PublicSplitAction::Reset | PublicSplitAction::Retry)
-        {
-            self.status
-                .notify("Select one conversation for this action.", self.tick);
+        if let Some(notice) = selection_notice(action, picked.len()) {
+            self.status.notify(notice, self.tick);
             return Vec::new();
         }
         let targets = picked
@@ -198,63 +253,86 @@ impl MailScreen {
             _ => None,
         };
         if action == PublicSplitAction::Explain {
-            if targets.len() > 1 {
-                let intent = super::Intent::TeachBulk {
-                    threads: targets,
-                    source,
-                };
-                if (self.split.snapshot_current || self.split.definitions_current)
-                    && let Some(snapshot) = self.split.snapshot.clone()
-                {
-                    return self.open_split_manager(intent, snapshot);
-                }
-                self.split.intent = Some(intent);
-                self.chord.clear();
-                self.status.notify(
-                    "Loading split choices for the selected conversations… Esc cancels.",
-                    self.tick,
-                );
-                return self.read_split_snapshot();
-            }
-            let thread = &targets[0];
-            let subject = self.teach_subject(thread);
-            self.split.opening_teach = Some(OpeningTeach {
-                thread: thread.clone(),
-                source,
-                subject,
-                error: None,
-                read_notice: None,
-                last_read: None,
-            });
-            self.chord.clear();
-            if !self.split.snapshot_current && !self.split.definitions_current {
-                if self.split.pending.values().any(
-                    |work| matches!(work, Pending::List { epoch } if *epoch == self.split.epoch),
-                ) {
-                    return Vec::new();
-                }
-                return self.read_split_snapshot();
-            }
-            return self.read_opening_teach();
+            return self.open_selected_teach(targets, source);
         }
         let snapshot = self
             .split
             .snapshot
             .clone()
             .expect("available split snapshot");
-        let invocation = self.next_seq();
-        self.split.public_invocation = invocation;
+        let capture = self.next_public_capture(action, snapshot, targets, source, None);
         self.status
             .notify("Checking the selected conversations…", self.tick);
-        self.start_capture(Capture {
+        self.start_capture(capture)
+    }
+
+    fn next_public_capture(
+        &mut self,
+        action: PublicSplitAction,
+        snapshot: SplitListResponse,
+        targets: Vec<ThreadRef>,
+        source: Option<SplitId>,
+        subject: Option<String>,
+    ) -> Capture {
+        let invocation = self.next_seq();
+        self.split.public_invocation = invocation;
+        Capture {
             invocation,
             epoch: self.split.epoch,
             action,
             snapshot,
             targets,
             source,
-            subject: None,
-        })
+            subject,
+        }
+    }
+
+    fn open_selected_teach(
+        &mut self,
+        targets: Vec<ThreadRef>,
+        source: Option<SplitId>,
+    ) -> Vec<Effect> {
+        if targets.len() > 1 {
+            let intent = super::Intent::TeachBulk {
+                threads: targets,
+                source,
+            };
+            if (self.split.snapshot_current || self.split.definitions_current)
+                && let Some(snapshot) = self.split.snapshot.clone()
+            {
+                return self.open_split_manager(intent, snapshot);
+            }
+            self.split.intent = Some(intent);
+            self.chord.clear();
+            self.status.notify(
+                "Loading split choices for the selected conversations… Esc cancels.",
+                self.tick,
+            );
+            return self.read_split_snapshot();
+        }
+        let thread = &targets[0];
+        let subject = self.teach_subject(thread);
+        self.split.opening_teach = Some(OpeningTeach {
+            thread: thread.clone(),
+            source,
+            subject,
+            error: None,
+            read_notice: None,
+            last_read: None,
+        });
+        self.chord.clear();
+        if !self.split.snapshot_current && !self.split.definitions_current {
+            if self
+                .split
+                .pending
+                .values()
+                .any(|work| matches!(work, Pending::List { epoch } if *epoch == self.split.epoch))
+            {
+                return Vec::new();
+            }
+            return self.read_split_snapshot();
+        }
+        self.read_opening_teach()
     }
 
     fn teach_subject(&self, target: &ThreadRef) -> Option<String> {
@@ -278,14 +356,11 @@ impl MailScreen {
         if self.split.capture.as_ref().is_some_and(|capture| {
             capture.action == PublicSplitAction::Explain
                 && (!self.capture_current(capture.invocation)
-                    || capture.source.is_some_and(|id| {
-                        self.split.snapshot.as_ref().is_some_and(|snapshot| {
-                            !snapshot
-                                .definitions
-                                .iter()
-                                .any(|split| split.id == id && split.enabled)
-                        })
-                    }))
+                    || self
+                        .split
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| source_removed(snapshot, capture.source)))
         }) {
             self.retire_opening_teach_read();
         }
@@ -299,60 +374,33 @@ impl MailScreen {
         else {
             return Vec::new();
         };
-        if opening.error.is_some() {
+        if !opening.needs_read(snapshot) {
             return Vec::new();
         }
-        if !matches!(
-            snapshot.feature_state,
-            SplitFeatureState::Ready | SplitFeatureState::Paused
-        ) {
-            opening.error = Some("Split inboxes are unavailable for this conversation.");
-            return Vec::new();
-        }
-        if opening.source.is_some_and(|id| {
-            !snapshot
-                .definitions
-                .iter()
-                .any(|split| split.id == id && split.enabled)
-        }) {
-            opening.error =
-                Some("The split you opened is no longer available. Close to choose another.");
-            return Vec::new();
-        }
-        let stamp = (
-            snapshot.revision.clone(),
-            snapshot.rules_revision,
-            snapshot.view_revision,
-            snapshot.service_status.pause_reason,
-        );
-        if opening.last_read.as_ref() == Some(&stamp) {
-            return Vec::new();
-        }
-        opening.last_read = Some(stamp);
         let snapshot = snapshot.clone();
         let targets = vec![opening.thread.clone()];
         let source = opening.source;
         let subject = opening.subject.clone();
-        let invocation = self.next_seq();
-        self.split.public_invocation = invocation;
-        let rebuilding =
-            snapshot.service_status.pause_reason == Some(SplitPauseReason::ReconcilePending);
-        let capture = Capture {
-            invocation,
-            epoch: self.split.epoch,
-            action: PublicSplitAction::Explain,
+        let capture = self.next_public_capture(
+            PublicSplitAction::Explain,
             snapshot,
             targets,
             source,
             subject,
-        };
-        if rebuilding {
+        );
+        self.start_teach_read(capture)
+    }
+
+    fn start_teach_read(&mut self, capture: Capture) -> Vec<Effect> {
+        if capture.snapshot.service_status.pause_reason == Some(SplitPauseReason::ReconcilePending)
+        {
             // A global capture requires publication. The selected read validates this exact
             // Inbox identity and its current rules together in its own store snapshot.
             let request = SplitTeachReadRequest {
                 thread: capture.targets[0].clone(),
                 expected_revision: capture.snapshot.revision.clone(),
             };
+            let invocation = capture.invocation;
             self.split.capture = Some(capture);
             self.split_send(
                 SplitCommand::TeachRead(request),
@@ -456,15 +504,12 @@ impl MailScreen {
         invocation: u64,
         result: Result<SplitReply, OpError>,
     ) -> Vec<Effect> {
-        if self
-            .split
-            .capture
-            .as_ref()
-            .is_none_or(|capture| capture.invocation != invocation)
-        {
+        let Some(capture) = &self.split.capture else {
+            return Vec::new();
+        };
+        if capture.invocation != invocation {
             return Vec::new();
         }
-        let capture = self.split.capture.as_ref().expect("matching rules owner");
         let teach = capture.action == PublicSplitAction::Explain;
         let (rules, authority) = match result {
             Ok(SplitReply::TeachRead(answer))
@@ -483,22 +528,14 @@ impl MailScreen {
             Err(error) if teach => {
                 self.split.capture = None;
                 if let Some(opening) = &mut self.split.opening_teach {
-                    opening.error = Some(crate::tui::screens::mail::splits::selected_error(
-                        split_error_code(&error),
-                        &error.message,
-                    ));
+                    opening.error = Some(selected_error(split_error_code(&error), &error.message));
                 }
                 return Vec::new();
             }
             _ => return self.public_capture_unavailable(),
         };
         if !self.capture_current(invocation)
-            || rules.revision != capture.snapshot.revision
-            || (teach && rules.view_revision.0 < self.split.known_revision)
-            || rules.rules_revision != capture.snapshot.rules_revision
-            || (rules.view_revision != capture.snapshot.view_revision
-                && !(capture.action == PublicSplitAction::Explain
-                    && rules.view_revision.0 > capture.snapshot.view_revision.0))
+            || !capture.accepts_rules(&rules, self.split.known_revision)
         {
             if self.opening_teach() {
                 self.split.capture = None;

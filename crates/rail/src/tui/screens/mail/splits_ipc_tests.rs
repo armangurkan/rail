@@ -250,11 +250,9 @@ async fn split_editor_reviews_a_peer_change_before_saving_the_retained_draft() {
     for editor in [&mut local, &mut remote] {
         editor.manage(ManageAction::Edit);
     }
-    local
-        .editor_mut()
-        .unwrap()
-        .set(EditorField::Name, "Local rename");
-    local.editor_mut().unwrap().focus = EditorField::Save;
+    let draft = local.editor_mut().unwrap();
+    draft.set(EditorField::Name, "Local rename");
+    draft.focus = EditorField::Save;
     let criterion = "Does this conversation contain a paid invoice?";
     remote
         .editor_mut()

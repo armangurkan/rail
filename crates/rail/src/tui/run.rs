@@ -86,57 +86,32 @@ where
     result.and(restored)
 }
 
-async fn drive_loop<B, S, E, F, X>(
-    terminal: &mut Terminal<B>,
-    app: &mut App<S>,
-    make: F,
-    suspend: &mut X,
+async fn drive_loop<E: Stream<Item = io::Result<TermEvent>> + Unpin>(
+    terminal: &mut Terminal<impl Backend>,
+    app: &mut App<impl Screen>,
+    make: impl FnMut() -> E,
+    suspend: &mut impl Suspend,
     ownership: &interrupts::Run,
-) -> io::Result<()>
-where
-    B: Backend,
-    S: Screen,
-    E: Stream<Item = io::Result<TermEvent>> + Unpin,
-    F: FnMut() -> E,
-    X: Suspend,
-{
+) -> io::Result<()> {
     let mut input = Input::new(make);
     let (sink, mut results) = mpsc::unbounded_channel();
     let mut tasks = Tasks::new(sink);
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut signals = QuitSignals::new()?;
-    let mut pending: VecDeque<Msg> = VecDeque::new();
-    for effect in app.screen.start() {
-        pending.extend(apply(
-            effect,
-            app,
-            &mut tasks,
-            &mut Hands {
-                suspend,
-                input: &mut input,
-            },
-        ));
-    }
-    for msg in pending {
-        dispatch(
-            msg,
-            app,
-            &mut tasks,
-            &mut Hands {
-                suspend,
-                input: &mut input,
-            },
-        );
-    }
-    redraw(terminal, app, suspend)?;
+    let mut hands = Hands {
+        suspend,
+        input: &mut input,
+    };
+    start_screen(app, &mut tasks, &mut hands);
+    redraw(terminal, app, hands.suspend)?;
     while !app.quit {
         if ownership.take_interrupt() {
             app.quit = true;
             break;
         }
         let msg = tokio::select! {
-            event = input.next() => match event {
+            event = hands.input.next() => match event {
                 Some(Ok(event)) => match to_msg(event) {
                     Some(msg) => msg,
                     None => continue,
@@ -154,18 +129,20 @@ where
                 continue;
             }
         };
-        dispatch(
-            msg,
-            app,
-            &mut tasks,
-            &mut Hands {
-                suspend,
-                input: &mut input,
-            },
-        );
-        redraw(terminal, app, suspend)?;
+        dispatch(msg, app, &mut tasks, &mut hands);
+        redraw(terminal, app, hands.suspend)?;
     }
     Ok(())
+}
+
+fn start_screen(app: &mut App<impl Screen>, tasks: &mut Tasks, hand: &mut impl Hand) {
+    let mut pending = VecDeque::new();
+    for effect in app.screen.start() {
+        pending.extend(apply(effect, app, tasks, hand));
+    }
+    for msg in pending {
+        dispatch(msg, app, tasks, hand);
+    }
 }
 
 /// Signal notifications wake the loop. Counted run owners, independent of these listeners,
