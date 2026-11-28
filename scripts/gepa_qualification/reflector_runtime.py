@@ -153,7 +153,70 @@ def metal_offload(runtime_log):
     return used if 0 < used <= available else 0
 
 
-def run_local(runtime, weights, prompt, deadline, evidence, device="cpu"):
+def server_command(runtime, weights, sock, device):
+    command = [
+        "/usr/bin/sandbox-exec",
+        "-p",
+        SAFE_NETWORK,
+        str(runtime.resolve()),
+        "--offline",
+        "--model",
+        str(weights.resolve()),
+        "--alias",
+        MODEL_ID,
+        "--host",
+        str(sock),
+        "--no-ui",
+        "--no-ui-mcp-proxy",
+        "--no-slots",
+        "--no-mmproj-auto",
+        "--no-warmup",
+        "--no-cache-prompt",
+        "--no-context-shift",
+        "--parallel",
+        "1",
+        "--device",
+        "MTL0" if device == "metal" else "none",
+        "--gpu-layers",
+        "all" if device == "metal" else "0",
+        "--threads",
+        "2",
+        "--threads-batch",
+        "2",
+        "--ctx-size",
+        str(CONTEXT),
+        "--predict",
+        str(OUTPUT),
+        "--seed",
+        "7",
+    ]
+    if device == "metal":
+        command.extend(["--verbosity", "4", "--log-colors", "off"])
+    return command
+
+
+def tokenize_prompt(sock, deadline, prompt, evidence):
+    status, models = request(sock, deadline, "GET", "/v1/models")
+    if status != 200 or [row.get("id") for row in models.get("data", [])] != [MODEL_ID]:
+        raise StudyError(
+            "private local runtime did not advertise the sole pinned model"
+        )
+    evidence["verified_model_alias"] = MODEL_ID
+    status, tokenization = request(
+        sock,
+        deadline,
+        "POST",
+        "/tokenize",
+        {"content": prompt, "add_special": True, "parse_special": True},
+    )
+    if status != 200:
+        raise StudyError(f"local tokenizer returned HTTP {status}")
+    tokens = require_tokens(tokenization.get("tokens"))
+    evidence["preflight_input_tokens"] = len(tokens)
+    return tokens
+
+
+def complete(sock, deadline, tokens, evidence):
     schema = {
         "type": "object",
         "properties": {
@@ -162,48 +225,86 @@ def run_local(runtime, weights, prompt, deadline, evidence, device="cpu"):
         "required": ["context_rule"],
         "additionalProperties": False,
     }
+    # Passing native IDs sends exactly the sequence admitted by the tokenizer.
+    evidence["completion_attempts"] = 1
+    status, raw = request(
+        sock,
+        deadline,
+        "POST",
+        "/completion",
+        {
+            "model": MODEL_ID,
+            "prompt": tokens,
+            "n_predict": OUTPUT,
+            "temperature": 0,
+            "seed": 7,
+            "cache_prompt": False,
+            "stream": False,
+            "json_schema": schema,
+        },
+    )
+    if status != 200:
+        raise StudyError(f"local inference returned HTTP {status}")
+    evidence["generation"] = {
+        k: raw.get(k)
+        for k in (
+            "tokens_evaluated",
+            "tokens_predicted",
+            "truncated",
+            "stop_type",
+            "stop",
+            "model",
+        )
+    }
+    return raw
+
+
+def stop_server(process, timer):
+    timer.cancel()
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    timer.join()
+
+
+def record_server_evidence(process, log, before, device, evidence):
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    evidence["cpu_seconds"] = round(
+        after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 3
+    )
+    evidence["children_peak_rss_bytes_macos"] = after.ru_maxrss
+    evidence["server_exit_code"] = process.returncode
+    log.flush()
+    log.seek(0)
+    runtime_log = log.read()
+    evidence["runtime_log_sha256"] = hashlib.sha256(runtime_log).hexdigest()
+    evidence["offloaded_metal_layers"] = metal_offload(runtime_log)
+    if device == "metal":
+        evidence["metal_runtime_lines"] = [
+            line[:240].decode("utf-8", errors="replace")
+            for line in runtime_log.splitlines()
+            if b"using device" in line or b"layers to GPU" in line
+        ][:6]
+    diagnostics = [
+        line[-300:]
+        for line in runtime_log.decode("utf-8", errors="replace").splitlines()
+        if any(
+            word in line.casefold() for word in ("error", "failed", "cannot", "unknown")
+        )
+    ]
+    evidence["runtime_diagnostics"] = diagnostics[-3:]
+
+
+def run_local(runtime, weights, prompt, deadline, evidence, device="cpu"):
     with tempfile.TemporaryDirectory(prefix="rail-phi3-", dir="/tmp") as temp:
         folder = Path(temp)
         sock = folder / "model.sock"
-        command = [
-            "/usr/bin/sandbox-exec",
-            "-p",
-            SAFE_NETWORK,
-            str(runtime.resolve()),
-            "--offline",
-            "--model",
-            str(weights.resolve()),
-            "--alias",
-            MODEL_ID,
-            "--host",
-            str(sock),
-            "--no-ui",
-            "--no-ui-mcp-proxy",
-            "--no-slots",
-            "--no-mmproj-auto",
-            "--no-warmup",
-            "--no-cache-prompt",
-            "--no-context-shift",
-            "--parallel",
-            "1",
-            "--device",
-            "MTL0" if device == "metal" else "none",
-            "--gpu-layers",
-            "all" if device == "metal" else "0",
-            "--threads",
-            "2",
-            "--threads-batch",
-            "2",
-            "--ctx-size",
-            str(CONTEXT),
-            "--predict",
-            str(OUTPUT),
-            "--seed",
-            "7",
-        ]
+        command = server_command(runtime, weights, sock, device)
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
-        if device == "metal":
-            command.extend(["--verbosity", "4", "--log-colors", "off"])
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("reflector deadline reached before inference")
@@ -220,93 +321,8 @@ def run_local(runtime, weights, prompt, deadline, evidence, device="cpu"):
             timer.start()
             try:
                 wait_ready(process, sock, deadline)
-                status, models = request(sock, deadline, "GET", "/v1/models")
-                if status != 200 or [
-                    row.get("id") for row in models.get("data", [])
-                ] != [MODEL_ID]:
-                    raise StudyError(
-                        "private local runtime did not advertise the sole pinned model"
-                    )
-                evidence["verified_model_alias"] = MODEL_ID
-                status, tokenization = request(
-                    sock,
-                    deadline,
-                    "POST",
-                    "/tokenize",
-                    {"content": prompt, "add_special": True, "parse_special": True},
-                )
-                if status != 200:
-                    raise StudyError(f"local tokenizer returned HTTP {status}")
-                tokens = require_tokens(tokenization.get("tokens"))
-                evidence["preflight_input_tokens"] = len(tokens)
-                # Passing native IDs sends exactly the sequence admitted above.
-                evidence["completion_attempts"] = 1
-                status, raw = request(
-                    sock,
-                    deadline,
-                    "POST",
-                    "/completion",
-                    {
-                        "model": MODEL_ID,
-                        "prompt": tokens,
-                        "n_predict": OUTPUT,
-                        "temperature": 0,
-                        "seed": 7,
-                        "cache_prompt": False,
-                        "stream": False,
-                        "json_schema": schema,
-                    },
-                )
-                if status != 200:
-                    raise StudyError(f"local inference returned HTTP {status}")
-                evidence["generation"] = {
-                    k: raw.get(k)
-                    for k in (
-                        "tokens_evaluated",
-                        "tokens_predicted",
-                        "truncated",
-                        "stop_type",
-                        "stop",
-                        "model",
-                    )
-                }
-                return raw
+                tokens = tokenize_prompt(sock, deadline, prompt, evidence)
+                return complete(sock, deadline, tokens, evidence)
             finally:
-                timer.cancel()
-                if process.poll() is None:
-                    process.terminate()
-                try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-                timer.join()
-                after = resource.getrusage(resource.RUSAGE_CHILDREN)
-                evidence["cpu_seconds"] = round(
-                    after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime,
-                    3,
-                )
-                evidence["children_peak_rss_bytes_macos"] = after.ru_maxrss
-                evidence["server_exit_code"] = process.returncode
-                log.flush()
-                log.seek(0)
-                runtime_log = log.read()
-                evidence["runtime_log_sha256"] = hashlib.sha256(runtime_log).hexdigest()
-                evidence["offloaded_metal_layers"] = metal_offload(runtime_log)
-                if device == "metal":
-                    evidence["metal_runtime_lines"] = [
-                        line[:240].decode("utf-8", errors="replace")
-                        for line in runtime_log.splitlines()
-                        if b"using device" in line or b"layers to GPU" in line
-                    ][:6]
-                diagnostics = [
-                    line[-300:]
-                    for line in runtime_log.decode(
-                        "utf-8", errors="replace"
-                    ).splitlines()
-                    if any(
-                        word in line.casefold()
-                        for word in ("error", "failed", "cannot", "unknown")
-                    )
-                ]
-                evidence["runtime_diagnostics"] = diagnostics[-3:]
+                stop_server(process, timer)
+                record_server_evidence(process, log, before, device, evidence)

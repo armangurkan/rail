@@ -70,11 +70,7 @@ def matrices(rows):
     return x, y, mask * np.where(y == 1, class_weight, 1), labels
 
 
-def train(rows, directory):
-    mx.set_default_device(mx.gpu)
-    if mx.default_device().type != mx.gpu:
-        raise RuntimeError("Metal GPU unavailable")
-    x, y, mask, labels = matrices(rows)
+def fit_encoder(x, y, mask, labels):
     features, targets, weights = map(mx.array, (x, y, mask))
     rng = np.random.default_rng(SEED)
     mx.random.seed(SEED)
@@ -112,10 +108,18 @@ def train(rows, directory):
     mx.synchronize()
     if not np.isfinite(after) or not after < before:
         raise RuntimeError("GPU optimization failed to reduce its training objective")
-    elapsed = time.perf_counter() - started
+    return params[0], before, after, time.perf_counter() - started
+
+
+def train(rows, directory):
+    mx.set_default_device(mx.gpu)
+    if mx.default_device().type != mx.gpu:
+        raise RuntimeError("Metal GPU unavailable")
+    x, y, mask, labels = matrices(rows)
+    encoder, before, after, elapsed = fit_encoder(x, y, mask, labels)
     # Only the shared embedding is needed to compare a new message to a lesson.
     path = directory / "transfer-encoder.safetensors"
-    mx.save_safetensors(str(path), {"encoder": params[0].astype(mx.float16)})
+    mx.save_safetensors(str(path), {"encoder": encoder.astype(mx.float16)})
     receipt = {
         "algorithm": "supervised content encoder, masked multilabel loss, Adam",
         "feature_contract": "lowercase ASCII words and bigrams, blake2s/32, 1024 bins, log1p/L2, subject weight 2",

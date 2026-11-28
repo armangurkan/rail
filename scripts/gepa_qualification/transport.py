@@ -239,7 +239,7 @@ class Account:
     def __exit__(self, *exc):
         return self._files.__exit__(*exc)
 
-    def call(self, kind, payload):
+    def reserve(self, kind, payload):
         if self.failed or self.pending is not None:
             raise StudyError("a prior failure requires reconciliation")
         cap = self.per_call[kind]
@@ -263,12 +263,16 @@ class Account:
         self.pending = attempt
         self.totals["attempts"] = number
         self.by_role[kind]["attempts"] += 1
+        return attempt
+
+    def call(self, kind, payload):
+        attempt = self.reserve(kind, payload)
         try:
             reply = self.transport.execute({**attempt, "payload": payload})
             if not isinstance(reply, dict) or set(reply) != {"result", "usage"}:
                 raise StudyError("bridge response lacks authoritative usage or result")
             usage = units(reply["usage"], RESOURCES)
-            if any(usage[key] > cap[key] for key in RESOURCES):
+            if any(usage[key] > attempt["max_usage"][key] for key in RESOURCES):
                 raise StudyError("bridge violated a guaranteed resource ceiling")
             if kind == "jev":
                 raw = reply["result"]
@@ -280,7 +284,10 @@ class Account:
                     raise StudyError(
                         "Jev billing usage missing or inconsistent with bridge"
                     )
-            record(self.recording, {"request_sha256": sha, "response": reply})
+            record(
+                self.recording,
+                {"request_sha256": attempt["request_sha256"], "response": reply},
+            )
             record(self.ledger, {**attempt, "event": "settled", "usage": usage})
         except Exception:
             self.failed = True

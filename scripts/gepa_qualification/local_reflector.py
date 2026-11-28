@@ -64,19 +64,7 @@ def smoke_payload(row):
     }
 
 
-def render(payload, rows):
-    if (
-        not isinstance(payload, dict)
-        or set(payload) != {"model", "instruction", "task", "current", "feedback"}
-        or payload["model"] != MODEL_ID
-        or payload["task"] != TASK
-        or payload["instruction"] != INSTRUCTION
-        or payload["current"] != {"context_rule": CURRENT}
-    ):
-        raise StudyError(
-            "only the frozen GEPA task, model, instruction and first seed are admissible"
-        )
-    traces = payload["feedback"]
+def validate_traces(traces, rows):
     if not isinstance(traces, list) or not 1 <= len(traces) <= 2:
         raise StudyError("one or two development traces required")
     by_state = {digest(compact(r["state"])): r for r in rows}
@@ -113,6 +101,22 @@ def render(payload, rows):
                 or observed["predicted"] != decision(p, *BASE_THRESHOLDS)
             ):
                 raise StudyError("invalid reflection observation")
+
+
+def render(payload, rows):
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"model", "instruction", "task", "current", "feedback"}
+        or payload["model"] != MODEL_ID
+        or payload["task"] != TASK
+        or payload["instruction"] != INSTRUCTION
+        or payload["current"] != {"context_rule": CURRENT}
+    ):
+        raise StudyError(
+            "only the frozen GEPA task, model, instruction and first seed are admissible"
+        )
+    traces = payload["feedback"]
+    validate_traces(traces, rows)
     # Escape chat control delimiters inside data before asking the pinned model's
     # tokenizer to recognize the outer Phi-3 user and assistant markers.
     examples = (
@@ -169,7 +173,7 @@ def parse_completion(raw, evidence):
     }
 
 
-def main():
+def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--weights", type=Path, required=True)
@@ -186,9 +190,11 @@ def main():
         action="store_true",
         help="use a single development row with explicitly synthetic uncertain predictions",
     )
-    args = parser.parse_args()
-    start = time.monotonic()
-    evidence = {
+    return parser.parse_args()
+
+
+def initial_evidence(args):
+    return {
         "model": MODEL_ID,
         "runtime_build": BUILD,
         "requested_device": args.device,
@@ -203,35 +209,36 @@ def main():
             for name in ("local_reflector.py", "reflector_runtime.py")
         },
     }
+
+
+def reflect_once(args, deadline, evidence):
+    rows = corpus(DEVELOPMENT, DEVELOPMENT_SHA)
+    if args.smoke:
+        payload = smoke_payload(rows[0])
+    else:
+        data = sys.stdin.buffer.read(MAX_PAYLOAD + 1)
+        if len(data) > MAX_PAYLOAD:
+            raise StudyError("GEPA feedback exceeds 128 KiB")
+        payload = strict_json(data)
+    prompt = render(payload, rows)
+    evidence["payload_sha256"] = digest(compact(payload))
+    evidence["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
+    evidence["artifacts"] = verify(args.manifest, args.weights, args.runtime)
+    raw = run_local(args.runtime, args.weights, prompt, deadline, evidence, args.device)
+    if args.device == "metal" and not evidence["offloaded_metal_layers"]:
+        raise StudyError("the pinned runtime did not confirm Metal layer offload")
+    evidence["raw_completion_sha256"] = digest(compact(raw))
+    return parse_completion(raw, evidence)
+
+
+def main():
+    args = parse_args()
+    start = time.monotonic()
+    evidence = initial_evidence(args)
     # Claim the evidence destination before starting any expensive operation.
     with args.evidence.open("xb") as target:
         try:
-            rows = corpus(DEVELOPMENT, DEVELOPMENT_SHA)
-            if args.smoke:
-                payload = smoke_payload(rows[0])
-            else:
-                data = sys.stdin.buffer.read(MAX_PAYLOAD + 1)
-                if len(data) > MAX_PAYLOAD:
-                    raise StudyError("GEPA feedback exceeds 128 KiB")
-                payload = strict_json(data)
-            prompt = render(payload, rows)
-            evidence["payload_sha256"] = digest(compact(payload))
-            evidence["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
-            evidence["artifacts"] = verify(args.manifest, args.weights, args.runtime)
-            raw = run_local(
-                args.runtime,
-                args.weights,
-                prompt,
-                start + WALL_SECONDS,
-                evidence,
-                args.device,
-            )
-            if args.device == "metal" and not evidence["offloaded_metal_layers"]:
-                raise StudyError(
-                    "the pinned runtime did not confirm Metal layer offload"
-                )
-            evidence["raw_completion_sha256"] = digest(compact(raw))
-            reply = parse_completion(raw, evidence)
+            reply = reflect_once(args, start + WALL_SECONDS, evidence)
             evidence.update(status="ok", response=reply)
         except (
             ValueError,

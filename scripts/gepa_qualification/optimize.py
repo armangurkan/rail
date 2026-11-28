@@ -257,7 +257,7 @@ def template_manifest(arms):
     }
 
 
-def select(account, selection, arms, protocol, directory):
+def observe_selection(account, selection, arms, directory):
     observations = {name: {"rows": []} for name in arms}
     for name, template in arms.items():
         start = dict(account.by_role["jev"])
@@ -281,20 +281,59 @@ def select(account, selection, arms, protocol, directory):
                 },
             )
             raise
-        usage = {
+        observations[name]["jev_usage"] = {
             key: value - start[key] for key, value in account.by_role["jev"].items()
         }
-        observations[name]["jev_usage"] = usage
-    baseline = metrics(observations["current"]["rows"], *BASE_THRESHOLDS)
-    baseline_usage = observations["current"]["jev_usage"]
-    baseline_taught = teaching.measurements(
-        observations["current"]["rows"], *BASE_THRESHOLDS
+    return observations
+
+
+def selection_measurement(name, observation, pair, packing_safe, distinct):
+    result = {
+        "arm": name,
+        "thresholds": list(pair),
+        "metrics": metrics(observation["rows"], *pair),
+        "jev_usage": observation["jev_usage"],
+        "fixed_release_thresholds": tuple(pair) == BASE_THRESHOLDS,
+        "packing_safe_for_all_legal_batches": packing_safe,
+        "distinct_wording": distinct,
+    }
+    taught = teaching.measurements(observation["rows"], *pair)
+    if taught["cases"]:
+        result["personal_filing"] = taught
+    return result
+
+
+def within_selection_limits(result, baseline, extra_misses):
+    quality, reference = result["metrics"], baseline["metrics"]
+    usage, budget = result["jev_usage"], baseline["jev_usage"]
+    comparable = (
+        quality["automatic"] == reference["automatic"]
+        and quality["missed_important"] <= reference["missed_important"] + extra_misses
+        and usage["attempts"] <= budget["attempts"]
+        and usage["input_tokens"] <= budget["input_tokens"]
+        and result["packing_safe_for_all_legal_batches"]
     )
-    winner, best, chosen = (
-        "current",
-        (baseline["wrong_automatic"], baseline_taught["wrong_automatic"]),
-        list(BASE_THRESHOLDS),
+    if "personal_filing" in result:
+        taught, base_taught = result["personal_filing"], baseline["personal_filing"]
+        comparable &= (
+            quality["wrong_automatic"] <= reference["wrong_automatic"]
+            and taught["automatic"] == base_taught["automatic"]
+            and taught["wrong_automatic"] <= base_taught["wrong_automatic"]
+            and taught["missed_important"] <= base_taught["missed_important"]
+            and taught["wrong_includes"] <= base_taught["wrong_includes"]
+        )
+    return comparable
+
+
+def selection_errors(point):
+    return (
+        point["metrics"]["wrong_automatic"],
+        point.get("personal_filing", {}).get("wrong_automatic", 0),
     )
+
+
+def compare_selection(arms, observations, protocol, baseline):
+    best = baseline
     results = []
     previously_seen = set()
     for name, observation in observations.items():
@@ -304,53 +343,44 @@ def select(account, selection, arms, protocol, directory):
         # Only the context field varies. A larger escaped value can split a legal full batch.
         packing_safe = len(compact(context)) <= len(compact(CURRENT))
         for pair in protocol["thresholds"]:
-            quality = metrics(observation["rows"], *pair)
-            taught = teaching.measurements(observation["rows"], *pair)
-            usage = observation["jev_usage"]
-            comparable = (
-                quality["automatic"] == baseline["automatic"]
-                and quality["missed_important"]
-                <= baseline["missed_important"] + protocol["max_extra_important_misses"]
-                and usage["attempts"] <= baseline_usage["attempts"]
-                and usage["input_tokens"] <= baseline_usage["input_tokens"]
-                and packing_safe
+            result = selection_measurement(
+                name, observation, pair, packing_safe, distinct
             )
-            if taught["cases"]:
-                comparable &= (
-                    quality["wrong_automatic"] <= baseline["wrong_automatic"]
-                    and taught["automatic"] == baseline_taught["automatic"]
-                    and taught["wrong_automatic"] <= baseline_taught["wrong_automatic"]
-                    and taught["missed_important"]
-                    <= baseline_taught["missed_important"]
-                    and taught["wrong_includes"] <= baseline_taught["wrong_includes"]
-                )
-            results.append(
-                {
-                    "arm": name,
-                    "thresholds": list(pair),
-                    "metrics": quality,
-                    "jev_usage": usage,
-                    "fixed_release_thresholds": tuple(pair) == BASE_THRESHOLDS,
-                    "packing_safe_for_all_legal_batches": packing_safe,
-                    "distinct_wording": distinct,
-                    "meets_comparison_constraints": comparable,
-                }
+            comparable = within_selection_limits(
+                result, baseline, protocol["max_extra_important_misses"]
             )
-            if taught["cases"]:
-                results[-1]["personal_filing"] = taught
-            rank = (quality["wrong_automatic"], taught["wrong_automatic"])
-            if distinct and comparable and rank < best:
-                winner, best, chosen = name, rank, list(pair)
+            result["meets_comparison_constraints"] = comparable
+            results.append(result)
+            if (
+                distinct
+                and comparable
+                and selection_errors(result) < selection_errors(best)
+            ):
+                best = result
+    return results, best
+
+
+def select(account, selection, arms, protocol, directory):
+    observations = observe_selection(account, selection, arms, directory)
+    baseline = selection_measurement(
+        "current",
+        observations["current"],
+        BASE_THRESHOLDS,
+        packing_safe=True,
+        distinct=True,
+    )
+    results, best = compare_selection(arms, observations, protocol, baseline)
     write_artifact(
         directory / "selection.json",
         {
-            "fixed_release_baseline": baseline,
+            "fixed_release_baseline": baseline["metrics"],
             "comparisons": results,
             "observations": observations,
             "unobserved_arrivals_per_arm": dict.fromkeys(arms, 0),
             "workload": "model_eligible_fictional_judgments",
         },
     )
+    winner, chosen = best["arm"], best["thresholds"]
     frozen = {
         "schema_version": 1,
         "model": MODEL,
@@ -369,9 +399,9 @@ def select(account, selection, arms, protocol, directory):
         "selection_sha256": protocol["selection_sha256"],
         "requires_independent_blind_evaluation": True,
     }
-    if baseline_taught["cases"]:
+    if "personal_filing" in baseline:
         frozen["personal_filing"] = {
             "teaching_evaluator_sha256": protocol["teaching_evaluator_sha256"],
-            "selection": teaching.measurements(observations[winner]["rows"], *chosen),
+            "selection": best["personal_filing"],
         }
     return frozen

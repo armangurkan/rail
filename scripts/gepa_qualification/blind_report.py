@@ -66,26 +66,21 @@ def improves_paired(shared, reference, taught, reference_taught):
     )
 
 
-def verify_selection_report(directory, freeze, templates, selection):
-    report_hash = freeze.get("selection_report_sha256")
-    if not report_hash:
-        raise StudyError(
-            "freeze lacks a verified selection report; replay the saved responses"
+def reference_labels(rows, arrival_key):
+    return [
+        (
+            row[arrival_key],
+            [(j["id"], j["expected"], j["important"]) for j in row["judgments"]],
         )
-    report = strict_json(verified_bytes(directory / "selection.json", report_hash))
+        for row in rows
+    ]
+
+
+def verified_observations(report, templates, selection):
     observations = report["observations"]
     missing = units(report["unobserved_arrivals_per_arm"], templates)
     if set(observations) != set(templates) or any(missing.values()):
         raise StudyError("incomplete selection observations")
-
-    def reference_labels(rows, arrival_key):
-        return [
-            (
-                row[arrival_key],
-                [(j["id"], j["expected"], j["important"]) for j in row["judgments"]],
-            )
-            for row in rows
-        ]
 
     expected = compact(reference_labels(selection, "id"))
     for arm in observations.values():
@@ -100,6 +95,17 @@ def verify_selection_report(directory, freeze, templates, selection):
                 probability = item.get("p")
                 if type(probability) not in (float, int) or not 0 <= probability <= 1:
                     raise StudyError("invalid selection probability")
+    return observations
+
+
+def verify_selection_report(directory, freeze, templates, selection):
+    report_hash = freeze.get("selection_report_sha256")
+    if not report_hash:
+        raise StudyError(
+            "freeze lacks a verified selection report; replay the saved responses"
+        )
+    report = strict_json(verified_bytes(directory / "selection.json", report_hash))
+    observations = verified_observations(report, templates, selection)
     measured = {
         name: metrics(arm["rows"], *BASE_THRESHOLDS)
         for name, arm in observations.items()
@@ -295,12 +301,11 @@ def pair_checks(observations, controls):
     return dict(result)
 
 
-def run(args):
+def verify_public_study(args, evaluator):
     protocol_bytes = args.protocol.read_bytes()
     protocol = strict_json(protocol_bytes)
     validate(protocol)
     selection = corpus(args.selection, protocol["selection_sha256"])
-    evaluator = getattr(args, "teach_evaluator", None)
     teaching.verify_evaluator(protocol, evaluator)
     teaching.prepare(selection, evaluator)
     holdout = protocol.get("teaching_holdout")
@@ -311,30 +316,113 @@ def run(args):
     arms, outcome = frozen_arms(
         args.run_dir, args.freeze_sha256, protocol, digest(protocol_bytes), selection
     )
-    bridge = None
+    return protocol, selection, arms, outcome
+
+
+def blind_bridge(args):
     if args.loopback_config is not None:
         if args.recording is not None or args.recording_sha256 is not None:
             raise StudyError("capture and replay are separate modes")
-        bridge = Loopback.configured(args.loopback_config)
-    elif args.recording is None or args.recording_sha256 is None:
+        return Loopback.configured(args.loopback_config)
+    if args.recording is None or args.recording_sha256 is None:
         raise StudyError(
             "offline blind replay needs the recording and its frozen SHA-256"
         )
+    return None
+
+
+def sealed_inputs(args, holdout, public_rows, evaluator):
+    corpus_sha = holdout["corpus_sha256"] if holdout else BLIND_SHA
+    controls_sha = holdout["controls_sha256"] if holdout else CONTROLS_SHA
+    sealed = verified_bytes(args.corpus, corpus_sha)
+    rows = [validate_row(strict_json(line)) for line in sealed.splitlines()]
+    controls = strict_json(verified_bytes(args.controls, controls_sha))
+    if not rows or len({r["id"] for r in rows}) != len(rows):
+        raise StudyError("empty blind partition or duplicate arrivals")
+    disjoint(public_rows, rows)
+    if evaluator is not None and not teaching.prepare(rows, evaluator):
+        raise StudyError("the sealed teaching holdout contains no teaching cases")
+    return (
+        rows,
+        controls,
+        {"corpus_sha256": corpus_sha, "controls_sha256": controls_sha},
+    )
+
+
+def score_recording(replay, rows, controls, arms, paired):
+    findings, observed = {}, {}
+    for name in ("current", "handwritten", "gepa"):
+        sample, usage = replay_arm(replay, rows, arms[name])
+        observed[name] = sample
+        families = defaultdict(list)
+        for row in sample:
+            families[row["family"]].append(row)
+        findings[name] = {
+            "metrics": metrics(sample, *BASE_THRESHOLDS),
+            "recorded_usage": usage,
+            "family_metrics": {
+                f: metrics(group, *BASE_THRESHOLDS) for f, group in families.items()
+            },
+            "paired_controls": pair_checks(sample, controls),
+        }
+        if paired:
+            findings[name]["personal_filing"] = teaching.measurements(
+                sample, *BASE_THRESHOLDS
+            )
+    replay.finish()
+    return findings, observed
+
+
+def comparison_report(findings, observed, evaluator_sha):
+    interval = paired_interval(observed["current"], observed["gepa"])
+    result = findings["gepa"]["metrics"]
+    baseline_usage = findings["current"]["recorded_usage"]
+    candidate_usage = findings["gepa"]["recorded_usage"]
+    report = {
+        "arms": findings,
+        "paired_error_rate_delta_95pct": interval,
+        "recorded_quality_gate": all(
+            beats_reference(result, findings[name]["metrics"])
+            for name in ("current", "handwritten")
+        )
+        and interval[1] < 0,
+        "recorded_request_and_input_token_gate": all(
+            candidate_usage[k] <= baseline_usage[k]
+            for k in ("attempts", "input_tokens")
+        ),
+        "production_scheduler_and_representative_review_rate": "unmeasured",
+    }
+    if evaluator_sha is not None:
+        taught = findings["gepa"]["personal_filing"]
+        taught_interval = paired_interval(
+            observed["current"], observed["gepa"], after_teaching=True
+        )
+        report["paired_personal_error_rate_delta_95pct"] = taught_interval
+        report["teaching_evaluator_sha256"] = evaluator_sha
+        report["recorded_quality_gate"] = all(
+            improves_paired(
+                result,
+                findings[name]["metrics"],
+                taught,
+                findings[name]["personal_filing"],
+            )
+            for name in ("current", "handwritten")
+        ) and (interval[1] < 0 or taught_interval[1] < 0)
+    return report
+
+
+def run(args):
+    evaluator = getattr(args, "teach_evaluator", None)
+    protocol, selection, arms, outcome = verify_public_study(args, evaluator)
+    bridge = blind_bridge(args)
     development = corpus(args.development, protocol["development_sha256"])
     directory = args.run_dir / "blind-report"
     # Create the single-use record before opening any sealed labels, including on failure.
     directory.mkdir(mode=0o700)
     try:
-        corpus_sha = holdout["corpus_sha256"] if holdout else BLIND_SHA
-        controls_sha = holdout["controls_sha256"] if holdout else CONTROLS_SHA
-        sealed = verified_bytes(args.corpus, corpus_sha)
-        rows = [validate_row(strict_json(line)) for line in sealed.splitlines()]
-        controls = strict_json(verified_bytes(args.controls, controls_sha))
-        if not rows or len({r["id"] for r in rows}) != len(rows):
-            raise StudyError("empty blind partition or duplicate arrivals")
-        disjoint(development + selection, rows)
-        if evaluator is not None and not teaching.prepare(rows, evaluator):
-            raise StudyError("the sealed teaching holdout contains no teaching cases")
+        rows, controls, pins = sealed_inputs(
+            args, protocol.get("teaching_holdout"), development + selection, evaluator
+        )
         if bridge is None:
             recording, recording_sha, dispatches = (
                 args.recording,
@@ -345,38 +433,12 @@ def run(args):
             recording, recording_sha, dispatches = capture(
                 directory, args.run_dir, protocol, outcome, bridge, rows, arms
             )
-        replay = Replay(recording, recording_sha)
-        findings, observed = {}, {}
-        for name in ("current", "handwritten", "gepa"):
-            sample, usage = replay_arm(replay, rows, arms[name])
-            observed[name] = sample
-            families = defaultdict(list)
-            for row in sample:
-                families[row["family"]].append(row)
-            findings[name] = {
-                "metrics": metrics(sample, *BASE_THRESHOLDS),
-                "recorded_usage": usage,
-                "family_metrics": {
-                    f: metrics(group, *BASE_THRESHOLDS) for f, group in families.items()
-                },
-                "paired_controls": pair_checks(sample, controls),
-            }
-            if evaluator is not None:
-                findings[name]["personal_filing"] = teaching.measurements(
-                    sample, *BASE_THRESHOLDS
-                )
-        replay.finish()
-        interval = paired_interval(observed["current"], observed["gepa"])
-        result = findings["gepa"]["metrics"]
-        baseline_usage = findings["current"]["recorded_usage"]
-        candidate_usage = findings["gepa"]["recorded_usage"]
-        quality_met = (
-            all(
-                beats_reference(result, f["metrics"])
-                for name, f in findings.items()
-                if name != "gepa"
-            )
-            and interval[1] < 0
+        findings, observed = score_recording(
+            Replay(recording, recording_sha),
+            rows,
+            controls,
+            arms,
+            evaluator is not None,
         )
         report = {
             "mode": "offline_replay" if bridge is None else "bounded_bridge_capture",
@@ -384,33 +446,11 @@ def run(args):
             "new_bridge_dispatches": dispatches,
             "freeze_sha256": args.freeze_sha256,
             "recording_sha256": recording_sha,
-            "corpus_sha256": corpus_sha,
-            "controls_sha256": controls_sha,
-            "arms": findings,
-            "paired_error_rate_delta_95pct": interval,
-            "recorded_quality_gate": quality_met,
-            "recorded_request_and_input_token_gate": all(
-                candidate_usage[k] <= baseline_usage[k]
-                for k in ("attempts", "input_tokens")
+            **pins,
+            **comparison_report(
+                findings, observed, protocol.get("teaching_evaluator_sha256")
             ),
-            "production_scheduler_and_representative_review_rate": "unmeasured",
         }
-        if evaluator is not None:
-            taught = findings["gepa"]["personal_filing"]
-            taught_interval = paired_interval(
-                observed["current"], observed["gepa"], after_teaching=True
-            )
-            report["paired_personal_error_rate_delta_95pct"] = taught_interval
-            report["teaching_evaluator_sha256"] = protocol["teaching_evaluator_sha256"]
-            report["recorded_quality_gate"] = all(
-                improves_paired(
-                    result,
-                    findings[name]["metrics"],
-                    taught,
-                    findings[name]["personal_filing"],
-                )
-                for name in ("current", "handwritten")
-            ) and (interval[1] < 0 or taught_interval[1] < 0)
         write_artifact(directory / "report.json", report)
     except (ValueError, KeyError, OSError, TypeError) as error:
         write_artifact(

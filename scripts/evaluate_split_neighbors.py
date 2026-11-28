@@ -235,9 +235,7 @@ def aggregate(cases):
     return {arm: metrics(cases, arm) for arm in ARMS}
 
 
-def evaluate(corrections, test):
-    current = memory_snapshot(corrections)
-    initial = memory_snapshot(corrections, keep_first=True)
+def classify_test_cases(test, current, initial):
     churn = Counter()
     cases = []
     for r in test:
@@ -256,6 +254,13 @@ def evaluate(corrections, test):
                 "votes": votes,
             }
         )
+    return cases, churn
+
+
+def evaluate(corrections, test):
+    current = memory_snapshot(corrections)
+    initial = memory_snapshot(corrections, keep_first=True)
+    cases, churn = classify_test_cases(test, current, initial)
     return {
         "description": "Hand-authored synthetic scores and labels; offline scenario replay.",
         "settings": {

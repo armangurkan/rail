@@ -73,7 +73,7 @@ def teaching_partition(directory, partition):
     return path, pairs
 
 
-def qualify(directory, evaluator):
+def preregister_partitions(directory, evaluator):
     args = inputs(directory)
     development, _ = teaching_partition(directory, "development")
     selection, _ = teaching_partition(directory, "selection")
@@ -93,6 +93,21 @@ def qualify(directory, evaluator):
     )
     protocol_path.write_bytes(compact(protocol))
     args.extend(["--teach-evaluator", str(evaluator)])
+    scoring = SimpleNamespace(
+        protocol=protocol_path,
+        selection=selection,
+        development=development,
+        corpus=sealed,
+        controls=controls,
+        teach_evaluator=evaluator,
+        recording=None,
+        recording_sha256=None,
+    )
+    return args, scoring
+
+
+def qualify(directory, evaluator):
+    args, scoring = preregister_partitions(directory, evaluator)
     output = directory / "study"
     with local_provider() as (url, calls):
         config = directory / "loopback.json"
@@ -100,21 +115,10 @@ def qualify(directory, evaluator):
         run = cli(args, output, "--loopback-config", str(config))
         if run.returncode:
             raise AssertionError(run.stdout + run.stderr)
-        report = blind_report.run(
-            SimpleNamespace(
-                run_dir=output,
-                protocol=protocol_path,
-                selection=selection,
-                development=development,
-                freeze_sha256=digest((output / "freeze.json").read_bytes()),
-                corpus=sealed,
-                controls=controls,
-                teach_evaluator=evaluator,
-                loopback_config=config,
-                recording=None,
-                recording_sha256=None,
-            )
-        )
+        scoring.run_dir = output
+        scoring.freeze_sha256 = digest((output / "freeze.json").read_bytes())
+        scoring.loopback_config = config
+        report = blind_report.run(scoring)
         if any(
             b'"earlier"' in compact(call["payload"])
             or b'"teach"' in compact(call["payload"])

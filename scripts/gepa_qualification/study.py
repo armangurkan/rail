@@ -80,7 +80,12 @@ def validate_row(row):
         raise StudyError("unexpected fictional arrival fields")
     for key in ("id", "family", "sender"):
         nonempty(row[key], key)
-    state = row["state"]
+    validate_state(row["state"])
+    validate_judgments(row["judgments"])
+    return row
+
+
+def validate_state(state):
     if not isinstance(state, dict) or set(state) != {
         "schema_version",
         "account_owner",
@@ -108,7 +113,12 @@ def validate_row(row):
         set(reasons)
     ):
         raise StudyError("inconsistent Rail completeness reasons")
-    messages = state["messages"]
+    validate_messages(state["messages"], reasons)
+    if len(compact(state)) > MAX_STATE:
+        raise StudyError("Rail state exceeds 24 KiB")
+
+
+def validate_messages(messages, reasons):
     if not isinstance(messages, list) or not 1 <= len(messages) <= 24:
         raise StudyError("invalid number of Rail messages")
     for i, message in enumerate(messages):
@@ -154,9 +164,9 @@ def validate_row(row):
             raise StudyError("oversized Rail body")
         if message["body_text"] is None and "body_missing" not in reasons:
             raise StudyError("missing Rail body requires an explicit partial reason")
-    if len(compact(state)) > MAX_STATE:
-        raise StudyError("Rail state exceeds 24 KiB")
-    judgments = row["judgments"]
+
+
+def validate_judgments(judgments):
     if not isinstance(judgments, list) or not 1 <= len(judgments) <= 20:
         raise StudyError("an arrival needs one through 20 judgments")
     ids = set()
@@ -175,7 +185,6 @@ def validate_row(row):
         if item["expected"] not in LABELS or type(item["important"]) is not bool:
             raise StudyError("invalid study label")
         ids.add(label)
-    return row
 
 
 def corpus(path, expected_sha256):

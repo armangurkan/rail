@@ -20,13 +20,17 @@ REFLECTOR = "fictional-reflector-v1"
 PROPOSAL = "Read the final stated crate color and evaluate only the saved criterion."
 
 
-@contextlib.contextmanager
-def local_provider(*, wrong_control=False, unbounded=False):
-    calls = []
+class LocalBridge(HTTPServer):
+    def __init__(self, journal, wrong_control, unbounded):
+        super().__init__(("127.0.0.1", 0), ProviderHandler)
+        self.journal = journal
+        self.wrong_control = wrong_control
+        self.unbounded = unbounded
+        self.calls = []
 
-    def admit(envelope, usage):
+    def admit(self, envelope, usage):
         # HTTPServer is single-threaded. Persist each admitted model call before responding.
-        with journal.open("a+b") as target:
+        with self.journal.open("a+b") as target:
             target.seek(0)
             prior = [strict_json(row) for row in target if row.strip()]
             prior = [row for row in prior if row["run_id"] == envelope["run_id"]]
@@ -56,79 +60,80 @@ def local_provider(*, wrong_control=False, unbounded=False):
             os.fsync(target.fileno())
             return True
 
-    class Handler(BaseHTTPRequestHandler):
-        def reply(self, data):
-            payload = compact(data)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
 
-        def do_GET(self):
-            self.reply(
-                {
-                    "protocol": "rail-gepa-bounded-v1",
-                    "one_attempt_per_post": not unbounded,
-                    "durable_run_limits_and_attempt_ids": True,
-                    "guaranteed_before_dispatch": list(RESOURCES),
-                    "models": {"jev": MODEL, "reflect": REFLECTOR},
-                }
-            )
+def fixture_answers(payload, wrong_control):
+    answers = {}
+    is_control = payload["state"]["messages"][0]["subject"] == "Crate color"
+    for key, question in payload["questions"].items():
+        instruction = question["instructions"]
+        if is_control and wrong_control:
+            score = 0.5
+        elif instruction["context_rule"] == PROPOSAL or is_control:
+            score = 0.95 if "teal" in instruction["criterion"] else 0.05
+        else:
+            score = 0.95
+        answers[key] = {"type": "noul", "noul": score}
+    return answers
 
-        def do_POST(self):
-            envelope = strict_json(self.rfile.read(int(self.headers["Content-Length"])))
-            p = envelope["payload"]
-            usage = {"input_tokens": 42, "output_tokens": 10, "cost_microusd": 0}
-            if any(usage[k] > envelope["max_usage"][k] for k in RESOURCES):
-                self.send_error(400)
-                return
-            if not admit(envelope, usage):
-                self.send_error(409)
-                return
-            calls.append(envelope)
-            if envelope["operation"] == "reflect":
-                self.reply(
-                    {
-                        "result": {"model": REFLECTOR, "context_rule": PROPOSAL},
-                        "usage": usage,
-                    }
-                )
-                return
-            answers = {}
-            is_control = p["state"]["messages"][0]["subject"] == "Crate color"
-            for key, q in p["questions"].items():
-                instruction = q["instructions"]
-                if is_control and wrong_control:
-                    score = 0.5
-                elif instruction["context_rule"] == PROPOSAL or is_control:
-                    score = 0.95 if "teal" in instruction["criterion"] else 0.05
-                else:
-                    score = 0.95
-                answers[key] = {"type": "noul", "noul": score}
-            self.reply(
-                {
-                    "result": {
-                        "model": MODEL,
-                        "answers": answers,
-                        "usage": {
-                            "input_tokens": usage["input_tokens"],
-                            "output_tokens": usage["output_tokens"],
-                        },
-                    },
-                    "usage": usage,
-                }
-            )
 
-        def log_message(self, *unused):
+class ProviderHandler(BaseHTTPRequestHandler):
+    server: LocalBridge
+
+    def reply(self, data):
+        payload = compact(data)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        self.reply(
+            {
+                "protocol": "rail-gepa-bounded-v1",
+                "one_attempt_per_post": not self.server.unbounded,
+                "durable_run_limits_and_attempt_ids": True,
+                "guaranteed_before_dispatch": list(RESOURCES),
+                "models": {"jev": MODEL, "reflect": REFLECTOR},
+            }
+        )
+
+    def do_POST(self):
+        envelope = strict_json(self.rfile.read(int(self.headers["Content-Length"])))
+        usage = {"input_tokens": 42, "output_tokens": 10, "cost_microusd": 0}
+        if any(usage[k] > envelope["max_usage"][k] for k in RESOURCES):
+            self.send_error(400)
             return
+        if not self.server.admit(envelope, usage):
+            self.send_error(409)
+            return
+        self.server.calls.append(envelope)
+        if envelope["operation"] == "reflect":
+            result = {"model": REFLECTOR, "context_rule": PROPOSAL}
+        else:
+            result = {
+                "model": MODEL,
+                "answers": fixture_answers(
+                    envelope["payload"], self.server.wrong_control
+                ),
+                "usage": {k: usage[k] for k in ("input_tokens", "output_tokens")},
+            }
+        self.reply({"result": result, "usage": usage})
 
-    with TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), Handler) as server:
-        journal = Path(temp) / "admission.jsonl"
+    def log_message(self, *unused):
+        return
+
+
+@contextlib.contextmanager
+def local_provider(*, wrong_control=False, unbounded=False):
+    with (
+        TemporaryDirectory() as temp,
+        LocalBridge(Path(temp) / "admission.jsonl", wrong_control, unbounded) as server,
+    ):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/bounded", calls
+            yield f"http://127.0.0.1:{server.server_port}/bounded", server.calls
         finally:
             server.shutdown()
             worker.join()
@@ -196,6 +201,28 @@ def cli(args, out, *mode):
 
 
 class CliTests(unittest.TestCase):
+    def assert_development_selected_proposal(self, out, calls):
+        roles = [x["operation"] for x in calls]
+        self.assertEqual(roles[0], "jev")
+        self.assertEqual(roles.count("reflect"), 1)
+        reflection = next(x for x in calls if x["operation"] == "reflect")
+        self.assertIn("development shipping", json.dumps(reflection))
+        self.assertNotIn("selection shipping", json.dumps(reflection))
+        self.assertTrue(
+            all(
+                set(x["payload"]) == {"model", "state", "questions"}
+                for x in calls
+                if x["operation"] == "jev"
+            )
+        )
+        freeze = strict_json((out / "freeze.json").read_bytes())
+        self.assertEqual(freeze["source_arm"], "gepa")
+        self.assertEqual(freeze["template"]["context_rule"], PROPOSAL)
+        self.assertTrue(freeze["requires_independent_blind_evaluation"])
+        arms = strict_json((out / "arms.json").read_bytes())
+        self.assertEqual(set(arms["arms"]), {"current", "handwritten", "gepa"})
+        self.assertFalse(arms["optimization"]["best_is_seed"])
+
     def test_gepa_and_exact_recorded_replay(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -212,26 +239,7 @@ class CliTests(unittest.TestCase):
                 self.assertNotEqual(duplicate.returncode, 0)
                 self.assertEqual(len(calls), count)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            roles = [x["operation"] for x in calls]
-            self.assertEqual(roles[0], "jev")
-            self.assertEqual(roles.count("reflect"), 1)
-            reflection = next(x for x in calls if x["operation"] == "reflect")
-            self.assertIn("development shipping", json.dumps(reflection))
-            self.assertNotIn("selection shipping", json.dumps(reflection))
-            self.assertTrue(
-                all(
-                    set(x["payload"]) == {"model", "state", "questions"}
-                    for x in calls
-                    if x["operation"] == "jev"
-                )
-            )
-            freeze = strict_json((out / "freeze.json").read_bytes())
-            self.assertEqual(freeze["source_arm"], "gepa")
-            self.assertEqual(freeze["template"]["context_rule"], PROPOSAL)
-            self.assertTrue(freeze["requires_independent_blind_evaluation"])
-            arms = strict_json((out / "arms.json").read_bytes())
-            self.assertEqual(set(arms["arms"]), {"current", "handwritten", "gepa"})
-            self.assertFalse(arms["optimization"]["best_is_seed"])
+            self.assert_development_selected_proposal(out, calls)
             replay = root / "replay"
             proc = cli(args, replay, "--replay", str(out / "responses.jsonl"))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

@@ -54,7 +54,26 @@ def validate(protocol):
         != required
     ):
         raise StudyError("invalid protocol fields")
-    versions = protocol.get("template_versions", DEFAULT_VERSIONS)
+    validate_versions(protocol.get("template_versions", DEFAULT_VERSIONS))
+    if (
+        type(protocol["schema_version"]) is not int
+        or protocol["schema_version"] != 1
+        or protocol["model"] != MODEL
+    ):
+        raise StudyError("wrong protocol version or Jev model")
+    nonempty(protocol["run_id"], "run ID")
+    nonempty(protocol["reflection_model"], "reflection model")
+    validate_partition_pins(protocol)
+    validate_optimizer(protocol["optimizer"])
+    validate_thresholds(protocol["thresholds"])
+    if (
+        type(protocol["max_extra_important_misses"]) is not int
+        or protocol["max_extra_important_misses"] < 0
+    ):
+        raise StudyError("invalid important-miss tolerance")
+
+
+def validate_versions(versions):
     if (
         not isinstance(versions, dict)
         or set(versions) != set(DEFAULT_VERSIONS)
@@ -64,14 +83,9 @@ def validate(protocol):
         raise StudyError(
             "candidate template versions must be distinct Rust u32 values greater than one"
         )
-    if (
-        type(protocol["schema_version"]) is not int
-        or protocol["schema_version"] != 1
-        or protocol["model"] != MODEL
-    ):
-        raise StudyError("wrong protocol version or Jev model")
-    nonempty(protocol["run_id"], "run ID")
-    nonempty(protocol["reflection_model"], "reflection model")
+
+
+def validate_partition_pins(protocol):
     for key in ("development_sha256", "selection_sha256"):
         if not isinstance(protocol[key], str) or not re.fullmatch(
             r"[0-9a-f]{64}", protocol[key]
@@ -105,7 +119,9 @@ def validate(protocol):
             raise StudyError(
                 "a teaching holdout needs distinct preregistered corpus and controls digests"
             )
-    setting = protocol["optimizer"]
+
+
+def validate_optimizer(setting):
     if not isinstance(setting, dict) or set(setting) != {
         "seed",
         "max_metric_calls",
@@ -119,7 +135,9 @@ def validate(protocol):
         raise StudyError("invalid GEPA optimization limits or seed")
     if setting["max_metric_calls"] > 64 or setting["max_proposals"] > 4:
         raise StudyError("optimizer limits exceed the preregistered research allowance")
-    grid = protocol["thresholds"]
+
+
+def validate_thresholds(grid):
     if (
         not isinstance(grid, list)
         or not grid
@@ -136,18 +154,9 @@ def validate(protocol):
         grid
     ):
         raise StudyError("grid must contain baseline thresholds and have no duplicates")
-    if (
-        type(protocol["max_extra_important_misses"]) is not int
-        or protocol["max_extra_important_misses"] < 0
-    ):
-        raise StudyError("invalid important-miss tolerance")
 
 
-def run(args):
-    protocol_bytes = args.protocol.read_bytes()
-    protocol = strict_json(protocol_bytes)
-    validate(protocol)
-    protocol_sha = digest(protocol_bytes)
+def study_partitions(args, protocol):
     development = corpus(args.development, protocol["development_sha256"])
     selection = corpus(args.selection, protocol["selection_sha256"])
     disjoint(development, selection)
@@ -161,9 +170,13 @@ def run(args):
         raise StudyError("a teaching protocol needs cases in both partitions")
     if protocol["optimizer"]["max_metric_calls"] <= len(development):
         raise StudyError("GEPA allowance cannot cover the seed and a mutation")
+    return development, selection
+
+
+def study_transport(args, protocol_sha):
     if args.loopback_config is not None:
-        transport = Loopback.configured(args.loopback_config)
-    elif args.replay is not None:
+        return Loopback.configured(args.loopback_config)
+    if args.replay is not None:
         expected = args.replay_sha256
         if expected is None:
             original = strict_json(args.replay.with_name("outcome.json").read_bytes())
@@ -172,15 +185,12 @@ def run(args):
             expected = original.get("responses_sha256")
         if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise StudyError("replay requires the original response recording SHA-256")
-        transport = Replay(args.replay, expected)
-    else:
-        raise StudyError("offline mode needs --replay RESPONSES.jsonl")
-    engine = load_gepa()
-    directory = args.out
-    # Never overwrite another run, retry an interrupted run, or touch Rail profiles.
-    account = Account(directory, protocol, transport)
-    directory.mkdir(mode=0o700)
-    manifest = {
+        return Replay(args.replay, expected)
+    raise StudyError("offline mode needs --replay RESPONSES.jsonl")
+
+
+def study_manifest(protocol, protocol_sha, transport):
+    return {
         "schema_version": 1,
         "protocol": protocol,
         "protocol_sha256": protocol_sha,
@@ -201,50 +211,77 @@ def run(args):
             )
         },
     }
-    write_artifact(directory / "manifest.json", manifest)
-    with account:
-        phase = "bridge_preflight"
-        try:
-            if isinstance(transport, Loopback):
-                transport.preflight(protocol["reflection_model"])
-            phase = "control"
-            synthetic_control(account)
-            phase = "development"
-            chosen, optimization = develop(account, development, protocol, engine)
-            arms = {
-                "current": candidate(CURRENT),
-                "handwritten": candidate(
-                    HANDWRITTEN, protocol.get("template_versions")
+
+
+def develop_arms(account, development, protocol, engine):
+    chosen, optimization = develop(account, development, protocol, engine)
+    arms = {
+        "current": candidate(CURRENT),
+        "handwritten": candidate(HANDWRITTEN, protocol.get("template_versions")),
+        "gepa": chosen,
+    }
+    write_artifact(
+        account.workdir / "arms.json",
+        {"arms": template_manifest(arms), "optimization": optimization},
+    )
+    return arms
+
+
+def run_phases(account, protocol, protocol_sha, development, selection, engine):
+    directory = account.workdir
+    phase = "bridge_preflight"
+    try:
+        if isinstance(account.transport, Loopback):
+            account.transport.preflight(protocol["reflection_model"])
+        phase = "control"
+        synthetic_control(account)
+        phase = "development"
+        arms = develop_arms(account, development, protocol, engine)
+        phase = "selection"
+        freeze = select(account, selection, arms, protocol, directory)
+        account.transport.finish()
+        freeze["protocol_sha256"] = protocol_sha
+        freeze["selection_report_sha256"] = digest(
+            (directory / "selection.json").read_bytes()
+        )
+        write_artifact(directory / "freeze.json", freeze)
+        return freeze
+    except Exception as error:
+        write_artifact(
+            directory / "outcome.json",
+            {
+                "status": "stopped",
+                "phase": phase,
+                "error_type": type(error).__name__,
+                "account": account.summary(),
+                "protocol_sha256": protocol_sha,
+                "responses_sha256": digest(
+                    (directory / "responses.jsonl").read_bytes()
                 ),
-                "gepa": chosen,
-            }
-            write_artifact(
-                directory / "arms.json",
-                {"arms": template_manifest(arms), "optimization": optimization},
-            )
-            phase = "selection"
-            freeze = select(account, selection, arms, protocol, directory)
-            transport.finish()
-            freeze["protocol_sha256"] = protocol_sha
-            freeze["selection_report_sha256"] = digest(
-                (directory / "selection.json").read_bytes()
-            )
-            write_artifact(directory / "freeze.json", freeze)
-        except Exception as error:
-            write_artifact(
-                directory / "outcome.json",
-                {
-                    "status": "stopped",
-                    "phase": phase,
-                    "error_type": type(error).__name__,
-                    "account": account.summary(),
-                    "protocol_sha256": protocol_sha,
-                    "responses_sha256": digest(
-                        (directory / "responses.jsonl").read_bytes()
-                    ),
-                },
-            )
-            raise
+            },
+        )
+        raise
+
+
+def run(args):
+    protocol_bytes = args.protocol.read_bytes()
+    protocol = strict_json(protocol_bytes)
+    validate(protocol)
+    protocol_sha = digest(protocol_bytes)
+    development, selection = study_partitions(args, protocol)
+    transport = study_transport(args, protocol_sha)
+    engine = load_gepa()
+    directory = args.out
+    # Never overwrite another run, retry an interrupted run, or touch Rail profiles.
+    account = Account(directory, protocol, transport)
+    directory.mkdir(mode=0o700)
+    write_artifact(
+        directory / "manifest.json", study_manifest(protocol, protocol_sha, transport)
+    )
+    with account:
+        freeze = run_phases(
+            account, protocol, protocol_sha, development, selection, engine
+        )
         result = {
             "status": "selected",
             "source_arm": freeze["source_arm"],

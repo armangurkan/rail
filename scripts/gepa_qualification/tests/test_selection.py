@@ -55,9 +55,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(result["abstention_arrivals"], 2)
         self.assertEqual(result["wrong_automatic"], 4)
 
-    def test_threshold_only_gain_keeps_baseline_wording_and_scores_all_arms_equally(
-        self,
-    ):
+    def threshold_fixture(self):
         row = control()
         predictions = [0.20, 0.60, 0.80, 0.05]
         expected = ["uncertain", "include", "include", "exclude"]
@@ -83,6 +81,12 @@ class SelectionTests(unittest.TestCase):
             },
             "usage": {**usage, "cost_microusd": 0},
         }
+        return row, endpoint
+
+    def test_threshold_only_gain_keeps_baseline_wording_and_scores_all_arms_equally(
+        self,
+    ):
+        row, endpoint = self.threshold_fixture()
         arms = {
             "current": candidate(CURRENT),
             "handwritten": candidate(HANDWRITTEN),

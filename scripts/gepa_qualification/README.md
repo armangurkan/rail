@@ -1,6 +1,15 @@
 # Development qualification for Rail's Jev question
 
-Run the harness from the Rail checkout using Python 3.10–3.14 and the pinned GEPA base wheel in an isolated development environment. The package uses upstream GEPA's optimizer with a Rail adapter. The only mutable component is the shared `context_rule`. Every request retains Rail's task text, the user's trimmed criterion, strict Noul thresholds and pinned `jev-1.14.0`. [GEPA optimizer](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py) · [TypeSafe System One](https://docs.typesafe.ai/api/system-one)
+Run the harness from the Rail checkout using Python 3.10–3.14. The package uses the GEPA 0.1.4 optimizer with a Rail adapter. The only mutable component is the shared `context_rule`. Every request retains Rail's task text, the user's trimmed criterion, strict Noul thresholds and pinned `jev-1.14.0`. [GEPA optimizer](https://github.com/gepa-ai/gepa/blob/v0.1.4/src/gepa/api.py) · [TypeSafe System One](https://docs.typesafe.ai/api/system-one)
+
+Create and activate a fresh virtual environment, then install the base wheel pinned by SHA-256 in `requirements.txt`. This example uses Python 3.14.
+
+```sh
+gepa_env=$(mktemp -d)
+python3.14 -m venv "$gepa_env"
+. "$gepa_env/bin/activate"
+python -m pip install --require-hashes --only-binary=:all: -r scripts/gepa_qualification/requirements.txt
+```
 
 The following command exercises the full CLI against a zero-cost synthetic loopback provider and replays the recorded responses after that provider shuts down. The tests verify proposal, scoring and freeze mechanics. Their deliberately constructed probabilities do not establish Jev accuracy.
 
