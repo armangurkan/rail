@@ -241,19 +241,7 @@ pub(super) fn apply(
     if capturing.is_empty() {
         return Ok(delta);
     }
-    // Free all replacements before selecting capacity victims. This also keeps
-    // the maximum number of digest-only before-images equal to the group limit.
-    for (t, _) in &capturing {
-        if let Some(ordinal) = tx
-            .prepare_cached(
-                "SELECT ordinal FROM split_personal_examples WHERE thread_id=?1 AND split_id=?2",
-            )?
-            .query_row(params![t.thread_id, key], |r| r.get(0))
-            .optional()?
-        {
-            delta.remove(tx, ordinal)?;
-        }
-    }
+    remove_replaced(tx, &key, &capturing, &mut delta)?;
     let mut capacity = Capacity::read(tx, &key, items)?;
     let mut insert = tx.prepare_cached(
         "INSERT INTO split_personal_examples
@@ -278,4 +266,26 @@ pub(super) fn apply(
         delta.inserted.push((thread.thread_id, ordinal));
     }
     Ok(delta)
+}
+
+fn remove_replaced(
+    tx: &Transaction<'_>,
+    key: &str,
+    capturing: &[(&ThreadRef, &Lesson)],
+    delta: &mut Delta,
+) -> StoreResult<()> {
+    // Free all replacements before selecting capacity victims. This also keeps
+    // the maximum number of digest-only before-images equal to the group limit.
+    for (t, _) in capturing {
+        if let Some(ordinal) = tx
+            .prepare_cached(
+                "SELECT ordinal FROM split_personal_examples WHERE thread_id=?1 AND split_id=?2",
+            )?
+            .query_row(params![t.thread_id, key], |r| r.get(0))
+            .optional()?
+        {
+            delta.remove(tx, ordinal)?;
+        }
+    }
+    Ok(())
 }

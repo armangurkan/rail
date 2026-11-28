@@ -1,6 +1,5 @@
 use super::*;
 use crate::ops::splits::*;
-use crate::store::Store;
 use rusqlite::params;
 
 fn reverse_request(
@@ -130,12 +129,11 @@ fn one_stale_row_invalidates_every_prepared_write() {
     assert!(examples(&db).is_empty());
 }
 
-#[test]
-fn frozen_set_rejects_single_oversized_duplicate_spliced_missing_and_invented_proposals() {
-    let (mut db, mut config) = fixture();
-    super::reward_learning::setup(&mut db, &mut config);
-    let a = preview(&db, &config, &[1, 2, 3]);
-    let b = preview(&db, &config, &[1, 2, 4]);
+fn assert_frozen_membership(
+    db: &Connection,
+    reviewed: &SplitTeachBulkReadResponse,
+    other: &SplitTeachBulkReadResponse,
+) {
     for members in [
         vec![],
         vec![1],
@@ -145,37 +143,46 @@ fn frozen_set_rejects_single_oversized_duplicate_spliced_missing_and_invented_pr
         let req = SplitTeachBulkReadRequest {
             threads: members
                 .iter()
-                .map(|id| thread_ref(&db, *id).unwrap().unwrap())
+                .map(|id| thread_ref(db, *id).unwrap().unwrap())
                 .collect(),
-            split_id: a.split_id,
-            expected_revision: a.revision.clone(),
+            split_id: reviewed.split_id,
+            expected_revision: reviewed.revision.clone(),
         };
         assert!(matches!(
-            teach_bulk_read(&db, &req),
+            teach_bulk_read(db, &req),
             Err(SplitStoreError::InvalidInput)
         ));
     }
-    let mut reordered = request(&a);
+    let mut reordered = request(reviewed);
     reordered.items.reverse();
-    assert!(prepare_bulk_feedback(&db, &reordered).is_ok());
-    let mut partial = request(&a);
+    assert!(prepare_bulk_feedback(db, &reordered).is_ok());
+    let mut partial = request(reviewed);
     partial.items.pop();
     assert!(matches!(
-        prepare_bulk_feedback(&db, &partial),
+        prepare_bulk_feedback(db, &partial),
         Err(SplitStoreError::Conflict)
     ));
-    let mut spliced = request(&a);
-    spliced.items[0].review_token = b.rows[0].review_token.clone();
+    let mut spliced = request(reviewed);
+    spliced.items[0].review_token = other.rows[0].review_token.clone();
     assert!(matches!(
-        prepare_bulk_feedback(&db, &spliced),
+        prepare_bulk_feedback(db, &spliced),
         Err(SplitStoreError::Conflict)
     ));
-    let mut forged = request(&a);
+    let mut forged = request(reviewed);
     forged.items[0].proposal.as_mut().unwrap().action = SplitTeachAction::Include;
     assert!(matches!(
-        prepare_bulk_feedback(&db, &forged),
+        prepare_bulk_feedback(db, &forged),
         Err(SplitStoreError::Conflict)
     ));
+}
+
+#[test]
+fn frozen_set_rejects_single_oversized_duplicate_spliced_missing_and_invented_proposals() {
+    let (mut db, mut config) = fixture();
+    super::reward_learning::setup(&mut db, &mut config);
+    let reviewed = preview(&db, &config, &[1, 2, 3]);
+    let other = preview(&db, &config, &[1, 2, 4]);
+    assert_frozen_membership(&db, &reviewed, &other);
     signed(&mut db, &config, 3);
     let candidate = reward::candidate(&db).unwrap().unwrap().train();
     let pending = preview(&db, &config, &[1, 2]);
@@ -206,6 +213,34 @@ fn frozen_set_rejects_single_oversized_duplicate_spliced_missing_and_invented_pr
     ));
 }
 
+#[derive(Debug, PartialEq)]
+struct StoredExample {
+    ordinal: i64,
+    decision: i64,
+    shown: Option<i64>,
+    fact: Option<String>,
+    features: Vec<u8>,
+}
+
+fn stored_examples(db: &Connection) -> Vec<StoredExample> {
+    db.prepare(
+        "SELECT ordinal,decision,shown,fact,features FROM split_personal_examples ORDER BY thread_id",
+    )
+    .unwrap()
+    .query_map([], |row| {
+        Ok(StoredExample {
+            ordinal: row.get(0)?,
+            decision: row.get(1)?,
+            shown: row.get(2)?,
+            fact: row.get(3)?,
+            features: row.get(4)?,
+        })
+    })
+    .unwrap()
+    .collect::<rusqlite::Result<_>>()
+    .unwrap()
+}
+
 #[test]
 fn restart_undo_restores_signed_and_unsigned_examples_and_rejects_changed_group() {
     let (dir, mut db, mut config) = persisted_fixture();
@@ -219,24 +254,17 @@ fn restart_undo_restores_signed_and_unsigned_examples_and_rejects_changed_group(
             .iter()
             .all(|r| r.can_learn && r.proposal.is_none())
     );
-    let scope_image = |c: &Connection| {
-        c.prepare("SELECT ordinal,decision,shown,fact,features FROM split_personal_examples ORDER BY thread_id").unwrap()
-        .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<i64>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Vec<u8>>(4)?)))
-        .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
-    };
-    let before = scope_image(&db);
+    let before = stored_examples(&db);
     let group = request(&reading);
     let proof = prepare_bulk_feedback(&db, &group).unwrap();
     let result = write(&mut db, |tx| {
         rules::teach_bulk_apply(tx, &group, &proof, 20)
     });
-    assert_ne!(scope_image(&db), before);
+    assert_ne!(stored_examples(&db), before);
     assert!(examples(&db).iter().all(|e| e.2.is_none()));
     let undo = reverse_request(&reading, &result);
     drop(db);
-    let mut db = Store::open(&dir.path().join("db"))
-        .unwrap()
-        .into_connection();
+    let mut db = reopen_db(&dir);
     let mut wrong = undo.clone();
     wrong.threads[1] = thread_ref(&db, 3).unwrap().unwrap();
     assert!(matches!(
@@ -245,7 +273,7 @@ fn restart_undo_restores_signed_and_unsigned_examples_and_rejects_changed_group(
     ));
     let proof = prepare_bulk_undo(&db, &undo).unwrap();
     write(&mut db, |tx| rules::teach_bulk_undo(tx, &undo, &proof, 21));
-    assert_eq!(scope_image(&db), before);
+    assert_eq!(stored_examples(&db), before);
     for (thread, expected) in [(1, RuleDecision::Include), (2, RuleDecision::Exclude)] {
         let outcome = teach_read(&db, &read_request(&db, &config, thread)).unwrap();
         assert_eq!(
@@ -302,18 +330,15 @@ fn a_failure_after_the_first_lesson_rolls_back_rules_rewards_version_and_undo() 
     assert_eq!(dump(&db), before);
 }
 
-#[test]
-fn full_group_evicts_outside_witnesses_and_undo_restores_every_original_ordinal() {
-    let (mut db, mut config) = fixture();
-    super::reward_learning::setup(&mut db, &mut config);
+fn fill_example_scope(db: &mut Connection, config: &SplitSnapshot) {
     for id in 5..=162 {
-        seed(&db, 1, id);
+        seed(db, 1, id);
     }
     db.execute("UPDATE messages SET subject='Database service outage',body_text='Production checkout is unavailable. Customers cannot place orders. Page the engineer now.'",[]).unwrap();
     let ids: Vec<i64> = (5..=162).collect();
-    write(&mut db, |tx| mark_dirty(tx, &ids, DirtyReason::Semantic));
-    let thread = thread_ref(&db, 3).unwrap().unwrap();
-    let input = crate::store::splits::personal::bounded_input(&db, &thread)
+    write(db, |tx| mark_dirty(tx, &ids, DirtyReason::Semantic));
+    let thread = thread_ref(db, 3).unwrap().unwrap();
+    let input = crate::store::splits::personal::bounded_input(db, &thread)
         .unwrap()
         .unwrap();
     let bytes = crate::splits::personalization::extract(&input.canonical)
@@ -322,6 +347,27 @@ fn full_group_evicts_outside_witnesses_and_undo_restores_every_original_ordinal(
     let split = config.definitions[0].id.to_string();
     db.execute("INSERT INTO split_personal_examples(thread_id,account_id,split_id,ordinal,decision,features)
         SELECT thread_id,1,?1,thread_id-2,-1,?2 FROM split_thread_state WHERE thread_id BETWEEN 3 AND 130 ORDER BY thread_id",params![split,bytes]).unwrap();
+}
+
+fn assert_eviction_fingerprints(db: &Connection) {
+    let stored: String = db
+        .query_row("SELECT before_json FROM split_bulk_teach_undo", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let image: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    let removed = image["examples"]["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), MAX_TEACH_BULK_THREADS);
+    assert!(removed.iter().all(|row| row.get("features").is_none()
+        && row["fingerprint"].as_str().is_some_and(|s| s.len() == 64)));
+    assert!(!stored.contains("example.test") && !stored.contains("Database service outage"));
+}
+
+#[test]
+fn full_group_evicts_outside_witnesses_and_undo_restores_every_original_ordinal() {
+    let (mut db, mut config) = fixture();
+    super::reward_learning::setup(&mut db, &mut config);
+    fill_example_scope(&mut db, &config);
     let before = examples(&db);
     let selected: Vec<_> = (131..=162).collect();
     assert_eq!(selected.len(), MAX_TEACH_BULK_THREADS);
@@ -341,17 +387,7 @@ fn full_group_evicts_outside_witnesses_and_undo_restores_every_original_ordinal(
     let next = examples(&db);
     assert_eq!(next.len(), 128);
     assert_eq!(next[0].0, 35);
-    let stored: String = db
-        .query_row("SELECT before_json FROM split_bulk_teach_undo", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    let image: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    let removed = image["examples"]["removed"].as_array().unwrap();
-    assert_eq!(removed.len(), MAX_TEACH_BULK_THREADS);
-    assert!(removed.iter().all(|row| row.get("features").is_none()
-        && row["fingerprint"].as_str().is_some_and(|s| s.len() == 64)));
-    assert!(!stored.contains("example.test") && !stored.contains("Database service outage"));
+    assert_eviction_fingerprints(&db);
     let undo = reverse_request(&read, &result);
     let restore = prepare_bulk_undo(&db, &undo).unwrap();
     write(&mut db, |tx| {
@@ -405,29 +441,31 @@ fn expired_and_superseded_group_does_not_mutate_either_account() {
     );
 }
 
-#[test]
-fn opposite_learned_actions_and_a_reviewed_unsigned_row_commit_the_human_label() {
-    let (mut db, mut config) = fixture();
-    super::reward_learning::setup(&mut db, &mut config);
-    seed(&db, 2, 5);
+fn train_opposite_accounts(db: &mut Connection, config: &SplitSnapshot) {
+    seed(db, 2, 5);
     db.execute(
         "UPDATE messages SET subject=(SELECT subject FROM messages WHERE id=1),
         body_text=(SELECT body_text FROM messages WHERE id=1) WHERE id=5",
         [],
     )
     .unwrap();
-    write(&mut db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
-    signed(&mut db, &config, 3);
-    let mut lake = super::reward_learning::offer(&db, &config, 5);
+    write(db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
+    signed(db, config, 3);
+    let mut lake = super::reward_learning::offer(db, config, 5);
     lake.feedback = SplitTeachFeedback::Accept;
-    let lake_proof = prepare_feedback(&db, &lake).unwrap();
-    write(&mut db, |tx| {
-        rules::teach_feedback(tx, &lake, &lake_proof, 8)
-    });
-    while let Some(batch) = reward::candidate(&db).unwrap() {
+    let lake_proof = prepare_feedback(db, &lake).unwrap();
+    write(db, |tx| rules::teach_feedback(tx, &lake, &lake_proof, 8));
+    while let Some(batch) = reward::candidate(db).unwrap() {
         let model = batch.train();
-        assert!(write(&mut db, |tx| reward::publish(tx, &model)));
+        assert!(write(db, |tx| reward::publish(tx, &model)));
     }
+}
+
+#[test]
+fn opposite_learned_actions_and_a_reviewed_unsigned_row_commit_the_human_label() {
+    let (mut db, mut config) = fixture();
+    super::reward_learning::setup(&mut db, &mut config);
+    train_opposite_accounts(&mut db, &config);
     let one_off = super::choice(
         &teach_read(&db, &read_request(&db, &config, 4)).unwrap(),
         config.definitions[0].id,
@@ -468,9 +506,7 @@ fn opposite_learned_actions_and_a_reviewed_unsigned_row_commit_the_human_label()
 fn racing_two_live_connections_commits_only_the_first_reviewed_group() {
     let (dir, mut first, mut config) = persisted_fixture();
     super::reward_learning::setup(&mut first, &mut config);
-    let mut second = Store::open(&dir.path().join("db"))
-        .unwrap()
-        .into_connection();
+    let mut second = reopen_db(&dir);
     let include = request(&preview(&first, &config, &[1, 2]));
     let mut exclude = request(&preview(&second, &config, &[1, 2]));
     exclude.decision = RuleDecision::Exclude;

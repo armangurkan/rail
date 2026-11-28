@@ -120,24 +120,11 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
         {
             return Ok(());
         }
-        let c = &page.cursor;
-        // Cursor movement and publication are one transaction. A new lesson,
-        // restart, or racing reader cannot publish an obsolete page.
-        let admitted = if let Some((folder, row)) = page.next {
-            tx.execute(
-                "UPDATE split_personal_reviews SET folder=?5,cursor=?6,pages=pages+1
-                WHERE account_id=?1 AND token=?2 AND folder=?3 AND cursor=?4",
-                params![c.account, c.token, c.folder, c.row, folder, row],
-            )?
-        } else {
-            tx.execute("DELETE FROM split_personal_reviews WHERE account_id=?1 AND token=?2 AND folder=?3 AND cursor=?4",
-                params![c.account,c.token,c.folder,c.row])?
-        };
-        if admitted == 0 {
+        if !advance_cursor(tx, page)? {
             return Ok(());
         }
         if page.next.is_none() {
-            reward::finish_overflow(tx, c.account)?;
+            reward::finish_overflow(tx, page.cursor.account)?;
         }
         let mut filed = false;
         for (input, scores) in &page.inputs {
@@ -160,4 +147,21 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
         }
         Ok(())
     })
+}
+
+fn advance_cursor(tx: &Transaction<'_>, page: &PersonalReviewPage) -> StoreResult<bool> {
+    let c = &page.cursor;
+    // Cursor movement and publication are one transaction. A new lesson,
+    // restart, or racing reader cannot publish an obsolete page.
+    let admitted = if let Some((folder, row)) = page.next {
+        tx.execute(
+            "UPDATE split_personal_reviews SET folder=?5,cursor=?6,pages=pages+1
+                WHERE account_id=?1 AND token=?2 AND folder=?3 AND cursor=?4",
+            params![c.account, c.token, c.folder, c.row, folder, row],
+        )?
+    } else {
+        tx.execute("DELETE FROM split_personal_reviews WHERE account_id=?1 AND token=?2 AND folder=?3 AND cursor=?4",
+                params![c.account,c.token,c.folder,c.row])?
+    };
+    Ok(admitted != 0)
 }

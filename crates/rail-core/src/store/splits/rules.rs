@@ -102,6 +102,26 @@ fn analyze_route(conn: &Connection, request: &SplitRouteRequest) -> StoreResult<
     {
         check_split(conn, id, true)?;
     }
+    let changes = route_changes(conn, request)?;
+    let affected = affected_threads(conn, &changes)?;
+    let (count, selected) = view::route_effects(
+        conn,
+        &affected,
+        &request.threads,
+        request.source_split_id,
+        request.destination_split_id,
+        &changes,
+    )?;
+    Ok(RouteAnalysis {
+        state,
+        changes,
+        affected,
+        count,
+        selected,
+    })
+}
+
+fn route_changes(conn: &Connection, request: &SplitRouteRequest) -> StoreResult<Vec<RuleChange>> {
     let mut seen = BTreeSet::new();
     let mut changes = Vec::new();
     for thread in &request.threads {
@@ -127,22 +147,7 @@ fn analyze_route(conn: &Connection, request: &SplitRouteRequest) -> StoreResult<
             }
         }
     }
-    let affected = affected_threads(conn, &changes)?;
-    let (count, selected) = view::route_effects(
-        conn,
-        &affected,
-        &request.threads,
-        request.source_split_id,
-        request.destination_split_id,
-        &changes,
-    )?;
-    Ok(RouteAnalysis {
-        state,
-        changes,
-        affected,
-        count,
-        selected,
-    })
+    Ok(changes)
 }
 
 fn check_revisions(
@@ -370,37 +375,7 @@ pub fn reset_rules(
         if let Some(id) = request.split_id {
             check_split(tx, id, false)?;
         }
-        let subject = subject(tx, &request.thread, request.scope)?;
-        let selected = request.split_id.map(|id| id.to_string());
-        let ids = tx
-            .prepare(
-                "SELECT split_id FROM split_rules WHERE account_id=?1 AND scope=?2
-            AND subject=?3 AND decision<>'cleared' AND (?4 IS NULL OR split_id=?4)",
-            )?
-            .query_map(
-                params![
-                    request.thread.account_id,
-                    scope_word(request.scope),
-                    subject,
-                    selected
-                ],
-                |r| r.get::<_, String>(0),
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        let changes = ids
-            .into_iter()
-            .map(|id| {
-                Ok(RuleChange {
-                    account_id: request.thread.account_id,
-                    split_id: id.parse().map_err(|_| SplitStoreError::InvalidInput)?,
-                    scope: request.scope,
-                    subject: subject.clone(),
-                    thread_id: (request.scope == SplitScope::Conversation)
-                        .then_some(request.thread.thread_id),
-                    decision: None,
-                })
-            })
-            .collect::<StoreResult<Vec<_>>>()?;
+        let changes = reset_changes(tx, request)?;
         let affected = affected_threads(tx, &changes)?;
         let token = write_action(tx, &changes, now)?;
         reproject_action(tx, &affected)?;
@@ -413,44 +388,45 @@ pub fn reset_rules(
     })
 }
 
+fn reset_changes(
+    tx: &Transaction<'_>,
+    request: &SplitRulesResetRequest,
+) -> StoreResult<Vec<RuleChange>> {
+    let subject = subject(tx, &request.thread, request.scope)?;
+    let selected = request.split_id.map(|id| id.to_string());
+    let ids = tx
+        .prepare(
+            "SELECT split_id FROM split_rules WHERE account_id=?1 AND scope=?2
+            AND subject=?3 AND decision<>'cleared' AND (?4 IS NULL OR split_id=?4)",
+        )?
+        .query_map(
+            params![
+                request.thread.account_id,
+                scope_word(request.scope),
+                subject,
+                selected
+            ],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.into_iter()
+        .map(|id| {
+            Ok(RuleChange {
+                account_id: request.thread.account_id,
+                split_id: id.parse().map_err(|_| SplitStoreError::InvalidInput)?,
+                scope: request.scope,
+                subject: subject.clone(),
+                thread_id: (request.scope == SplitScope::Conversation)
+                    .then_some(request.thread.thread_id),
+                decision: None,
+            })
+        })
+        .collect()
+}
+
 pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<SplitUndoResponse> {
     atomic(tx, || {
-        let row: Option<(i64, String, String)> = tx
-            .query_row(
-                "SELECT expires_at,before_json,expected_after_json
-            FROM split_undo WHERE token=?1",
-                [token.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let (expires, before, after) = row.ok_or(SplitStoreError::UndoExpired)?;
-        if now >= expires {
-            return Err(SplitStoreError::UndoExpired);
-        }
-        // An object marks a selected action whose origin and epoch must be rechecked.
-        if before.trim_start().starts_with('{') {
-            return Err(SplitStoreError::UndoConflict);
-        }
-        let before: Vec<BeforeImage> = serde_json::from_str(&before)?;
-        let after: Vec<AfterImage> = serde_json::from_str(&after)?;
-        if before.len() != after.len() || before.len() > 200 {
-            return Err(SplitStoreError::UndoConflict);
-        }
-        for (original, expected) in before.iter().zip(&after) {
-            if original.change != expected.change {
-                return Err(SplitStoreError::UndoConflict);
-            }
-            if existing_rule(tx, &expected.change)?.map(|row| row.1) != Some(expected.revision) {
-                return Err(SplitStoreError::UndoConflict);
-            }
-        }
-        let changes: Vec<_> = before
-            .into_iter()
-            .map(|before| RuleChange {
-                decision: before.previous,
-                ..before.change
-            })
-            .collect();
+        let changes = undo_changes(tx, token, now)?;
         let affected = affected_threads(tx, &changes)?;
         for change in &changes {
             if !super::lifecycle::current_rule_target(tx, change.account_id, change.split_id)? {
@@ -466,6 +442,46 @@ pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Spl
             rules_revision: state.rules_revision,
         })
     })
+}
+
+fn undo_changes(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Vec<RuleChange>> {
+    let row: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT expires_at,before_json,expected_after_json
+            FROM split_undo WHERE token=?1",
+            [token.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let (expires, before, after) = row.ok_or(SplitStoreError::UndoExpired)?;
+    if now >= expires {
+        return Err(SplitStoreError::UndoExpired);
+    }
+    // An object marks a selected action whose origin and epoch must be rechecked.
+    if before.trim_start().starts_with('{') {
+        return Err(SplitStoreError::UndoConflict);
+    }
+    let before: Vec<BeforeImage> = serde_json::from_str(&before)?;
+    let after: Vec<AfterImage> = serde_json::from_str(&after)?;
+    if before.len() != after.len() || before.len() > 200 {
+        return Err(SplitStoreError::UndoConflict);
+    }
+    for (original, expected) in before.iter().zip(&after) {
+        if original.change != expected.change {
+            return Err(SplitStoreError::UndoConflict);
+        }
+        if existing_rule(tx, &expected.change)?.map(|row| row.1) != Some(expected.revision) {
+            return Err(SplitStoreError::UndoConflict);
+        }
+    }
+    let changes: Vec<_> = before
+        .into_iter()
+        .map(|before| RuleChange {
+            decision: before.previous,
+            ..before.change
+        })
+        .collect();
+    Ok(changes)
 }
 
 pub fn rules_list(conn: &Connection, thread: &ThreadRef) -> StoreResult<SplitRulesListResponse> {

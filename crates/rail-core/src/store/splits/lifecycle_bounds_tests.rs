@@ -151,10 +151,7 @@ fn adding_split_during_cleanup_keeps_the_completed_retirement_prefix() {
     prior = write(&mut conn, |tx| reconcile_page(tx, &prior.token));
     let cursor = scalar(&conn, "SELECT cursor FROM split_reconcile_state");
     assert_eq!(prior.processed, 100);
-    let mut added = definition();
-    added.name = "Second edit".into();
-    snapshot.definitions.push(added);
-    snapshot.revision = ConfigRevision::from_bytes(b"add-mid-cleanup");
+    add_definition(&mut snapshot, "Second edit", b"add-mid-cleanup");
     let mut next = write(&mut conn, |tx| begin_reconcile(tx, &snapshot));
     assert_eq!(next.phase, prior.phase);
     assert_eq!(
@@ -165,10 +162,7 @@ fn adding_split_during_cleanup_keeps_the_completed_retirement_prefix() {
     next = advance_to_scan(&mut conn, next);
     next = write(&mut conn, |tx| reconcile_page(tx, &next.token));
     assert_eq!(next.processed, 100);
-    let mut fourth = definition();
-    fourth.name = "Edit during scan".into();
-    snapshot.definitions.push(fourth);
-    snapshot.revision = ConfigRevision::from_bytes(b"add-mid-scan");
+    add_definition(&mut snapshot, "Edit during scan", b"add-mid-scan");
     next = write(&mut conn, |tx| begin_reconcile(tx, &snapshot));
     assert_eq!(next.phase, ReconcilePhase::Scan);
     assert_eq!(
@@ -187,6 +181,13 @@ fn adding_split_during_cleanup_keeps_the_completed_retirement_prefix() {
         scalar(&conn, "SELECT count(*) FROM split_memberships"),
         152 * 4
     );
+}
+
+fn add_definition(snapshot: &mut SplitSnapshot, name: &str, revision: &[u8]) {
+    let mut added = definition();
+    added.name = name.into();
+    snapshot.definitions.push(added);
+    snapshot.revision = ConfigRevision::from_bytes(revision);
 }
 
 #[test]
@@ -256,6 +257,13 @@ fn split_g2_scan_bounds_inspected_archived_prefix_before_eligible_tail() {
 #[test]
 #[ignore = "measures bounded scan pages on 420,000 synthetic threads"]
 fn split_rebuild_scan_page_measurement() {
+    let (mut conn, progress) = large_scan_fixture();
+    measure_full_inbox_pages(&mut conn, &progress.token);
+    let start = measure_sparse_inbox_pages(&mut conn, &progress.token);
+    measure_scan_to_publish(&mut conn, &progress.token, start);
+}
+
+fn large_scan_fixture() -> (Connection, ReconcileProgress) {
     let (mut conn, mut snapshot) = fixture();
     conn.execute_batch(
         "BEGIN;
@@ -277,22 +285,26 @@ fn split_rebuild_scan_page_measurement() {
         [],
     )
     .unwrap();
+    (conn, progress)
+}
+
+fn measure_full_inbox_pages(conn: &mut Connection, token: &ReconcileToken) {
     let start = std::time::Instant::now();
     for _ in 0..20 {
-        let page = write(&mut conn, |tx| reconcile_page(tx, &progress.token));
+        let page = write(conn, |tx| reconcile_page(tx, token));
         assert_eq!(page.processed, 100);
         assert_eq!(page.phase, ReconcilePhase::Scan);
     }
     let elapsed = start.elapsed();
-    assert_eq!(
-        scalar(&conn, "SELECT count(*) FROM split_memberships"),
-        4000
-    );
+    assert_eq!(scalar(conn, "SELECT count(*) FROM split_memberships"), 4000);
     println!(
         "synthetic_rebuild threads=420000 splits=2 storage=memory scan_pages=20 elapsed_ms={} dirty_remaining={}",
         elapsed.as_millis(),
-        scalar(&conn, "SELECT count(*) FROM split_reconcile_dirty"),
+        scalar(conn, "SELECT count(*) FROM split_reconcile_dirty"),
     );
+}
+
+fn measure_sparse_inbox_pages(conn: &mut Connection, token: &ReconcileToken) -> std::time::Instant {
     // Revisit the same 20 pages with retained split identities and just 77 inbox rows.
     // Reset the scan position inside this isolated benchmark to exclude cleanup/seeding costs.
     conn.execute_batch(
@@ -306,13 +318,13 @@ fn split_rebuild_scan_page_measurement() {
     ).unwrap();
     let start = std::time::Instant::now();
     for _ in 0..20 {
-        let page = write(&mut conn, |tx| reconcile_page(tx, &progress.token));
+        let page = write(conn, |tx| reconcile_page(tx, token));
         assert_eq!(page.processed, 100);
     }
     let elapsed = start.elapsed();
     assert_eq!(
         scalar(
-            &conn,
+            conn,
             "SELECT count(*) FROM split_memberships WHERE kind='excluded'"
         ),
         2 * (2000 - 77)
@@ -320,13 +332,21 @@ fn split_rebuild_scan_page_measurement() {
     println!(
         "synthetic_rebuild threads=420000 inbox=77 state=236000 splits=2 storage=memory scan_pages=20 elapsed_ms={} dirty_remaining={}",
         elapsed.as_millis(),
-        scalar(&conn, "SELECT count(*) FROM split_reconcile_dirty")
+        scalar(conn, "SELECT count(*) FROM split_reconcile_dirty")
     );
+    start
+}
+
+fn measure_scan_to_publish(
+    conn: &mut Connection,
+    token: &ReconcileToken,
+    start: std::time::Instant,
+) {
     let mut phase = ReconcilePhase::Scan;
     let mut scanned = 2000;
     let mut dirty = 0;
     loop {
-        let page = write(&mut conn, |tx| reconcile_page(tx, &progress.token));
+        let page = write(conn, |tx| reconcile_page(tx, token));
         if phase == ReconcilePhase::Scan {
             scanned += page.processed;
         } else {
@@ -334,7 +354,7 @@ fn split_rebuild_scan_page_measurement() {
         }
         if page.ready_to_finish {
             assert!(
-                write(&mut conn, |tx| finish_reconcile(tx, &page.token))
+                write(conn, |tx| finish_reconcile(tx, &page.token))
                     .unwrap()
                     .ready
             );
@@ -345,7 +365,7 @@ fn split_rebuild_scan_page_measurement() {
     assert_eq!(scanned, 420_000);
     assert_eq!(dirty, 0);
     assert_eq!(
-        scalar(&conn, "SELECT count(*) FROM split_memberships"),
+        scalar(conn, "SELECT count(*) FROM split_memberships"),
         472_000
     );
     println!(
@@ -363,11 +383,7 @@ fn split_scan_consumes_only_current_work_and_archived_threads_can_reenter() {
     let progress = write(&mut conn, |tx| begin_reconcile(tx, &snapshot));
     let progress = advance_to_scan(&mut conn, progress);
     seed(&conn, 1, 3);
-    conn.execute("DELETE FROM message_folders WHERE message_id IN (1,3)", [])
-        .unwrap();
-    write(&mut conn, |tx| {
-        mark_dirty(tx, &[1, 3], DirtyReason::Semantic)
-    });
+    archive_scan_threads(&mut conn);
     assert!(thread_ref(&conn, 3).unwrap().is_none());
     assert_eq!(
         scalar(&conn, "SELECT count(*) FROM split_reconcile_dirty"),
@@ -380,30 +396,7 @@ fn split_scan_consumes_only_current_work_and_archived_threads_can_reenter() {
 
     let scanned = write(&mut conn, |tx| reconcile_page(tx, &progress.token));
     assert_eq!(scanned.phase, ReconcilePhase::Dirty);
-    assert_eq!(
-        scalar(&conn, "SELECT count(*) FROM split_reconcile_dirty"),
-        1
-    );
-    assert_eq!(
-        scalar(&conn, "SELECT thread_id FROM split_reconcile_dirty"),
-        3
-    );
-    assert_eq!(
-        scalar(
-            &conn,
-            "SELECT count(*) FROM split_memberships WHERE thread_id=1
-        AND kind='excluded' AND source='none' AND probability IS NULL AND removal_safe=0"
-        ),
-        2
-    );
-    assert_eq!(
-        scalar(&conn, "SELECT suspended FROM split_jobs WHERE thread_id=1"),
-        1
-    );
-    assert_eq!(
-        thread_ref(&conn, 1).unwrap().unwrap().incarnation,
-        incarnation
-    );
+    assert_archived_scan_state(&conn, incarnation);
 
     conn.execute("INSERT INTO message_folders VALUES (1,1),(3,1)", [])
         .unwrap();
@@ -429,6 +422,39 @@ fn split_scan_consumes_only_current_work_and_archived_threads_can_reenter() {
     assert!(kinds(&conn, 3).values().all(|kind| kind == "pending"));
 }
 
+fn archive_scan_threads(conn: &mut Connection) {
+    conn.execute("DELETE FROM message_folders WHERE message_id IN (1,3)", [])
+        .unwrap();
+    write(conn, |tx| mark_dirty(tx, &[1, 3], DirtyReason::Semantic));
+}
+
+fn assert_archived_scan_state(conn: &Connection, incarnation: uuid::Uuid) {
+    assert_eq!(
+        scalar(conn, "SELECT count(*) FROM split_reconcile_dirty"),
+        1
+    );
+    assert_eq!(
+        scalar(conn, "SELECT thread_id FROM split_reconcile_dirty"),
+        3
+    );
+    assert_eq!(
+        scalar(
+            conn,
+            "SELECT count(*) FROM split_memberships WHERE thread_id=1
+        AND kind='excluded' AND source='none' AND probability IS NULL AND removal_safe=0"
+        ),
+        2
+    );
+    assert_eq!(
+        scalar(conn, "SELECT suspended FROM split_jobs WHERE thread_id=1"),
+        1
+    );
+    assert_eq!(
+        thread_ref(conn, 1).unwrap().unwrap().incarnation,
+        incarnation
+    );
+}
+
 #[test]
 fn empty_split_definitions_preserve_incarnations_and_suspend_retained_jobs() {
     let (mut conn, mut snapshot) = fixture();
@@ -449,12 +475,7 @@ fn empty_split_definitions_preserve_incarnations_and_suspend_retained_jobs() {
     );
 }
 
-#[test]
-fn split_counts_notify_for_unconsented_inbox_and_cascaded_membership_deletion() {
-    use crate::provider::Relabel;
-    use crate::store::Store;
-    use crate::sync::batch::Batch;
-
+fn one_consented_account_with_archived_neighbor() -> (crate::store::Store, SplitId) {
     let (mut conn, mut snapshot) = fixture();
     snapshot.consented_accounts = vec![1];
     snapshot.revision = ConfigRevision::from_bytes(b"one-consented-account");
@@ -465,7 +486,15 @@ fn split_counts_notify_for_unconsented_inbox_and_cascaded_membership_deletion() 
     seed(&conn, 2, 3);
     conn.execute("DELETE FROM message_folders WHERE message_id=3", [])
         .unwrap();
-    let mut store = Store::attached(conn);
+    (crate::store::Store::attached(conn), destination)
+}
+
+#[test]
+fn split_counts_notify_for_unconsented_inbox_and_cascaded_membership_deletion() {
+    use crate::provider::Relabel;
+    use crate::sync::batch::Batch;
+
+    let (mut store, destination) = one_consented_account_with_archived_neighbor();
     let before = view::counts(store.conn(), &[1, 2]).unwrap();
     assert_eq!(before.splits[&destination], Some(1));
     let revision = runtime(store.conn()).unwrap().view_revision;

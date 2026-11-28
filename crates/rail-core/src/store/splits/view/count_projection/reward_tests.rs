@@ -23,8 +23,7 @@ fn assert_filing(conn: &Connection, split: SplitId, included: bool) {
     }
 }
 
-#[test]
-fn split_reward_counts_follow_withdrawal_of_a_non_witness_before_and_after_rescore() {
+fn filed_with_witness_and_unused_example() -> (Store, SplitId, i64) {
     let (mut conn, config) = test_support::fixture();
     let split = config.definitions[0].id;
     for id in [3, 4] {
@@ -61,7 +60,12 @@ fn split_reward_counts_follow_withdrawal_of_a_non_witness_before_and_after_resco
     .unwrap();
     assert_eq!(conn.execute("UPDATE split_memberships SET personal_revision=31,personal_opposition=0,reward_version=?2
         WHERE thread_id=1 AND split_id=?1", params![split.to_string(), version]).unwrap(), 1);
-    let mut store = Store::attached(conn);
+    (Store::attached(conn), split, version)
+}
+
+#[test]
+fn split_reward_counts_follow_withdrawal_of_a_non_witness_before_and_after_rescore() {
+    let (mut store, split, version) = filed_with_witness_and_unused_example();
     settled(&mut store);
     assert_filing(store.conn(), split, true);
 

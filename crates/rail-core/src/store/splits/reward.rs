@@ -258,17 +258,7 @@ impl Selected {
             return Ok(None);
         }
         let (action, source) =
-            if policy.active != policy.wanted || (policy.wanted > 0 && policy.weights.is_none()) {
-                (SplitTeachAction::Abstain, SplitTeachProposalSource::Learned)
-            } else if let Some((vote, _)) = policy.vote(conn, thread, &key, &self.features)? {
-                let action = match vote {
-                    RuleDecision::Include => SplitTeachAction::Include,
-                    RuleDecision::Exclude => SplitTeachAction::Exclude,
-                };
-                (action, SplitTeachProposalSource::Learned)
-            } else {
-                initial_action(resolution, policy.wanted != 0)
-            };
+            policy.proposed_action(conn, thread, &key, &self.features, resolution)?;
         let token = ConfigRevision::from_bytes(&serde_json::to_vec(&(
             "split-teach-proposal-v1",
             thread,
@@ -317,6 +307,31 @@ impl Selected {
                 shown,
             }),
         })
+    }
+}
+
+impl Policy {
+    fn proposed_action(
+        &self,
+        conn: &Connection,
+        thread: &ThreadRef,
+        split: &str,
+        features: &Features,
+        resolution: &SplitResolution,
+    ) -> StoreResult<(SplitTeachAction, SplitTeachProposalSource)> {
+        Ok(
+            if self.active != self.wanted || (self.wanted > 0 && self.weights.is_none()) {
+                (SplitTeachAction::Abstain, SplitTeachProposalSource::Learned)
+            } else if let Some((vote, _)) = self.vote(conn, thread, split, features)? {
+                let action = match vote {
+                    RuleDecision::Include => SplitTeachAction::Include,
+                    RuleDecision::Exclude => SplitTeachAction::Exclude,
+                };
+                (action, SplitTeachProposalSource::Learned)
+            } else {
+                initial_action(resolution, self.wanted != 0)
+            },
+        )
     }
 }
 

@@ -3,6 +3,7 @@ use super::*;
 use crate::ops::splits::{SplitRouteRequest, SplitRulesResetRequest};
 use crate::splits::*;
 use crate::store::Store;
+use rusqlite::Connection;
 
 #[test]
 fn split_s01_migration_preserves_existing_mail_and_reopens_once() {
@@ -51,13 +52,10 @@ fn split_s01_migration_preserves_existing_mail_and_reopens_once() {
     assert_eq!(dump(Store::open(&path).unwrap().conn()), before);
 }
 
-#[test]
-fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
+fn legacy_truncated_mail(path: &std::path::Path) -> (Store, SplitSnapshot) {
     use crate::provider::gmail::TRUNCATED_MARKER;
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("legacy.sqlite");
-    let mut conn = Store::open_at_version(&path, 14).unwrap().into_connection();
+    let mut conn = Store::open_at_version(path, 14).unwrap().into_connection();
     let mut snapshot = snapshot();
     snapshot.daily_request_limit = 3;
     for (id, account, body) in [
@@ -73,11 +71,22 @@ fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
         .unwrap();
     }
     write(&mut conn, |tx| reconcile(tx, &snapshot));
+    record_v14_predictions(&mut conn, &snapshot);
+    let manual = request(&conn, &snapshot, &[3]);
+    write(&mut conn, |tx| route(tx, &manual, 12));
+    conn.execute("DELETE FROM split_jobs WHERE suspended=1", [])
+        .unwrap();
+    let mut old = Store::attached(conn);
+    while old.count_projection_step().unwrap() {}
+    (old, snapshot)
+}
+
+fn record_v14_predictions(conn: &mut Connection, snapshot: &SplitSnapshot) {
     // Seed the published v14 state using just the fields present in that schema.
     conn.execute("INSERT INTO split_budget VALUES('1970-01-01',3)", [])
         .unwrap();
     for id in 1..=3 {
-        let old = lease(&mut conn, &snapshot, id, 10);
+        let old = lease(conn, snapshot, id, 10);
         let tx = conn.transaction().unwrap();
         let recorded = tx.execute(
             "INSERT INTO split_predictions(thread_id,split_id,input_hash,question_hash,requested_model,returned_model,probability,computed_at)
@@ -90,12 +99,13 @@ fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
         view::reproject(&tx, &[id]).unwrap();
         tx.commit().unwrap();
     }
-    let manual = request(&conn, &snapshot, &[3]);
-    write(&mut conn, |tx| route(tx, &manual, 12));
-    conn.execute("DELETE FROM split_jobs WHERE suspended=1", [])
-        .unwrap();
-    let mut old = Store::attached(conn);
-    while old.count_projection_step().unwrap() {}
+}
+
+#[test]
+fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.sqlite");
+    let (old, snapshot) = legacy_truncated_mail(&path);
     assert_eq!(view::counts(old.conn(), &[1, 2]).unwrap().unsorted, Some(0));
     let prior_revision = runtime(old.conn()).unwrap().view_revision;
     let prior_input = prepared(old.conn(), 1).canonical.hash;
@@ -115,6 +125,18 @@ fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
         assert_eq!(result.kind, ResolutionKind::Included);
     }
     assert!(runtime(conn).unwrap().view_revision > prior_revision);
+    assert_truncated_migration_ledger(conn, &prior_input);
+    let expected = dump(conn);
+    while current.count_projection_step().unwrap() {}
+    assert_eq!(
+        view::counts(current.conn(), &[1, 2]).unwrap().unsorted,
+        Some(1)
+    );
+    drop(current);
+    assert_eq!(dump(Store::open(&path).unwrap().conn()), expected);
+}
+
+fn assert_truncated_migration_ledger(conn: &Connection, prior_input: &InputHash) {
     let legacy: (String, String, String) = conn
         .query_row("SELECT input_hash,completeness,partial_reasons_json FROM split_thread_state WHERE thread_id=1", [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -141,14 +163,6 @@ fn split_upgrade_withdraws_truncated_removal_without_new_requests() {
             expected
         );
     }
-    let expected = dump(conn);
-    while current.count_projection_step().unwrap() {}
-    assert_eq!(
-        view::counts(current.conn(), &[1, 2]).unwrap().unsorted,
-        Some(1)
-    );
-    drop(current);
-    assert_eq!(dump(Store::open(&path).unwrap().conn()), expected);
 }
 
 #[test]
@@ -241,41 +255,40 @@ fn split_s05_expired_undo_and_recreated_split_are_refused() {
     tx.commit().unwrap();
 }
 
+fn revoke_classified_account(conn: &mut Connection, snapshot: &mut SplitSnapshot) {
+    let classified = lease(conn, snapshot, 1, 1);
+    reserved(write(conn, |tx| {
+        reserve_request(tx, &classified.lease, "2026-11-13", 1)
+    }));
+    assert!(write(conn, |tx| complete(
+        tx,
+        &classified.lease,
+        &answers(snapshot),
+        2
+    )));
+    let req = request(conn, snapshot, &[1]);
+    write(conn, |tx| route(tx, &req, 10));
+    snapshot.consented_accounts = vec![2];
+    snapshot.revision = ConfigRevision::from_bytes(b"unconsented");
+    write(conn, |tx| reconcile(tx, snapshot));
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
 #[test]
 fn split_s07_retained_account_removal_cleans_identity_but_revoked_consent_keeps_rules() {
     let (mut conn, mut snapshot) = fixture();
     let old = thread_ref(&conn, 1).unwrap().unwrap();
-    let classified = lease(&mut conn, &snapshot, 1, 1);
-    reserved(write(&mut conn, |tx| {
-        reserve_request(tx, &classified.lease, "2026-11-13", 1)
-    }));
-    assert!(write(&mut conn, |tx| complete(
-        tx,
-        &classified.lease,
-        &answers(&snapshot),
-        2
-    )));
-    let req = request(&conn, &snapshot, &[1]);
-    write(&mut conn, |tx| route(tx, &req, 10));
-    snapshot.consented_accounts = vec![2];
-    snapshot.revision = ConfigRevision::from_bytes(b"unconsented");
-    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    let rules = "SELECT count(*) FROM split_rules WHERE account_id=1";
+    revoke_classified_account(&mut conn, &mut snapshot);
+    assert_eq!(count(&conn, rules), 2);
     assert_eq!(
-        conn.query_row(
-            "SELECT count(*) FROM split_rules WHERE account_id=1",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    assert_eq!(
-        conn.query_row(
-            "SELECT count(*) FROM split_predictions WHERE thread_id=1",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        count(
+            &conn,
+            "SELECT count(*) FROM split_predictions WHERE thread_id=1"
+        ),
         2
     );
     snapshot.consented_accounts.push(1);
@@ -290,33 +303,8 @@ fn split_s07_retained_account_removal_cleans_identity_but_revoked_consent_keeps_
     snapshot.consented_accounts.retain(|a| *a != 1);
     snapshot.revision = ConfigRevision::from_bytes(b"removed");
     write(&mut conn, |tx| reconcile(tx, &snapshot));
-    assert!(thread_ref(&conn, 1).unwrap().is_none());
-    assert_eq!(
-        conn.query_row("SELECT count(*) FROM accounts WHERE id=1", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        conn.query_row(
-            "SELECT count(*) FROM split_rules WHERE account_id=1",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    for table in ["split_predictions", "split_jobs", "split_memberships"] {
-        assert_eq!(
-            conn.query_row(
-                &format!("SELECT count(*) FROM {table} WHERE thread_id IN(1,3)"),
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
-    }
+    assert_removed_account_state(&conn);
+    assert_eq!(count(&conn, rules), 0);
     assert!(!write(&mut conn, |tx| complete(
         tx,
         &pending.lease,
@@ -330,33 +318,42 @@ fn split_s07_retained_account_removal_cleans_identity_but_revoked_consent_keeps_
     snapshot.consented_accounts.push(1);
     snapshot.revision = ConfigRevision::from_bytes(b"readded");
     write(&mut conn, |tx| reconcile(tx, &snapshot));
-    assert!(!write(&mut conn, |tx| complete(
-        tx,
-        &pending.lease,
-        &answers(&snapshot),
-        22
-    )));
-    let before = dump(&conn);
-    let tx = conn.transaction().unwrap();
-    assert_eq!(
-        reserve_request(&tx, &pending.lease, "2026-11-13", 22),
-        Err(SplitStoreError::StaleLease)
-    );
-    tx.commit().unwrap();
-    assert_eq!(dump(&conn), before);
+    assert_lease_rejected_after_readd(&mut conn, &snapshot, &pending.lease);
     assert_ne!(
         thread_ref(&conn, 1).unwrap().unwrap().incarnation,
         old.incarnation
     );
+    assert_eq!(count(&conn, rules), 0);
+}
+
+fn assert_removed_account_state(conn: &Connection) {
+    assert!(thread_ref(conn, 1).unwrap().is_none());
+    assert_eq!(count(conn, "SELECT count(*) FROM accounts WHERE id=1"), 1);
+    for table in ["split_predictions", "split_jobs", "split_memberships"] {
+        let sql = format!("SELECT count(*) FROM {table} WHERE thread_id IN(1,3)");
+        assert_eq!(count(conn, &sql), 0);
+    }
+}
+
+fn assert_lease_rejected_after_readd(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    lease: &LeaseToken,
+) {
+    assert!(!write(conn, |tx| complete(
+        tx,
+        lease,
+        &answers(snapshot),
+        22
+    )));
+    let before = dump(conn);
+    let tx = conn.transaction().unwrap();
     assert_eq!(
-        conn.query_row(
-            "SELECT count(*) FROM split_rules WHERE account_id=1",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
+        reserve_request(&tx, lease, "2026-11-13", 22),
+        Err(SplitStoreError::StaleLease)
     );
+    tx.commit().unwrap();
+    assert_eq!(dump(conn), before);
 }
 
 #[test]
@@ -437,8 +434,7 @@ fn split_s12_preview_changes_nothing_and_matches_distinct_commit_outcomes() {
     );
 }
 
-#[test]
-fn split_s12_broad_preview_respects_specific_choices_and_stale_cas() {
+fn prepared_peer_threads() -> (Connection, SplitSnapshot) {
     let (mut conn, snapshot) = fixture();
     seed(&conn, 1, 3);
     write(&mut conn, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
@@ -446,6 +442,12 @@ fn split_s12_broad_preview_respects_specific_choices_and_stale_cas() {
         let input = prepared(&conn, id);
         write(&mut conn, |tx| prepare(tx, &input));
     }
+    (conn, snapshot)
+}
+
+#[test]
+fn split_s12_broad_preview_respects_specific_choices_and_stale_cas() {
+    let (mut conn, snapshot) = prepared_peer_threads();
     // Both conversation exclusions on the selected thread beat the broader move.
     for definition in &snapshot.definitions {
         let mut remove = request(&conn, &snapshot, &[1]);
@@ -455,23 +457,7 @@ fn split_s12_broad_preview_respects_specific_choices_and_stale_cas() {
     }
     let mut broad = request(&conn, &snapshot, &[1]);
     broad.scope = SplitScope::Sender;
-    let before = dump(&conn);
-    let changes = conn.total_changes();
-    conn.pragma_update(None, "query_only", true).unwrap();
-    let preview = preview_route(&conn, &broad).unwrap();
-    conn.pragma_update(None, "query_only", false).unwrap();
-    assert_eq!(conn.total_changes(), changes);
-    assert_eq!(dump(&conn), before);
-    assert_eq!(preview.affected_conversations, 1);
-    assert!(!preview.selected_outcomes[0].requested_effect_applied);
-    assert_eq!(
-        preview.selected_outcomes[0]
-            .destination_resolution
-            .as_ref()
-            .unwrap()
-            .source,
-        ResolutionSource::Conversation
-    );
+    assert_broad_preview_preserves_conversation_choice(&conn, &broad);
     let unrelated = request(&conn, &snapshot, &[2]);
     write(&mut conn, |tx| route(tx, &unrelated, 11));
     let before = dump(&conn);
@@ -501,15 +487,53 @@ fn split_s12_broad_preview_respects_specific_choices_and_stale_cas() {
     );
 }
 
+fn assert_broad_preview_preserves_conversation_choice(
+    conn: &Connection,
+    broad: &SplitRouteRequest,
+) {
+    let before = dump(conn);
+    let changes = conn.total_changes();
+    conn.pragma_update(None, "query_only", true).unwrap();
+    let preview = preview_route(conn, broad).unwrap();
+    conn.pragma_update(None, "query_only", false).unwrap();
+    assert_eq!(conn.total_changes(), changes);
+    assert_eq!(dump(conn), before);
+    assert_eq!(preview.affected_conversations, 1);
+    let outcome = &preview.selected_outcomes[0];
+    assert!(!outcome.requested_effect_applied);
+    assert_eq!(
+        outcome.destination_resolution.as_ref().unwrap().source,
+        ResolutionSource::Conversation
+    );
+}
+
+fn correct_conversation(
+    conn: &mut Connection,
+    selected: &ThreadRef,
+    target: SplitId,
+    decision: RuleDecision,
+) -> UndoToken {
+    let explanation = rules_list(conn, selected).unwrap();
+    let request = SplitRouteRequest {
+        threads: vec![selected.clone()],
+        source_split_id: (decision == RuleDecision::Exclude).then_some(target),
+        destination_split_id: (decision == RuleDecision::Include).then_some(target),
+        scope: SplitScope::Conversation,
+        expected_rules_revision: explanation.rules_revision,
+        expected_revision: explanation.revision,
+    };
+    let committed = write(conn, |tx| route(tx, &request, 11));
+    assert_eq!(committed.affected_conversations, 1);
+    assert_eq!(committed.selected_outcomes.len(), 1);
+    let outcome = &committed.selected_outcomes[0];
+    assert_eq!(&outcome.thread, selected);
+    assert!(outcome.requested_effect_applied);
+    committed.undo_token
+}
+
 #[test]
 fn split_conversation_correction_preserves_overlaps_and_broader_rules() {
-    let (mut conn, snapshot) = fixture();
-    seed(&conn, 1, 3);
-    write(&mut conn, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
-    for id in [1, 3] {
-        let input = prepared(&conn, id);
-        write(&mut conn, |tx| prepare(tx, &input));
-    }
+    let (mut conn, snapshot) = prepared_peer_threads();
     for scope in [SplitScope::Domain, SplitScope::Sender] {
         let mut broad = request(&conn, &snapshot, &[1]);
         broad.scope = scope;
@@ -523,22 +547,8 @@ fn split_conversation_correction_preserves_overlaps_and_broader_rules() {
     assert_eq!(baseline.resolutions[&target].kind, ResolutionKind::Excluded);
     assert_eq!(baseline.resolutions[&other].kind, ResolutionKind::Included);
 
-    let correct = |conn: &mut rusqlite::Connection, decision| {
-        let explanation = rules_list(conn, &selected).unwrap();
-        let request = SplitRouteRequest {
-            threads: vec![selected.clone()],
-            source_split_id: (decision == RuleDecision::Exclude).then_some(target),
-            destination_split_id: (decision == RuleDecision::Include).then_some(target),
-            scope: SplitScope::Conversation,
-            expected_rules_revision: explanation.rules_revision,
-            expected_revision: explanation.revision,
-        };
-        let committed = write(conn, |tx| route(tx, &request, 11));
-        assert_eq!(committed.affected_conversations, 1);
-        assert_eq!(committed.selected_outcomes.len(), 1);
-        let outcome = &committed.selected_outcomes[0];
-        assert_eq!(outcome.thread, selected);
-        assert!(outcome.requested_effect_applied);
+    let correct = |conn: &mut Connection, decision| {
+        let undo = correct_conversation(conn, &selected, target, decision);
         let after = rules_list(conn, &selected).unwrap();
         let (kind, projection) = match decision {
             RuleDecision::Include => (ResolutionKind::Included, "included"),
@@ -558,7 +568,7 @@ fn split_conversation_correction_preserves_overlaps_and_broader_rules() {
             .filter(|rule| rule.scope != SplitScope::Conversation)
             .collect();
         assert_eq!(broader, baseline.applicable_rules);
-        committed.undo_token
+        undo
     };
     correct(&mut conn, RuleDecision::Include);
     let exclude = correct(&mut conn, RuleDecision::Exclude);

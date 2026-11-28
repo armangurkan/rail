@@ -155,36 +155,7 @@ pub fn mark_dirty(
         Err(error) => return Err(error),
     }
     atomic(tx, || {
-        // A first archive-only sync has no projection to invalidate. Keep existing authority
-        // current regardless of inbox or consent, and admit new incarnations on inbox entry.
-        let sql = format!(
-            "SELECT t.id,t.account_id,s.thread_id IS NULL FROM threads t NOT INDEXED
-            LEFT JOIN split_thread_state s ON s.thread_id=t.id
-            WHERE t.id IN (SELECT value FROM json_each(?1)) AND {}
-            AND (s.thread_id IS NOT NULL OR ({})) ORDER BY t.id",
-            super::lifecycle::CONFIGURED_THREAD,
-            view::inbox_eligible_point_sql()
-        );
-        let mut statement = tx.prepare_cached(&sql)?;
-        let candidates = statement
-            .query_map([serde_json::to_string(thread_ids)?], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut changed = Vec::new();
-        for (id, account, missing) in candidates {
-            if missing {
-                if !consented(tx, account)? {
-                    continue;
-                }
-                ensure_state(tx, id)?;
-            }
-            changed.push(id);
-        }
+        let changed = dirty_threads(tx, thread_ids)?;
         if changed.is_empty() {
             // Unconsented mail still contributes to Unsorted. A deleted thread's cascaded
             // membership can also change a public count after its state has disappeared.
@@ -204,35 +175,78 @@ pub fn mark_dirty(
                 [&ids],
             )?;
         }
-        let personal_arrivals =
-            reason != DirtyReason::LocalFilter && super::personal::has_unsigned(tx)?;
-        if reason != DirtyReason::LocalFilter
-            && !super::reward::legacy(tx)?
-            && tx
-                .prepare_cached("SELECT 1 FROM split_reward_models LIMIT 1")?
-                .exists([])?
-        {
-            for &id in &changed {
-                if let Some(thread) = super::thread_ref(tx, id)? {
-                    super::reward::evidence_available(tx, &thread)?;
-                }
-            }
-        }
-        if super::lifecycle::defer_projection(tx, &changed)? {
-            if personal_arrivals {
-                super::personal::mark_arrivals(tx, &changed)?;
-            }
-        } else {
-            view::reproject(tx, &changed)?;
-            for id in &changed {
-                if personal_arrivals {
-                    super::personal::on_arrival(tx, *id)?;
-                }
-                refresh_job(tx, *id)?;
-            }
-        }
+        refresh_dirty_threads(tx, &changed, reason)?;
         bump_view(tx)
     })
+}
+
+fn dirty_threads(tx: &Transaction<'_>, thread_ids: &[i64]) -> StoreResult<Vec<i64>> {
+    // A first archive-only sync has no projection to invalidate. Keep existing authority
+    // current regardless of inbox or consent, and admit new incarnations on inbox entry.
+    let sql = format!(
+        "SELECT t.id,t.account_id,s.thread_id IS NULL FROM threads t NOT INDEXED
+            LEFT JOIN split_thread_state s ON s.thread_id=t.id
+            WHERE t.id IN (SELECT value FROM json_each(?1)) AND {}
+            AND (s.thread_id IS NOT NULL OR ({})) ORDER BY t.id",
+        super::lifecycle::CONFIGURED_THREAD,
+        view::inbox_eligible_point_sql()
+    );
+    let mut statement = tx.prepare_cached(&sql)?;
+    let candidates = statement
+        .query_map([serde_json::to_string(thread_ids)?], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut changed = Vec::new();
+    for (id, account, missing) in candidates {
+        if missing {
+            if !consented(tx, account)? {
+                continue;
+            }
+            ensure_state(tx, id)?;
+        }
+        changed.push(id);
+    }
+    Ok(changed)
+}
+
+fn refresh_dirty_threads(
+    tx: &Transaction<'_>,
+    changed: &[i64],
+    reason: DirtyReason,
+) -> StoreResult<()> {
+    let personal_arrivals =
+        reason != DirtyReason::LocalFilter && super::personal::has_unsigned(tx)?;
+    if reason != DirtyReason::LocalFilter
+        && !super::reward::legacy(tx)?
+        && tx
+            .prepare_cached("SELECT 1 FROM split_reward_models LIMIT 1")?
+            .exists([])?
+    {
+        for &id in changed {
+            if let Some(thread) = super::thread_ref(tx, id)? {
+                super::reward::evidence_available(tx, &thread)?;
+            }
+        }
+    }
+    if super::lifecycle::defer_projection(tx, changed)? {
+        if personal_arrivals {
+            super::personal::mark_arrivals(tx, changed)?;
+        }
+    } else {
+        view::reproject(tx, changed)?;
+        for id in changed {
+            if personal_arrivals {
+                super::personal::on_arrival(tx, *id)?;
+            }
+            refresh_job(tx, *id)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn prepare(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<bool> {

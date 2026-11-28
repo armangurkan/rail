@@ -2,7 +2,7 @@ use super::*;
 use crate::ops::splits::{
     SplitTeachAction, SplitTeachFeedback, SplitTeachFeedbackRequest, SplitTeachProposalSource,
 };
-use crate::store::{Store, splits::reward};
+use crate::store::splits::reward;
 
 pub(super) fn setup(db: &mut Connection, snapshot: &mut SplitSnapshot) {
     snapshot.definitions.truncate(1);
@@ -217,25 +217,19 @@ fn same_hash_preparation_keeps_a_fresh_point_after_an_older_reader_finishes() {
     );
 }
 
-#[test]
-fn cold_feedback_binds_shown_action_and_snapshot_then_restarts_and_hot_loads() {
-    let (dir, mut db, mut snapshot) = persisted_fixture();
-    setup(&mut db, &mut snapshot);
-    let split = snapshot.definitions[0].id;
-    let request = offer(&db, &snapshot, 1);
+fn reject_practice_proposal(db: &mut Connection, snapshot: &SplitSnapshot) {
+    let request = offer(db, snapshot, 1);
     assert_eq!(request.proposal.action, SplitTeachAction::Exclude);
     assert_eq!(request.proposal.source, SplitTeachProposalSource::Practice);
     let mut spoof = request.clone();
     spoof.proposal.action = SplitTeachAction::Include;
     assert!(matches!(
-        prepare_feedback(&db, &spoof),
+        prepare_feedback(db, &spoof),
         Err(SplitStoreError::Conflict)
     ));
-    let admission = prepare_feedback(&db, &request).unwrap();
-    assert_eq!(feedback_count(&db), 0);
-    write(&mut db, |tx| {
-        rules::teach_feedback(tx, &request, &admission, 20)
-    });
+    let admission = prepare_feedback(db, &request).unwrap();
+    assert_eq!(feedback_count(db), 0);
+    write(db, |tx| rules::teach_feedback(tx, &request, &admission, 20));
     assert_eq!(
         db.query_row(
             "SELECT shown,decision FROM split_personal_examples",
@@ -246,9 +240,17 @@ fn cold_feedback_binds_shown_action_and_snapshot_then_restarts_and_hot_loads() {
         (-1, 1)
     );
     assert!(matches!(
-        prepare_feedback(&db, &request),
+        prepare_feedback(db, &request),
         Err(SplitStoreError::Conflict)
     ));
+}
+
+#[test]
+fn cold_feedback_binds_shown_action_and_snapshot_then_restarts_and_hot_loads() {
+    let (dir, mut db, mut snapshot) = persisted_fixture();
+    setup(&mut db, &mut snapshot);
+    let split = snapshot.definitions[0].id;
+    reject_practice_proposal(&mut db, &snapshot);
     assert_eq!(
         offer(&db, &snapshot, 3).proposal.action,
         SplitTeachAction::Abstain
@@ -258,9 +260,7 @@ fn cold_feedback_binds_shown_action_and_snapshot_then_restarts_and_hot_loads() {
         SplitTeachProposalSource::Practice
     );
     drop(db);
-    let mut db = Store::open(&dir.path().join("db"))
-        .unwrap()
-        .into_connection();
+    let mut db = reopen_db(&dir);
     let model = reward::candidate(&db).unwrap().unwrap().train();
     assert!(write(&mut db, |tx| reward::publish(tx, &model)));
     assert!(!write(&mut db, |tx| reward::publish(tx, &model)));

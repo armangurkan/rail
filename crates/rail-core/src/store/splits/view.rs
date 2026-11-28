@@ -6,20 +6,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params, params_from_iter};
 
-use super::common::{check_thread, runtime, snapshot_read};
+use super::common::runtime;
 use super::{RuleChange, RuntimeState, SplitStoreError};
-use crate::ops::splits::SplitCounts;
 use crate::splits::{
     ConfigRevision, InputCompleteness, ResolutionKind, ResolutionSource, ResolveInput,
-    RouteOutcome, RuleDecision, RuntimeGeneration, SplitDecision, SplitId, SplitResolution,
-    SplitScope, ThreadRef, remains_unsorted, resolve_with_filter_mode,
+    RuleDecision, RuntimeGeneration, SplitId, SplitResolution, SplitScope,
+    resolve_with_filter_mode,
 };
 use crate::store::filter;
 use crate::store::snoozes::HELD;
 use crate::store::view::{IN_INBOX, ids_json};
 
 pub(crate) mod count_projection;
+mod counts;
+mod route;
 mod selected;
+
+pub use counts::counts;
+pub(crate) use route::route_effects;
 pub(super) use selected::SelectedThread;
 
 type Result<T> = std::result::Result<T, SplitStoreError>;
@@ -122,172 +126,6 @@ pub fn scope_predicate(accounts: &[i64], split: Option<SplitId>) -> (String, Vec
         ),
     };
     (predicate, values)
-}
-
-/// Total distinct conversation counts over the same relation used by split mail lists.
-///
-/// Reuses an outer snapshot, or opens one read transaction for every count in this response.
-/// Custom counts are unknown before publication; Unsorted's inbox fallback remains countable.
-/// Saved/live list filters deliberately do not narrow sidebar totals.
-///
-/// # Errors
-/// Returns a classified storage error or invalid persisted split identity.
-pub fn counts(conn: &Connection, accounts: &[i64]) -> Result<SplitCounts> {
-    counts_with_phase(conn, accounts, |_, _| Ok(()))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CountPhase {
-    HeaderRead,
-    IdsRead,
-    BeforeAggregate,
-    FirstAggregateRow,
-}
-
-// Per-call checkpoints keep tests on the same transaction-owning body as the public API.
-fn counts_with_phase(
-    conn: &Connection,
-    accounts: &[i64],
-    mut checkpoint: impl FnMut(&Connection, CountPhase) -> Result<()>,
-) -> Result<SplitCounts> {
-    snapshot_read(conn, |conn| {
-        let (ready, enabled) = match runtime(conn) {
-            Ok(state) => (state.ready, state.enabled),
-            Err(SplitStoreError::NotReady) => (false, false),
-            Err(error) => return Err(error),
-        };
-        checkpoint(conn, CountPhase::HeaderRead)?;
-        let ids: Vec<String> = conn
-            .prepare("SELECT id FROM split_definitions ORDER BY id")?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        checkpoint(conn, CountPhase::IdsRead)?;
-        let mut splits = BTreeMap::new();
-        let mut aliases = false;
-        for id in ids {
-            let id = id.parse().map_err(|_| SplitStoreError::InvalidInput)?;
-            aliases |= splits.insert(id, ready.then_some(0)).is_some();
-        }
-        let mut result = SplitCounts {
-            unsorted: Some(0),
-            splits,
-        };
-        let clauses = count_clauses(conn)?;
-        let sql = aggregate_counts_sql(&inbox_scope_sql(), clauses);
-        let projected = if ready && enabled && !aliases {
-            count_projection::read_sql(conn)
-        } else {
-            None
-        };
-        let fallback = if !ready || !enabled {
-            Some(format!(
-                "SELECT NULL,count(*) FROM threads t WHERE {}",
-                folder_scope_sql()
-            ))
-        } else if projected.is_none()
-            && !aliases
-            && (count_projection::repairing_inbox(conn) || sparse_inbox(conn)?)
-        {
-            Some(aggregate_counts_sql(&folder_scope_sql(), clauses))
-        } else {
-            None
-        };
-        let chosen = projected.or(fallback.as_deref());
-        if chosen.is_some() {
-            conn.prepare(&sql)?;
-        }
-        #[cfg(any(test, feature = "test-gates"))]
-        if std::env::var_os("RAIL_TEST_COUNT_METRICS").is_some() {
-            let path = match chosen {
-                None => "canonical",
-                Some(_) if !ready || !enabled => "inbox",
-                Some(_) if fallback.is_some() => "sparse",
-                Some(query) if query.starts_with("/* pending */") => "pending",
-                Some(query) if query.contains("rail_count_v1_total ") => "totals",
-                Some(_) => "ledger",
-            };
-            eprintln!("rail_count_read path={path}");
-        }
-        let query = chosen.unwrap_or(&sql);
-        read_counts(conn, accounts, &mut result, &mut checkpoint, query)?;
-        Ok(result)
-    })
-}
-
-// Start at Inbox folders so archived mail does not add a probe per conversation. Scope the
-// thread itself and deduplicate message/folder links, as the canonical eligibility test does.
-fn folder_scope_sql() -> String {
-    format!(
-        "t.id IN (
-            SELECT m.thread_id FROM folders f
-            CROSS JOIN message_folders mf ON mf.folder_id=f.id
-            CROSS JOIN messages m ON m.id=mf.message_id WHERE f.kind='inbox')
-         AND +t.account_id IN (SELECT value FROM json_each(?)) AND NOT ({HELD})"
-    )
-}
-
-#[cfg(test)]
-fn counts_sql() -> String {
-    aggregate_counts_sql(&inbox_scope_sql(), (CURRENT_INCLUDED, REMOVES))
-}
-
-// Only on a projection miss: stop at the 513th link so a dense Inbox retains its bulk plan.
-fn sparse_inbox(conn: &Connection) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM folders f CROSS JOIN message_folders mf
-         ON mf.folder_id=f.id WHERE f.kind='inbox' LIMIT 1 OFFSET 512)",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
-fn aggregate_counts_sql(scope: &str, (included, removes): (&str, &str)) -> String {
-    // Evaluate provider eligibility once for all splits. The primary key of memberships makes
-    // each (thread, split) unique; Unsorted subtracts each safely removed thread just once.
-    // Aggregate with snapshot-local integer keys; return canonical split IDs after grouping.
-    format!(
-        "WITH inbox AS MATERIALIZED (
-           SELECT t.id,t.account_id FROM threads t WHERE {scope}
-         ), current AS MATERIALIZED (
-           SELECT m.thread_id,d.rowid AS definition_key,({removes}) AS removes
-           FROM split_memberships m {included}
-           AND m.thread_id IN (SELECT t.id FROM inbox t WHERE {CONSENTED})
-         )
-         SELECT NULL,(SELECT count(*) FROM inbox)-
-           (SELECT count(DISTINCT thread_id) FROM current WHERE removes)
-         UNION ALL SELECT d.id,c.total FROM
-           (SELECT definition_key,count(*) AS total FROM current GROUP BY definition_key) c
-           JOIN split_definitions d ON d.rowid=c.definition_key"
-    )
-}
-
-fn read_counts(
-    conn: &Connection,
-    accounts: &[i64],
-    result: &mut SplitCounts,
-    checkpoint: &mut impl FnMut(&Connection, CountPhase) -> Result<()>,
-    sql: &str,
-) -> Result<()> {
-    let mut statement = conn.prepare_cached(sql)?;
-    let mut rows = statement.query([ids_json(accounts)])?;
-    checkpoint(conn, CountPhase::BeforeAggregate)?;
-    let mut first = true;
-    while let Some(row) = rows.next()? {
-        if first {
-            checkpoint(conn, CountPhase::FirstAggregateRow)?;
-            first = false;
-        }
-        let id: Option<String> = row.get(0)?;
-        let total: i64 = row.get(1)?;
-        let total = u64::try_from(total).map_err(|_| SplitStoreError::InvalidInput)?;
-        if let Some(id) = id {
-            let id = id.parse().map_err(|_| SplitStoreError::InvalidInput)?;
-            result.splits.insert(id, Some(total));
-        } else {
-            result.unsorted = Some(total);
-        }
-    }
-    Ok(())
 }
 
 /// Current custom-split eligibility. Retained mail alone cannot recreate removed split state.
@@ -444,28 +282,31 @@ fn definitions(
         &selected_ids,
     ];
     let count = statement.parameter_count();
-    let rows = statement.query_and_then(&bindings[..count], |row| {
-        let id: String = row.get(0)?;
-        Ok(DefinitionState {
-            id: id.parse().map_err(|_| SplitStoreError::InvalidInput)?,
-            filter: row.get(1)?,
-            enabled: row.get(2)?,
-            lower: row.get(3)?,
-            upper: row.get(4)?,
-            probability: row.get(5)?,
-            conversation: row.get(6)?,
-            sender: row.get(7)?,
-            domain: row.get(8)?,
-            filter_only: row.get(9)?,
-            remove_from_unsorted: row.get(10)?,
-            personal: match row.get::<_, Option<i64>>(11)? {
-                Some(1) => Some(RuleDecision::Include),
-                Some(-1) => Some(RuleDecision::Exclude),
-                _ => None,
-            },
-        })
-    })?;
-    rows.collect()
+    statement
+        .query_and_then(&bindings[..count], read_definition)?
+        .collect()
+}
+
+fn read_definition(row: &rusqlite::Row<'_>) -> Result<DefinitionState> {
+    let id: String = row.get(0)?;
+    Ok(DefinitionState {
+        id: id.parse().map_err(|_| SplitStoreError::InvalidInput)?,
+        filter: row.get(1)?,
+        enabled: row.get(2)?,
+        lower: row.get(3)?,
+        upper: row.get(4)?,
+        probability: row.get(5)?,
+        conversation: row.get(6)?,
+        sender: row.get(7)?,
+        domain: row.get(8)?,
+        filter_only: row.get(9)?,
+        remove_from_unsorted: row.get(10)?,
+        personal: match row.get::<_, Option<i64>>(11)? {
+            Some(1) => Some(RuleDecision::Include),
+            Some(-1) => Some(RuleDecision::Exclude),
+            _ => None,
+        },
+    })
 }
 
 fn decision(value: Option<&str>) -> Result<Option<RuleDecision>> {
@@ -607,27 +448,10 @@ fn resolve_definition(
     error: bool,
     include_personal: bool,
 ) -> Result<SplitResolution> {
-    let conversation = manual_choice(
-        state,
-        definition.id,
-        SplitScope::Conversation,
-        definition.conversation.as_deref(),
-        overlay,
-    )?;
-    let sender = manual_choice(
-        state,
-        definition.id,
-        SplitScope::Sender,
-        definition.sender.as_deref(),
-        overlay,
-    )?;
-    let domain = manual_choice(
-        state,
-        definition.id,
-        SplitScope::Domain,
-        definition.domain.as_deref(),
-        overlay,
-    )?;
+    let choice = |scope, stored| manual_choice(state, definition.id, scope, stored, overlay);
+    let conversation = choice(SplitScope::Conversation, definition.conversation.as_deref())?;
+    let sender = choice(SplitScope::Sender, definition.sender.as_deref())?;
+    let domain = choice(SplitScope::Domain, definition.domain.as_deref())?;
     let manual = conversation.is_some() || sender.is_some() || domain.is_some();
     let filter_matches =
         !eligible || !definition.enabled || manual || filter_matches(conn, state, definition)?;
@@ -639,17 +463,7 @@ fn resolve_definition(
         && !definition.filter_only
         && let Some(choice) = definition.personal
     {
-        let included = choice == RuleDecision::Include;
-        return Ok(SplitResolution {
-            kind: if included {
-                ResolutionKind::Included
-            } else {
-                ResolutionKind::Excluded
-            },
-            source: ResolutionSource::Personal,
-            probability: None,
-            removal_safe: included,
-        });
+        return Ok(personal_resolution(choice));
     }
     Ok(resolve_with_filter_mode(
         &ResolveInput {
@@ -673,6 +487,20 @@ fn resolve_definition(
         },
         definition.filter_only,
     ))
+}
+
+fn personal_resolution(choice: RuleDecision) -> SplitResolution {
+    let included = choice == RuleDecision::Include;
+    SplitResolution {
+        kind: if included {
+            ResolutionKind::Included
+        } else {
+            ResolutionKind::Excluded
+        },
+        source: ResolutionSource::Personal,
+        probability: None,
+        removal_safe: included,
+    }
 }
 
 fn kind_name(kind: ResolutionKind) -> &'static str {
@@ -799,120 +627,6 @@ fn write_resolution(
         resolution.removal_safe
     ])?;
     Ok(())
-}
-
-/// Compare visible memberships before/after an overlay in the caller's consistent snapshot.
-/// The caller owns selection/CAS validation and candidate selection for broad rules. Preview and
-/// commit call this same read-only calculation before persisting changes. Selected order is kept.
-pub(crate) fn route_effects(
-    conn: &Connection,
-    affected_thread_ids: &[i64],
-    selected: &[ThreadRef],
-    source: Option<SplitId>,
-    destination: Option<SplitId>,
-    overlay: &[RuleChange],
-) -> Result<(u64, Vec<RouteOutcome>)> {
-    for thread in selected {
-        check_thread(conn, thread)?;
-    }
-    let removing = removing_splits(conn)?;
-    let selected_ids: BTreeSet<_> = selected.iter().map(|thread| thread.thread_id).collect();
-    let mut candidates: BTreeSet<_> = affected_thread_ids.iter().copied().collect();
-    candidates.extend(&selected_ids);
-    let mut affected = 0;
-    let mut selected_resolutions = BTreeMap::new();
-    for id in candidates {
-        let before = resolve_thread(conn, id, &[])?;
-        let after = resolve_thread(conn, id, overlay)?;
-        let eligible = inbox_eligible(conn, id)?;
-        if visible_memberships(&before, &removing, eligible)
-            != visible_memberships(&after, &removing, eligible)
-        {
-            affected += 1;
-        }
-        if selected_ids.contains(&id) {
-            selected_resolutions.insert(id, after);
-        }
-    }
-    let outcomes = selected
-        .iter()
-        .map(|thread| {
-            let resolutions = selected_resolutions
-                .get(&thread.thread_id)
-                .ok_or(SplitStoreError::NotFound)?;
-            route_outcome(thread, resolutions, source, destination)
-        })
-        .collect::<Result<_>>()?;
-    Ok((affected, outcomes))
-}
-
-fn inbox_eligible(conn: &Connection, id: i64) -> Result<bool> {
-    let sql = format!(
-        "SELECT EXISTS(SELECT 1 FROM threads t WHERE t.id=?1 AND {})",
-        inbox_eligible_point_sql()
-    );
-    Ok(conn
-        .prepare_cached(&sql)?
-        .query_row([id], |row| row.get(0))?)
-}
-
-fn removing_splits(conn: &Connection) -> Result<BTreeSet<SplitId>> {
-    let mut statement = conn.prepare(
-        "SELECT id FROM split_definitions
-        WHERE enabled=1 AND remove_from_unsorted=1",
-    )?;
-    statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .map(|row| row?.parse().map_err(|_| SplitStoreError::InvalidInput))
-        .collect()
-}
-
-fn visible_memberships(
-    resolutions: &BTreeMap<SplitId, SplitResolution>,
-    removing: &BTreeSet<SplitId>,
-    eligible: bool,
-) -> (BTreeSet<SplitId>, bool) {
-    let included = resolutions
-        .iter()
-        .filter_map(|(id, resolution)| (resolution.kind == ResolutionKind::Included).then_some(*id))
-        .collect();
-    let decisions: Vec<_> = resolutions
-        .iter()
-        .map(|(id, resolution)| SplitDecision {
-            enabled: removing.contains(id),
-            remove_from_unsorted: removing.contains(id),
-            resolution: resolution.clone(),
-        })
-        .collect();
-    (included, remains_unsorted(eligible, &decisions))
-}
-
-fn route_outcome(
-    thread: &ThreadRef,
-    resolutions: &BTreeMap<SplitId, SplitResolution>,
-    source: Option<SplitId>,
-    destination: Option<SplitId>,
-) -> Result<RouteOutcome> {
-    let lookup = |id: SplitId| {
-        resolutions
-            .get(&id)
-            .cloned()
-            .ok_or(SplitStoreError::NotFound)
-    };
-    let source_resolution = source.map(lookup).transpose()?;
-    let destination_resolution = destination.map(lookup).transpose()?;
-    let requested_effect_applied = source_resolution
-        .as_ref()
-        .is_none_or(|resolution| resolution.kind == ResolutionKind::Excluded)
-        && destination_resolution
-            .as_ref()
-            .is_none_or(|resolution| resolution.kind == ResolutionKind::Included);
-    Ok(RouteOutcome {
-        thread: thread.clone(),
-        source_resolution,
-        destination_resolution,
-        requested_effect_applied,
-    })
 }
 
 #[cfg(test)]

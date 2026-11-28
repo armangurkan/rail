@@ -162,52 +162,8 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
             )
             .collect::<Vec<_>>()
             .join(" OR ");
-        for (suffix, operation, side) in [
-            ("insert", "AFTER INSERT", "NEW"),
-            ("delete", "BEFORE DELETE", "OLD"),
-            ("old", "BEFORE UPDATE", "OLD"),
-            ("new", "AFTER UPDATE", "NEW"),
-        ] {
-            let mut guard = enabled.to_owned();
-            if src.table == "outbox" {
-                guard.push_str(&format!(
-                    " AND EXISTS(SELECT 1 FROM snoozes WHERE archive_row={side}.id)"
-                ));
-            }
-            if operation.ends_with("UPDATE") {
-                guard.push_str(&format!(" AND ({changes})"));
-            }
-            let action = if src.owners.is_empty() {
-                "UPDATE rail_count_v1_state SET global_dirty=1 WHERE id=1;".to_owned()
-            } else {
-                enqueue(src.owners, side)
-            };
-            conn.execute_batch(&format!(
-                "CREATE TRIGGER IF NOT EXISTS rail_count_v1_src_{table}_{suffix} {operation} ON {table}
-                WHEN {guard} BEGIN {ADVANCE} {action} END;",
-                table = src.table
-            ))?;
-        }
-        if src.table == "outbox" {
-            for event in ["INSERT", "UPDATE"] {
-                conn.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS rail_count_v1_outbox_displaced_{event} BEFORE {event} ON outbox
-                    WHEN {enabled} AND EXISTS(SELECT 1 FROM outbox o JOIN snoozes s ON s.archive_row=o.id
-                    WHERE o.client_token=NEW.client_token AND o.id IS NOT NEW.id)
-                    BEGIN {ADVANCE} UPDATE rail_count_v1_state SET global_dirty=1 WHERE id=1; END;"))?;
-            }
-        }
-        if !src.displaced.is_empty() {
-            // REPLACE suppresses implicit DELETE notifications when recursive_triggers is off.
-            // Look up the actual old owners before SQLite removes conflicting physical rows.
-            for (suffix, event, guard) in [
-                ("ins", "INSERT", enabled.to_owned()),
-                ("upd", "UPDATE", format!("{enabled} AND ({changes})")),
-            ] {
-                let capture = enqueue(src.displaced, "NEW");
-                conn.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS rail_count_v1_conflict_{table}_{suffix} BEFORE {event} ON {table}
-                    WHEN {guard} BEGIN {capture} END;",table=src.table))?;
-            }
-        }
+        install_source_triggers(conn, src, enabled, &changes)?;
+        install_conflict_triggers(conn, src, enabled, &changes)?;
     }
     for (table, flag) in [
         ("thread", "ledger_ok"),
@@ -219,6 +175,70 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
             conn.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS rail_count_v1_watch_{table}_{event} AFTER {event} ON rail_count_v1_{table}
                 WHEN NOT EXISTS(SELECT 1 FROM rail_count_v1_maintenance) BEGIN
                 UPDATE rail_count_v1_state SET {flag}=0 WHERE id=1; END;"))?;
+        }
+    }
+    Ok(())
+}
+
+fn install_source_triggers(
+    conn: &Connection,
+    src: &Source,
+    enabled: &str,
+    changes: &str,
+) -> Result<()> {
+    for (suffix, operation, side) in [
+        ("insert", "AFTER INSERT", "NEW"),
+        ("delete", "BEFORE DELETE", "OLD"),
+        ("old", "BEFORE UPDATE", "OLD"),
+        ("new", "AFTER UPDATE", "NEW"),
+    ] {
+        let mut guard = enabled.to_owned();
+        if src.table == "outbox" {
+            guard.push_str(&format!(
+                " AND EXISTS(SELECT 1 FROM snoozes WHERE archive_row={side}.id)"
+            ));
+        }
+        if operation.ends_with("UPDATE") {
+            guard.push_str(&format!(" AND ({changes})"));
+        }
+        let action = if src.owners.is_empty() {
+            "UPDATE rail_count_v1_state SET global_dirty=1 WHERE id=1;".to_owned()
+        } else {
+            enqueue(src.owners, side)
+        };
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS rail_count_v1_src_{table}_{suffix} {operation} ON {table}
+                WHEN {guard} BEGIN {ADVANCE} {action} END;",
+            table = src.table
+        ))?;
+    }
+    Ok(())
+}
+
+fn install_conflict_triggers(
+    conn: &Connection,
+    src: &Source,
+    enabled: &str,
+    changes: &str,
+) -> Result<()> {
+    if src.table == "outbox" {
+        for event in ["INSERT", "UPDATE"] {
+            conn.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS rail_count_v1_outbox_displaced_{event} BEFORE {event} ON outbox
+                    WHEN {enabled} AND EXISTS(SELECT 1 FROM outbox o JOIN snoozes s ON s.archive_row=o.id
+                    WHERE o.client_token=NEW.client_token AND o.id IS NOT NEW.id)
+                    BEGIN {ADVANCE} UPDATE rail_count_v1_state SET global_dirty=1 WHERE id=1; END;"))?;
+        }
+    }
+    if !src.displaced.is_empty() {
+        // REPLACE suppresses implicit DELETE notifications when recursive_triggers is off.
+        // Look up the actual old owners before SQLite removes conflicting physical rows.
+        for (suffix, event, guard) in [
+            ("ins", "INSERT", enabled.to_owned()),
+            ("upd", "UPDATE", format!("{enabled} AND ({changes})")),
+        ] {
+            let capture = enqueue(src.displaced, "NEW");
+            conn.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS rail_count_v1_conflict_{table}_{suffix} BEFORE {event} ON {table}
+                    WHEN {guard} BEGIN {capture} END;",table=src.table))?;
         }
     }
     Ok(())
@@ -256,6 +276,10 @@ pub(super) fn personal(conn: &Connection) -> Result<()> {
         WHEN (OLD.personal_revision IS NOT NEW.personal_revision OR OLD.personal_opposition IS NOT NEW.personal_opposition) AND {ENABLED}
         BEGIN {ADVANCE} INSERT INTO rail_count_v1_dirty(thread) VALUES(NEW.thread_id)
         ON CONFLICT(thread) DO NOTHING; END;"))?;
+    install_personal_scope_fences(conn)
+}
+
+fn install_personal_scope_fences(conn: &Connection) -> Result<()> {
     // Only entries in the current Inbox can contribute to sidebar counts. Coalesce
     // repeated changes to an account while a background reader repairs its ledger.
     let opposing = "NEW.used=1 OR EXISTS(SELECT 1 FROM split_personal_examples e

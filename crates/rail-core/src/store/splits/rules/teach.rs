@@ -327,6 +327,28 @@ fn apply_selected(
                     .route_effect(tx, &request.thread, &change, request.decision)?;
             (count, vec![outcome])
         };
+        let (after, token) = context.record_choice(tx, request, change, previous, now, feedback)?;
+        let state = context.finish_choice(tx, &request.thread, &after.change)?;
+        Ok(SplitRouteResponse {
+            view_revision: state.view_revision,
+            rules_revision: state.rules_revision,
+            undo_token: token,
+            affected_conversations,
+            selected_outcomes,
+        })
+    })
+}
+
+impl Context {
+    fn record_choice(
+        &self,
+        tx: &Transaction<'_>,
+        request: &SplitTeachApplyRequest,
+        change: RuleChange,
+        previous: Option<(Option<RuleDecision>, i64)>,
+        now: i64,
+        feedback: Option<&reward::Captured>,
+    ) -> StoreResult<(AfterImage, UndoToken)> {
         let before = SelectedBefore {
             thread: request.thread.clone(),
             changed_lesson: request.learn_similar || request.forget_example,
@@ -334,8 +356,8 @@ fn apply_selected(
             untouched_revision: previous
                 .filter(|_| request.forget_example)
                 .map(|rule| rule.1),
-            revision: context.runtime.revision.clone(),
-            epoch: context.epoch,
+            revision: self.runtime.revision.clone(),
+            epoch: self.epoch,
             before: BeforeImage {
                 change: change.clone(),
                 previous: previous.and_then(|rule| rule.0),
@@ -358,15 +380,8 @@ fn apply_selected(
         if before.changed_lesson {
             crate::store::splits::personal::remember(tx, request, token, feedback)?;
         }
-        let state = context.finish_choice(tx, &request.thread, &after.change)?;
-        Ok(SplitRouteResponse {
-            view_revision: state.view_revision,
-            rules_revision: state.rules_revision,
-            undo_token: token,
-            affected_conversations,
-            selected_outcomes,
-        })
-    })
+        Ok((after, token))
+    }
 }
 
 pub(in crate::store::splits) fn teach_undo(
@@ -381,51 +396,8 @@ pub(in crate::store::splits) fn teach_undo(
             request.expected_epoch,
             request.expected_rules_revision,
         )?;
-        // Legacy arrays cannot supply a selected origin. Only return object images for parsing.
-        let row = tx
-            .query_row(
-                "SELECT expires_at,CASE WHEN substr(before_json,1,1)='{' THEN before_json END,
-             CASE WHEN substr(expected_after_json,1,1)='{' THEN expected_after_json END
-             FROM split_undo WHERE token=?1",
-                [request.undo_token.to_string()],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or(SplitStoreError::UndoExpired)?;
-        if now >= row.0 {
-            return Err(SplitStoreError::UndoExpired);
-        }
-        let before: SelectedBefore =
-            serde_json::from_str(&row.1.ok_or(SplitStoreError::UndoConflict)?)?;
-        let after: AfterImage = serde_json::from_str(&row.2.ok_or(SplitStoreError::UndoConflict)?)?;
-        let mut expected_change = choice(&request.thread, request.split_id, RuleDecision::Include);
-        expected_change.decision = after.change.decision;
-        let expected_rule = if before.forget_only {
-            before
-                .untouched_revision
-                .map(|revision| (before.before.previous, revision))
-        } else {
-            Some((
-                Some(after.change.decision.ok_or(SplitStoreError::UndoConflict)?),
-                after.revision,
-            ))
-        };
-        if before.thread != request.thread
-            || before.revision != request.expected_revision
-            || before.epoch != context.epoch
-            || after.change != expected_change
-            || before.before.change != after.change
-            || RulesRevision(after.revision) != context.runtime.rules_revision
-            || selected_rule(tx, &after.change)? != expected_rule
-        {
-            return Err(SplitStoreError::UndoConflict);
-        }
+        let (before, after) = selected_undo_images(tx, request.undo_token, now)?;
+        check_undo_choice(tx, &context, request, &before, &after)?;
         let restore = RuleChange {
             decision: before.before.previous,
             ..after.change
@@ -453,4 +425,67 @@ pub(in crate::store::splits) fn teach_undo(
             rules_revision: state.rules_revision,
         })
     })
+}
+
+fn selected_undo_images(
+    tx: &Transaction<'_>,
+    token: UndoToken,
+    now: i64,
+) -> StoreResult<(SelectedBefore, AfterImage)> {
+    // Legacy arrays cannot supply a selected origin. Only return object images for parsing.
+    let row = tx
+        .query_row(
+            "SELECT expires_at,CASE WHEN substr(before_json,1,1)='{' THEN before_json END,
+             CASE WHEN substr(expected_after_json,1,1)='{' THEN expected_after_json END
+             FROM split_undo WHERE token=?1",
+            [token.to_string()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(SplitStoreError::UndoExpired)?;
+    if now >= row.0 {
+        return Err(SplitStoreError::UndoExpired);
+    }
+    let before: SelectedBefore =
+        serde_json::from_str(&row.1.ok_or(SplitStoreError::UndoConflict)?)?;
+    let after: AfterImage = serde_json::from_str(&row.2.ok_or(SplitStoreError::UndoConflict)?)?;
+    Ok((before, after))
+}
+
+fn check_undo_choice(
+    tx: &Transaction<'_>,
+    context: &Context,
+    request: &SplitTeachUndoRequest,
+    before: &SelectedBefore,
+    after: &AfterImage,
+) -> StoreResult<()> {
+    let mut expected_change = choice(&request.thread, request.split_id, RuleDecision::Include);
+    expected_change.decision = after.change.decision;
+    let expected_rule = if before.forget_only {
+        before
+            .untouched_revision
+            .map(|revision| (before.before.previous, revision))
+    } else {
+        Some((
+            Some(after.change.decision.ok_or(SplitStoreError::UndoConflict)?),
+            after.revision,
+        ))
+    };
+    if before.thread != request.thread
+        || before.revision != request.expected_revision
+        || before.epoch != context.epoch
+        || after.change != expected_change
+        || before.before.change != after.change
+        || RulesRevision(after.revision) != context.runtime.rules_revision
+        || selected_rule(tx, &after.change)? != expected_rule
+    {
+        return Err(SplitStoreError::UndoConflict);
+    }
+    Ok(())
 }

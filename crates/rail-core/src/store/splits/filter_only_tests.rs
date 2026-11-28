@@ -56,7 +56,33 @@ fn filter_only_membership_tracks_provider_updates_consent_and_materialized_count
     assert!(count_projection::read_sql(store.conn()).is_some());
     assert_mail(&store, Some(split), &[1]);
 
-    // A real sync changes one conversation and creates another with no matching sender.
+    mark_read_and_sync_unrelated_thread(&mut store);
+    assert_mail(&store, Some(split), &[]);
+    assert_mail(&store, None, &[1, 2, 3]);
+    for id in [1, 3] {
+        let resolved = &resolve_thread(store.conn(), id, &[]).unwrap()[&split];
+        assert_resolution(
+            resolved,
+            ResolutionKind::Excluded,
+            ResolutionSource::Filter,
+            false,
+        );
+    }
+
+    for (enter, matches) in [(false, &[][..]), (true, &[1][..])] {
+        sync_unread_inbox_membership(&mut store, enter);
+        assert_mail(&store, Some(split), matches);
+        assert_mail(&store, None, &[2, 3]);
+    }
+    assert!(due_threads(store.conn(), 4, 100).unwrap().is_empty());
+    let status = dispatch_status(store.conn(), 4).unwrap();
+    assert_eq!(
+        (status.pending, status.inflight, status.requests_started),
+        (0, 0, 0)
+    );
+}
+
+fn mark_read_and_sync_unrelated_thread(store: &mut Store) {
     let mut other = envelope("other-message", "other-thread", 1_700_000_001_000);
     other.folders = vec!["inbox".into()];
     store
@@ -73,45 +99,25 @@ fn filter_only_membership_tracks_provider_updates_consent_and_materialized_count
             2,
         )
         .unwrap();
-    assert_mail(&store, Some(split), &[]);
-    assert_mail(&store, None, &[1, 2, 3]);
-    for id in [1, 3] {
-        let resolved = &resolve_thread(store.conn(), id, &[]).unwrap()[&split];
-        assert_resolution(
-            resolved,
-            ResolutionKind::Excluded,
-            ResolutionSource::Filter,
-            false,
-        );
-    }
+}
 
-    for (enter, matches, unsorted) in [(false, &[][..], &[2, 3][..]), (true, &[1][..], &[2, 3][..])]
-    {
-        let folders = vec!["inbox".to_owned()];
-        store
-            .apply(
-                &Batch {
-                    relabels: vec![Relabel {
-                        remote_id: "1".into(),
-                        read: Some(false),
-                        add_folders: if enter { folders.clone() } else { vec![] },
-                        remove_folders: if enter { vec![] } else { folders },
-                        ..Relabel::default()
-                    }],
-                    ..Batch::new(1)
-                },
-                3,
-            )
-            .unwrap();
-        assert_mail(&store, Some(split), matches);
-        assert_mail(&store, None, unsorted);
-    }
-    assert!(due_threads(store.conn(), 4, 100).unwrap().is_empty());
-    let status = dispatch_status(store.conn(), 4).unwrap();
-    assert_eq!(
-        (status.pending, status.inflight, status.requests_started),
-        (0, 0, 0)
-    );
+fn sync_unread_inbox_membership(store: &mut Store, enter: bool) {
+    let folders = vec!["inbox".to_owned()];
+    store
+        .apply(
+            &Batch {
+                relabels: vec![Relabel {
+                    remote_id: "1".into(),
+                    read: Some(false),
+                    add_folders: if enter { folders.clone() } else { vec![] },
+                    remove_folders: if enter { vec![] } else { folders },
+                    ..Relabel::default()
+                }],
+                ..Batch::new(1)
+            },
+            3,
+        )
+        .unwrap();
 }
 
 #[test]
@@ -167,14 +173,7 @@ fn replacing_a_reserved_question_with_a_local_rule_publishes_the_latest_provider
         .unwrap();
     config.consented_accounts = vec![1, 2];
     config.revision = ConfigRevision::from_bytes(b"local-for-both");
-    let mut progress = write(&mut store.conn, |tx| begin_reconcile(tx, &config));
-    for _ in 0..32 {
-        if progress.ready_to_finish {
-            break;
-        }
-        progress = write(&mut store.conn, |tx| reconcile_page(tx, &progress.token));
-    }
-    assert!(progress.ready_to_finish);
+    let progress = advance_to_publication(&mut store, &config);
     assert_eq!(counts(store.conn(), &[1, 2]).unwrap().splits[&split], None);
     assert!(page_ids(&store, &query(Some(split), &[1, 2]), PageAt::First).is_empty());
     let mut replacement = envelope("1", "same-remote", 1_700_000_000_000);
@@ -200,4 +199,19 @@ fn replacing_a_reserved_question_with_a_local_rule_publishes_the_latest_provider
         dispatch_status(store.conn(), 7).unwrap().requests_started,
         1
     );
+}
+
+fn advance_to_publication(
+    store: &mut Store,
+    config: &SplitSnapshot,
+) -> crate::store::splits::ReconcileProgress {
+    let mut progress = write(&mut store.conn, |tx| begin_reconcile(tx, config));
+    for _ in 0..32 {
+        if progress.ready_to_finish {
+            break;
+        }
+        progress = write(&mut store.conn, |tx| reconcile_page(tx, &progress.token));
+    }
+    assert!(progress.ready_to_finish);
+    progress
 }

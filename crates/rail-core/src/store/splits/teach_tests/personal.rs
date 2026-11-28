@@ -1,11 +1,12 @@
 use super::*;
+use crate::ops::splits::SplitCounts;
+use crate::store::Store;
 use rusqlite::{params, params_from_iter};
 
 const ALERT: &str =
     "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
 
-#[test]
-fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_undo() {
+fn capacity_fixture() -> (Connection, SplitSnapshot) {
     let (mut db, mut config) = fixture();
     for account in 3..=5 {
         seed(&db, account, account + 10_000);
@@ -22,20 +23,30 @@ fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_und
     }
     config.revision = ConfigRevision::from_bytes(b"capacity");
     write(&mut db, |tx| reconcile(tx, &config));
+    fill_example_capacity(&mut db, &config);
+    (db, config)
+}
+
+fn vocabulary_features(db: &Connection) -> Vec<u8> {
     let terms: Vec<_> = (b'a'..=b'z')
         .flat_map(|left| {
             (b'a'..=b'e').map(move |right| format!("word{}{}", char::from(left), char::from(right)))
         })
         .collect();
-    contents(&db, 1, "Vocabulary sample", &terms.join(" "));
-    let original = thread_ref(&db, 1).unwrap().unwrap();
-    let input = crate::store::splits::personal::bounded_input(&db, &original)
+    contents(db, 1, "Vocabulary sample", &terms.join(" "));
+    let original = thread_ref(db, 1).unwrap().unwrap();
+    let input = crate::store::splits::personal::bounded_input(db, &original)
         .unwrap()
         .unwrap();
     let encoded = crate::splits::personalization::extract(&input.canonical)
         .unwrap()
         .encode();
     assert_eq!(encoded.len(), 512);
+    encoded
+}
+
+fn fill_example_capacity(db: &mut Connection, config: &SplitSnapshot) {
+    let encoded = vocabulary_features(db);
     let ids = serde_json::to_string(
         &config
             .definitions
@@ -67,15 +78,25 @@ fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_und
     );
     assert!(extra_bytes <= 4 * 1024 * 1024);
     tx.commit().unwrap();
-    let capacity = |db: &Connection| {
-        db.query_row("SELECT
-            (SELECT max(n) FROM (SELECT count(*) n FROM split_personal_examples GROUP BY account_id,split_id)),
-            (SELECT max(n) FROM (SELECT count(*) n FROM split_personal_examples GROUP BY account_id)),
-            (SELECT count(*) FROM split_personal_examples)",
-            [],|r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap()
-    };
+}
+
+fn retained_counts(db: &Connection) -> (i64, i64, i64) {
+    db.query_row(
+        "SELECT
+         (SELECT max(n) FROM (SELECT count(*) n FROM split_personal_examples GROUP BY account_id,split_id)),
+         (SELECT max(n) FROM (SELECT count(*) n FROM split_personal_examples GROUP BY account_id)),
+         (SELECT count(*) FROM split_personal_examples)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_undo() {
+    let (mut db, mut config) = capacity_fixture();
     save(&mut db, &config, 1, RuleDecision::Include, true, false);
-    assert_eq!(capacity(&db), (128, 512, 2048));
+    assert_eq!(retained_counts(&db), (128, 512, 2048));
     assert_eq!(
         db.query_row("SELECT ordinal FROM split_personal_undo", [], |r| r
             .get::<_, i64>(0))
@@ -86,7 +107,7 @@ fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_und
     config.revision = ConfigRevision::from_bytes(b"reordered");
     write(&mut db, |tx| reconcile(tx, &config));
     save(&mut db, &config, 1, RuleDecision::Include, true, false);
-    assert_eq!(capacity(&db), (128, 512, 2048));
+    assert_eq!(retained_counts(&db), (128, 512, 2048));
     assert_eq!(
         db.query_row("SELECT ordinal FROM split_personal_undo", [], |r| r
             .get::<_, i64>(0))
@@ -95,7 +116,7 @@ fn retained_examples_evict_in_the_narrowest_scope_and_keep_only_a_digest_for_und
     );
     contents(&db, 10_005, "Pager alert 142", ALERT);
     save(&mut db, &config, 10_005, RuleDecision::Exclude, true, false);
-    assert_eq!(capacity(&db), (128, 512, 2048));
+    assert_eq!(retained_counts(&db), (128, 512, 2048));
     assert_eq!(
         db.query_row(
             "SELECT ordinal,length(fingerprint) FROM split_personal_undo",
@@ -233,8 +254,7 @@ fn listed(db: &Connection, account: i64, split: Option<SplitId>) -> Vec<i64> {
     .unwrap()
 }
 
-#[test]
-fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survive_restart() {
+fn persist_opposite_lessons() -> (tempfile::TempDir, SplitSnapshot) {
     let (dir, mut db, mut snapshot) = persisted_fixture();
     let split = snapshot.definitions[0].id;
     snapshot.definitions[0].question = "Is there an ongoing operational incident?".into();
@@ -253,23 +273,12 @@ fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survi
             .lessons[&split],
         RuleDecision::Include
     );
-    drop(db);
-    let mut store = crate::store::Store::open(&dir.path().join("db")).unwrap();
-    while store.count_projection_step().unwrap() {}
-    let mut db = store.into_connection();
-    db.execute("UPDATE split_runtime SET dispatch_pause='auth_failed'", [])
-        .unwrap();
-    arrive(&mut db, 1, 3, "Pager alert INC-8831", ALERT);
-    arrive(&mut db, 2, 4, "Pager alert INC-7582", ALERT);
-    arrive(
-        &mut db,
-        1,
-        5,
-        "The team newsletter",
-        "Read our newsletter on checkout errors and next week's new feature demonstrations.",
-    );
+    (dir, snapshot)
+}
+
+fn assert_learned_arrivals(db: &Connection, split: SplitId) {
     for (id, expected) in [(3, ResolutionKind::Included), (4, ResolutionKind::Excluded)] {
-        let answer = view::resolve_thread(&db, id, &[]).unwrap();
+        let answer = view::resolve_thread(db, id, &[]).unwrap();
         assert_eq!(answer[&split].source, ResolutionSource::Personal);
         assert_eq!(answer[&split].kind, expected);
         let active: bool = db
@@ -285,12 +294,33 @@ fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survi
         );
     }
     assert_eq!(
-        view::resolve_thread(&db, 5, &[]).unwrap()[&split].source,
+        view::resolve_thread(db, 5, &[]).unwrap()[&split].source,
         ResolutionSource::None
     );
-    assert_eq!(listed(&db, 1, Some(split)), vec![3]);
-    assert_eq!(listed(&db, 1, None), vec![1, 5]);
-    assert_eq!(view::counts(&db, &[1]).unwrap().splits[&split], Some(1));
+    assert_eq!(listed(db, 1, Some(split)), vec![3]);
+    assert_eq!(listed(db, 1, None), vec![1, 5]);
+    assert_eq!(view::counts(db, &[1]).unwrap().splits[&split], Some(1));
+}
+
+#[test]
+fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survive_restart() {
+    let (dir, snapshot) = persist_opposite_lessons();
+    let split = snapshot.definitions[0].id;
+    let mut store = Store::open(&dir.path().join("db")).unwrap();
+    while store.count_projection_step().unwrap() {}
+    let mut db = store.into_connection();
+    db.execute("UPDATE split_runtime SET dispatch_pause='auth_failed'", [])
+        .unwrap();
+    arrive(&mut db, 1, 3, "Pager alert INC-8831", ALERT);
+    arrive(&mut db, 2, 4, "Pager alert INC-7582", ALERT);
+    arrive(
+        &mut db,
+        1,
+        5,
+        "The team newsletter",
+        "Read our newsletter on checkout errors and next week's new feature demonstrations.",
+    );
+    assert_learned_arrivals(&db, split);
     let undo = save(&mut db, &snapshot, 1, RuleDecision::Exclude, false, true);
     assert!(listed(&db, 1, Some(split)).is_empty());
     assert_eq!(view::counts(&db, &[1]).unwrap().splits[&split], Some(0));
@@ -318,6 +348,19 @@ fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survi
     );
 }
 
+fn seed_jev_prediction(db: &mut Connection, id: i64, split: SplitId) {
+    let thread = thread_ref(db, id).unwrap().unwrap();
+    let input = crate::store::splits::personal::bounded_input(db, &thread)
+        .unwrap()
+        .unwrap();
+    write(db, |tx| prepare(tx, &input));
+    db.execute("INSERT INTO split_predictions(thread_id,split_id,input_hash,question_hash,requested_model,returned_model,probability,computed_at)
+        SELECT s.thread_id,d.id,s.input_hash,d.question_hash,r.model,r.model,0.99,10
+        FROM split_thread_state s,split_definitions d,split_runtime r WHERE s.thread_id=?1 AND d.id=?2",
+        params![id, split.to_string()]).unwrap();
+    write(db, |tx| view::reproject(tx, &[id]));
+}
+
 #[test]
 fn teacher_undo_reveals_current_jev_fallback_and_partial_or_edited_criterion_abstains() {
     let (mut db, mut snapshot) = fixture();
@@ -328,16 +371,7 @@ fn teacher_undo_reveals_current_jev_fallback_and_partial_or_edited_criterion_abs
     contents(&db, 1, "Pager alert 140", ALERT);
     let undo = save(&mut db, &snapshot, 1, RuleDecision::Exclude, true, false);
     arrive(&mut db, 1, 8, "Pager alert 842", ALERT);
-    let thread = thread_ref(&db, 8).unwrap().unwrap();
-    let input = crate::store::splits::personal::bounded_input(&db, &thread)
-        .unwrap()
-        .unwrap();
-    write(&mut db, |tx| prepare(tx, &input));
-    db.execute("INSERT INTO split_predictions(thread_id,split_id,input_hash,question_hash,requested_model,returned_model,probability,computed_at)
-        SELECT s.thread_id,d.id,s.input_hash,d.question_hash,r.model,r.model,0.99,10
-        FROM split_thread_state s,split_definitions d,split_runtime r WHERE s.thread_id=8 AND d.id=?1",
-        [split.to_string()]).unwrap();
-    write(&mut db, |tx| view::reproject(tx, &[8]));
+    seed_jev_prediction(&mut db, 8, split);
     assert_eq!(
         view::resolve_thread(&db, 8, &[]).unwrap()[&split].source,
         ResolutionSource::Personal
@@ -407,88 +441,101 @@ fn arrivals_during_reconciliation_are_classified_while_untouched_history_is_not_
     assert_eq!(listed(&db, 1, Some(split)), vec![1, 4]);
 }
 
+fn inbox_with_archive(archive: i64) -> (tempfile::TempDir, SplitSnapshot) {
+    let (dir, mut db, mut config) = persisted_fixture();
+    config.definitions[0].question = "Is this an active operational incident?".into();
+    config.definitions.truncate(1);
+    config.revision = ConfigRevision::from_bytes(b"inbox count repair");
+    write(&mut db, |tx| reconcile(tx, &config));
+    contents(&db, 1, "Pager alert INC-11", ALERT);
+    save(&mut db, &config, 1, RuleDecision::Include, true, false);
+    for id in 3..40 {
+        arrive(&mut db, 1, id, &format!("Pager alert INC-{id}"), ALERT);
+    }
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 WHERE ?1>0 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+        INSERT INTO threads(id,account_id,remote_id) SELECT 1000+i,1,printf('archive-%d',i) FROM n",
+        [archive],
+    )
+    .unwrap();
+    (dir, config)
+}
+
+fn forget_inbox_lesson(store: &mut Store, config: &SplitSnapshot) -> SplitCounts {
+    let split = config.definitions[0].id;
+    while store.count_projection_step().unwrap() {}
+    assert_eq!(
+        view::counts(&store.conn, &[1]).unwrap().splits[&split],
+        Some(38)
+    );
+    save(
+        &mut store.conn,
+        config,
+        1,
+        RuleDecision::Include,
+        false,
+        true,
+    );
+    let expected = view::counts(&store.conn, &[1]).unwrap();
+    assert_eq!(expected.splits[&split], Some(1));
+    assert_eq!(expected.unsorted, Some(37));
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT account FROM rail_count_v1_personal_pending",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+    expected
+}
+
+fn inbox_repair_pages(archive: i64) -> usize {
+    let (dir, config) = inbox_with_archive(archive);
+    let path = dir.path().join("db");
+    let mut store = Store::open(&path).unwrap();
+    let expected = forget_inbox_lesson(&mut store, &config);
+    let mut pages = 0;
+    loop {
+        let (phase, global) = store
+            .conn
+            .query_row(
+                "SELECT phase,global_dirty FROM rail_count_v1_state",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(phase, "ready");
+        assert!(!global);
+        assert_eq!(expected, view::counts(&store.conn, &[1]).unwrap());
+        if !store.count_projection_step().unwrap() {
+            break;
+        }
+        pages += 1;
+        assert!(pages <= 12);
+        if pages == 2 {
+            drop(store);
+            store = Store::open(&path).unwrap();
+        }
+    }
+    assert!(
+        store
+            .conn
+            .query_row("SELECT published=seq FROM rail_count_v1_state", [], |r| {
+                r.get::<_, bool>(0)
+            })
+            .unwrap()
+    );
+    pages
+}
+
 #[test]
 fn forgetting_a_used_lesson_repairs_only_the_accounts_inbox() {
-    fn pages(archive: i64) -> usize {
-        let (dir, mut db, mut config) = persisted_fixture();
-        config.definitions[0].question = "Is this an active operational incident?".into();
-        config.definitions.truncate(1);
-        config.revision = ConfigRevision::from_bytes(b"inbox count repair");
-        write(&mut db, |tx| reconcile(tx, &config));
-        let split = config.definitions[0].id;
-        contents(&db, 1, "Pager alert INC-11", ALERT);
-        save(&mut db, &config, 1, RuleDecision::Include, true, false);
-        for id in 3..40 {
-            arrive(&mut db, 1, id, &format!("Pager alert INC-{id}"), ALERT);
-        }
-        db.execute("WITH RECURSIVE n(i) AS (SELECT 1 WHERE ?1>0 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-            INSERT INTO threads(id,account_id,remote_id) SELECT 1000+i,1,printf('archive-%d',i) FROM n",
-            [archive]).unwrap();
-        drop(db);
-        let path = dir.path().join("db");
-        let mut store = crate::store::Store::open(&path).unwrap();
-        while store.count_projection_step().unwrap() {}
-        assert_eq!(
-            view::counts(&store.conn, &[1]).unwrap().splits[&split],
-            Some(38)
-        );
-        save(
-            &mut store.conn,
-            &config,
-            1,
-            RuleDecision::Include,
-            false,
-            true,
-        );
-        let expected = view::counts(&store.conn, &[1]).unwrap();
-        assert_eq!(expected.splits[&split], Some(1));
-        assert_eq!(expected.unsorted, Some(37));
-        assert_eq!(
-            store
-                .conn
-                .query_row(
-                    "SELECT account FROM rail_count_v1_personal_pending",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-            1
-        );
-        let mut pages = 0;
-        loop {
-            let (phase, global) = store
-                .conn
-                .query_row(
-                    "SELECT phase,global_dirty FROM rail_count_v1_state",
-                    [],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-                )
-                .unwrap();
-            assert_eq!(phase, "ready");
-            assert!(!global);
-            assert_eq!(expected, view::counts(&store.conn, &[1]).unwrap());
-            if !store.count_projection_step().unwrap() {
-                break;
-            }
-            pages += 1;
-            assert!(pages <= 12);
-            if pages == 2 {
-                drop(store);
-                store = crate::store::Store::open(&path).unwrap();
-            }
-        }
-        assert!(
-            store
-                .conn
-                .query_row("SELECT published=seq FROM rail_count_v1_state", [], |r| {
-                    r.get::<_, bool>(0)
-                })
-                .unwrap()
-        );
-        pages
-    }
-    let small = pages(0);
-    let large = pages(1024);
+    let small = inbox_repair_pages(0);
+    let large = inbox_repair_pages(1024);
     eprintln!("teach_count_repair inbox=38 archive=0 pages={small} archive=1024 pages={large}");
     assert_eq!(small, large);
 }

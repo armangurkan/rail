@@ -37,7 +37,7 @@ pub(super) fn repair_counts(c: &Connection) -> Option<&'static str> {
              AND +t.account_id IN (SELECT value FROM json_each(?1)) AND {}",
             super::super::inbox_eligible_point_sql()
         );
-        super::super::aggregate_counts_sql(&scope, clauses)
+        super::super::counts::aggregate_counts_sql(&scope, clauses)
     }))
 }
 

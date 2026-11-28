@@ -88,20 +88,7 @@ pub(super) fn remember(
     let previous: Option<i64> = conn.prepare_cached(
         "SELECT ordinal FROM split_personal_examples WHERE thread_id=?1 AND split_id=?2 AND account_id=?3")?
         .query_row(params![thread,split,account], |r| r.get(0)).optional()?;
-    let features = if let Some(feedback) = feedback {
-        Some(feedback.features.clone())
-    } else if request.learn_similar
-        && conn
-            .prepare_cached(
-                "SELECT 1 FROM split_definitions WHERE id=?1 AND enabled=1 AND question_hash<>''",
-            )?
-            .exists([&split])?
-    {
-        bounded_input(conn, &request.thread)?
-            .and_then(|input| personalization::extract(&input.canonical))
-    } else {
-        None
-    };
+    let features = lesson_features(conn, request, &split, feedback)?;
     // The selected Undo CAS admits only the latest rules revision. Its previous
     // example or the displaced oldest example share one compact, expiring slot.
     conn.execute("DELETE FROM split_personal_undo", [])?;
@@ -111,19 +98,7 @@ pub(super) fn remember(
         oldest_at_capacity(conn, account, &split)?
     };
     if let Some(ordinal) = displaced {
-        let (previous_bytes, previous_sign, previous_shown): (Vec<u8>, i64, Option<i64>) = conn
-            .query_row(
-                "SELECT features,decision,shown FROM split_personal_examples WHERE ordinal=?1",
-                [ordinal],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-        let fingerprint = Sha256::digest(&previous_bytes);
-        conn.execute(
-            "INSERT INTO split_personal_undo(id,token,thread_id,split_id,account_id,ordinal,decision,fingerprint,used,shown,fact)
-            SELECT 1,?1,thread_id,split_id,account_id,ordinal,decision,?3,used,shown,fact
-            FROM split_personal_examples WHERE ordinal=?2",
-            params![token.to_string(), ordinal, &fingerprint[..]],
-        )?;
+        let (previous_bytes, previous_sign, previous_shown) = backup_example(conn, ordinal, token)?;
         if previous == Some(ordinal)
             && previous_sign == sign(request.decision)
             && previous_shown == feedback.map(|f| sign(f.shown))
@@ -145,6 +120,50 @@ pub(super) fn remember(
                 feedback.map(|f| f.fact.key())])?;
     }
     Ok(())
+}
+
+fn lesson_features(
+    conn: &Connection,
+    request: &SplitTeachApplyRequest,
+    split: &str,
+    feedback: Option<&super::reward::Captured>,
+) -> StoreResult<Option<Features>> {
+    if let Some(feedback) = feedback {
+        return Ok(Some(feedback.features.clone()));
+    }
+    if request.learn_similar
+        && conn
+            .prepare_cached(
+                "SELECT 1 FROM split_definitions WHERE id=?1 AND enabled=1 AND question_hash<>''",
+            )?
+            .exists([split])?
+    {
+        Ok(bounded_input(conn, &request.thread)?
+            .and_then(|input| personalization::extract(&input.canonical)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn backup_example(
+    conn: &Connection,
+    ordinal: i64,
+    token: UndoToken,
+) -> StoreResult<(Vec<u8>, i64, Option<i64>)> {
+    let (previous_bytes, previous_sign, previous_shown): (Vec<u8>, i64, Option<i64>) = conn
+        .query_row(
+            "SELECT features,decision,shown FROM split_personal_examples WHERE ordinal=?1",
+            [ordinal],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+    let fingerprint = Sha256::digest(&previous_bytes);
+    conn.execute(
+            "INSERT INTO split_personal_undo(id,token,thread_id,split_id,account_id,ordinal,decision,fingerprint,used,shown,fact)
+            SELECT 1,?1,thread_id,split_id,account_id,ordinal,decision,?3,used,shown,fact
+            FROM split_personal_examples WHERE ordinal=?2",
+            params![token.to_string(), ordinal, &fingerprint[..]],
+        )?;
+    Ok((previous_bytes, previous_sign, previous_shown))
 }
 
 fn oldest_at_capacity(conn: &Connection, account: i64, split: &str) -> StoreResult<Option<i64>> {
@@ -353,51 +372,67 @@ pub(super) fn classify(
     )?
     .execute([thread.thread_id])?;
     for (split, criterion) in scopes {
-        let mut statement = conn.prepare_cached(
+        if let Some((choice, ordinal)) = classify_scope(conn, thread, &split, &criterion, &query)? {
+            apply_scope_choice(conn, thread, &split, choice, ordinal)?;
+        }
+    }
+    Ok(())
+}
+
+fn classify_scope(
+    conn: &Connection,
+    thread: &ThreadRef,
+    split: &str,
+    criterion: &str,
+    query: &Features,
+) -> StoreResult<Option<(RuleDecision, i64)>> {
+    let mut statement = conn.prepare_cached(
             "SELECT decision,features,ordinal FROM split_personal_examples
             WHERE account_id=?1 AND split_id=?2 AND thread_id<>?3 AND shown IS NULL ORDER BY ordinal DESC LIMIT 128",
         )?;
-        let mut records = statement.query(params![thread.account_id, split, thread.thread_id])?;
-        let mut examples = Vec::new();
-        let mut ordinals = Vec::new();
-        let mut known = true;
-        while let Some(record) = records.next()? {
-            let bytes = record
-                .get_ref(1)?
-                .as_blob()
-                .map_err(|_| SplitStoreError::InvalidInput)?;
-            let Some(features) = Features::decode(bytes) else {
-                known = false;
-                break;
-            };
-            examples.push((decision(record.get(0)?)?, features));
-            ordinals.push(record.get::<_, i64>(2)?);
-        }
-        if known
-            && let Some((choice, index)) = personalization::decide_for_criterion_with_witness(
-                &query,
-                &examples,
-                &criterion,
-                &thread.account_address,
-            )
-        {
-            conn.prepare_cached(
-                "UPDATE split_memberships SET personal_revision=?3,reward_version=NULL,
+    let mut records = statement.query(params![thread.account_id, split, thread.thread_id])?;
+    let mut examples = Vec::new();
+    let mut ordinals = Vec::new();
+    while let Some(record) = records.next()? {
+        let bytes = record
+            .get_ref(1)?
+            .as_blob()
+            .map_err(|_| SplitStoreError::InvalidInput)?;
+        let Some(features) = Features::decode(bytes) else {
+            return Ok(None);
+        };
+        examples.push((decision(record.get(0)?)?, features));
+        ordinals.push(record.get::<_, i64>(2)?);
+    }
+    Ok(personalization::decide_for_criterion_with_witness(
+        query,
+        &examples,
+        criterion,
+        &thread.account_address,
+    )
+    .map(|(choice, index)| (choice, ordinals[index])))
+}
+
+fn apply_scope_choice(
+    conn: &Connection,
+    thread: &ThreadRef,
+    split: &str,
+    choice: RuleDecision,
+    ordinal: i64,
+) -> StoreResult<()> {
+    conn.prepare_cached(
+        "UPDATE split_memberships SET personal_revision=?3,reward_version=NULL,
                 personal_opposition=(SELECT CASE WHEN ?3>0 THEN last_exclude ELSE last_include END
                  FROM split_personal_scopes WHERE account_id=?4 AND split_id=?2)
                 WHERE thread_id=?1 AND split_id=?2",
-            )?
-            .execute(params![
-                thread.thread_id,
-                split,
-                sign(choice) * ordinals[index],
-                thread.account_id
-            ])?;
-            conn.prepare_cached(
-                "UPDATE split_personal_examples SET used=1 WHERE ordinal=?1 AND used=0",
-            )?
-            .execute([ordinals[index]])?;
-        }
-    }
+    )?
+    .execute(params![
+        thread.thread_id,
+        split,
+        sign(choice) * ordinal,
+        thread.account_id
+    ])?;
+    conn.prepare_cached("UPDATE split_personal_examples SET used=1 WHERE ordinal=?1 AND used=0")?
+        .execute([ordinal])?;
     Ok(())
 }

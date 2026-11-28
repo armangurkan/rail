@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::{TOTALS, budget_only_update, read_sql, shape, state};
 use crate::store::Store;
@@ -102,6 +102,24 @@ fn split_budget_upgrade_preserves_published_counts_and_spent_requests() {
             .is_err()
     );
 
+    assert_only_budget_changes_preserve_counts(&mut conn);
+    drop(conn);
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(read_sql(reopened.conn()), Some(TOTALS));
+    assert_eq!(
+        reopened
+            .conn()
+            .query_row(
+                "SELECT daily_request_limit,requests_started FROM split_runtime,split_budget",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap(),
+        (0, 27)
+    );
+}
+
+fn assert_only_budget_changes_preserve_counts(conn: &mut Connection) {
     let tx = conn.transaction().unwrap();
     budget_only_update(&tx, || {
         tx.execute(
@@ -122,20 +140,6 @@ fn split_budget_upgrade_preserves_published_counts_and_spent_requests() {
     .unwrap();
     assert!(read_sql(&tx).is_none());
     tx.rollback().unwrap();
-    drop(conn);
-    let reopened = Store::open(&path).unwrap();
-    assert_eq!(read_sql(reopened.conn()), Some(TOTALS));
-    assert_eq!(
-        reopened
-            .conn()
-            .query_row(
-                "SELECT daily_request_limit,requests_started FROM split_runtime,split_budget",
-                [],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .unwrap(),
-        (0, 27)
-    );
 }
 
 #[test]
@@ -147,6 +151,30 @@ fn split_budget_upgrade_keeps_the_longest_current_provider_wait() {
     let now: i64 = conn
         .query_row("SELECT unixepoch()", [], |row| row.get(0))
         .unwrap();
+    seed_provider_retries(conn, now);
+    drop(old);
+    let migrated = Store::open(&path).unwrap();
+    let deadline: Option<i64> = migrated
+        .conn()
+        .query_row(
+            "SELECT provider_retry_after FROM split_runtime WHERE singleton=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(deadline, Some(now + 600));
+    let recovery: (i64, Option<String>) = migrated
+        .conn()
+        .query_row(
+            "SELECT retry_at,probe_lease_id FROM split_provider_recovery",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(recovery, (now + 1800, None));
+}
+
+fn seed_provider_retries(conn: &Connection, now: i64) {
     for (thread, generation, reason, delay) in [
         (3, 0, "rate_limited", 600),
         (4, 0, "rate_limited", 300),
@@ -168,26 +196,6 @@ fn split_budget_upgrade_keeps_the_longest_current_provider_wait() {
         )
         .unwrap();
     }
-    drop(old);
-    let migrated = Store::open(&path).unwrap();
-    let deadline: Option<i64> = migrated
-        .conn()
-        .query_row(
-            "SELECT provider_retry_after FROM split_runtime WHERE singleton=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(deadline, Some(now + 600));
-    let recovery: (i64, Option<String>) = migrated
-        .conn()
-        .query_row(
-            "SELECT retry_at,probe_lease_id FROM split_provider_recovery",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(recovery, (now + 1800, None));
 }
 
 #[test]
@@ -245,6 +253,13 @@ fn split_budget_upgrade_preserves_scan_cursor_and_pending_count_deltas() {
     assert_eq!(read_sql(store.conn()), Some(TOTALS));
 
     let mut conn = store.into_connection();
+    commit_budget_change_with_pending_delta(&mut conn);
+    let mut store = Store::attached(conn);
+    assert!((0..4).any(|_| !store.count_projection_step().unwrap()));
+    assert_eq!(read_sql(store.conn()), Some(TOTALS));
+}
+
+fn commit_budget_change_with_pending_delta(conn: &mut Connection) {
     let tx = conn.transaction().unwrap();
     tx.execute("DELETE FROM message_folders WHERE message_id=1", [])
         .unwrap();
@@ -265,7 +280,4 @@ fn split_budget_upgrade_preserves_scan_cursor_and_pending_count_deltas() {
         1
     );
     tx.commit().unwrap();
-    let mut store = Store::attached(conn);
-    assert!((0..4).any(|_| !store.count_projection_step().unwrap()));
-    assert_eq!(read_sql(store.conn()), Some(TOTALS));
 }

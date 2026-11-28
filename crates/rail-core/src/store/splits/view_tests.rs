@@ -2,9 +2,12 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
 
+use super::counts::{CountPhase, counts_sql, counts_with_phase, sparse_inbox};
 use super::*;
+use crate::ops::splits::SplitCounts;
 use crate::splits::*;
 use crate::store::Store;
+use crate::store::splits::common::snapshot_read;
 
 #[path = "view_prediction_probe_tests.rs"]
 mod prediction_probe;
@@ -197,16 +200,7 @@ fn split_projection_manual_partial_match_counts_unsorted_change_only_when_visibl
     // Another removing split already hides it from Unsorted: changing this source has no effect.
     conn.execute("UPDATE split_definitions SET remove_from_unsorted=1", [])
         .unwrap();
-    save_choice(
-        &conn,
-        &choice(
-            &conn,
-            1,
-            config.definitions[1].id,
-            SplitScope::Conversation,
-            Some(RuleDecision::Include),
-        ),
-    );
+    save_conversation_choice(&conn, config.definitions[1].id, RuleDecision::Include);
     let (affected, _) = route_effects(&conn, &[1], &selected, None, Some(split), &overlay).unwrap();
     assert_eq!(affected, 0);
 }
@@ -473,6 +467,10 @@ fn split_projection_filter_terms_match_one_message_and_dates_use_utc() {
         resolve_thread(&conn, 1, &[]).unwrap()[&split].kind,
         ResolutionKind::Included
     );
+    assert_utc_date_boundary(&conn, split);
+}
+
+fn assert_utc_date_boundary(conn: &Connection, split: SplitId) {
     conn.execute(
         "UPDATE split_definitions SET filter='after:2023-11-15'
         WHERE id=?1",
@@ -485,7 +483,7 @@ fn split_projection_filter_terms_match_one_message_and_dates_use_utc() {
     )
     .unwrap();
     assert_eq!(
-        resolve_thread(&conn, 1, &[]).unwrap()[&split].kind,
+        resolve_thread(conn, 1, &[]).unwrap()[&split].kind,
         ResolutionKind::Excluded
     );
     conn.execute(
@@ -494,14 +492,12 @@ fn split_projection_filter_terms_match_one_message_and_dates_use_utc() {
     )
     .unwrap();
     assert_eq!(
-        resolve_thread(&conn, 1, &[]).unwrap()[&split].kind,
+        resolve_thread(conn, 1, &[]).unwrap()[&split].kind,
         ResolutionKind::Included
     );
 }
 
-#[test]
-fn split_projection_duplicates_consent_snooze_and_retained_rows_do_not_grant_membership() {
-    let (conn, config) = fixture();
+fn assert_duplicate_folder_counts_once(conn: &Connection) {
     conn.execute(
         "INSERT INTO folders(id,account_id,remote_id,name,kind)
         VALUES(4,1,'inbox-2','Inbox 2','inbox')",
@@ -527,6 +523,12 @@ fn split_projection_duplicates_consent_snooze_and_retained_rows_do_not_grant_mem
         count, 3,
         "duplicate folder joins must not multiply conversations"
     );
+}
+
+#[test]
+fn split_projection_duplicates_consent_snooze_and_retained_rows_do_not_grant_membership() {
+    let (conn, config) = fixture();
+    assert_duplicate_folder_counts_once(&conn);
     assert!(eligible_thread(&conn, 1).unwrap());
     conn.execute("DELETE FROM split_accounts WHERE account_id=1", [])
         .unwrap();
@@ -628,39 +630,34 @@ fn split_projection_reproject_uses_outer_transaction_and_leaves_counters_to_call
     assert_eq!(projected, ("included".into(), "jev".into(), true));
 }
 
+fn save_conversation_choice(conn: &Connection, split: SplitId, decision: RuleDecision) {
+    save_choice(
+        conn,
+        &choice(conn, 1, split, SplitScope::Conversation, Some(decision)),
+    );
+}
+
+fn move_choices(
+    conn: &Connection,
+    source: SplitId,
+    destination: SplitId,
+    scope: SplitScope,
+) -> [RuleChange; 2] {
+    [
+        choice(conn, 1, source, scope, Some(RuleDecision::Exclude)),
+        choice(conn, 1, destination, scope, Some(RuleDecision::Include)),
+    ]
+}
+
 #[test]
 fn split_projection_preview_distinct_changed_count_and_specific_selected_outcome_are_readonly() {
     let (conn, config) = fixture();
     let source = config.definitions[0].id;
     let destination = config.definitions[1].id;
     for split in [source, destination] {
-        save_choice(
-            &conn,
-            &choice(
-                &conn,
-                1,
-                split,
-                SplitScope::Conversation,
-                Some(RuleDecision::Exclude),
-            ),
-        );
+        save_conversation_choice(&conn, split, RuleDecision::Exclude);
     }
-    let overlay = [
-        choice(
-            &conn,
-            1,
-            source,
-            SplitScope::Sender,
-            Some(RuleDecision::Exclude),
-        ),
-        choice(
-            &conn,
-            1,
-            destination,
-            SplitScope::Sender,
-            Some(RuleDecision::Include),
-        ),
-    ];
+    let overlay = move_choices(&conn, source, destination, SplitScope::Sender);
     let selected = vec![thread_ref(&conn, 1).unwrap().unwrap()];
     let before = dump(&conn);
     let changes = conn.total_changes();
@@ -704,32 +701,8 @@ fn split_projection_two_changed_split_rows_count_once_and_idempotent_choices_cou
     let (conn, config) = fixture();
     let source = config.definitions[0].id;
     let destination = config.definitions[1].id;
-    save_choice(
-        &conn,
-        &choice(
-            &conn,
-            1,
-            source,
-            SplitScope::Conversation,
-            Some(RuleDecision::Include),
-        ),
-    );
-    let overlay = [
-        choice(
-            &conn,
-            1,
-            source,
-            SplitScope::Conversation,
-            Some(RuleDecision::Exclude),
-        ),
-        choice(
-            &conn,
-            1,
-            destination,
-            SplitScope::Conversation,
-            Some(RuleDecision::Include),
-        ),
-    ];
+    save_conversation_choice(&conn, source, RuleDecision::Include);
+    let overlay = move_choices(&conn, source, destination, SplitScope::Conversation);
     let selected = vec![thread_ref(&conn, 1).unwrap().unwrap()];
     let effects = route_effects(
         &conn,

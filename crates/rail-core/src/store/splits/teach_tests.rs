@@ -15,6 +15,12 @@ mod personal;
 #[path = "teach_tests/reward.rs"]
 mod reward_learning;
 
+fn reopen_db(dir: &tempfile::TempDir) -> Connection {
+    crate::store::Store::open(&dir.path().join("db"))
+        .unwrap()
+        .into_connection()
+}
+
 fn read_request(conn: &Connection, snapshot: &SplitSnapshot, id: i64) -> SplitTeachReadRequest {
     SplitTeachReadRequest {
         thread: thread_ref(conn, id).unwrap().unwrap(),
@@ -49,20 +55,23 @@ fn undo_choice(
     }
 }
 
+fn route_by_sender_and_domain(conn: &mut Connection, snapshot: &SplitSnapshot) {
+    let input = prepared(conn, 1);
+    write(conn, |tx| prepare(tx, &input));
+    let mut sender = request(conn, snapshot, &[1]);
+    sender.scope = SplitScope::Sender;
+    sender.source_split_id = None;
+    write(conn, |tx| route(tx, &sender, 1));
+    let mut domain = request(conn, snapshot, &[1]);
+    domain.scope = SplitScope::Domain;
+    domain.destination_split_id = None;
+    write(conn, |tx| route(tx, &domain, 2));
+}
+
 #[test]
 fn selected_unscanned_thread_derives_sender_and_domain_without_writes() {
     let (mut conn, mut snapshot) = fixture();
-    let input = prepared(&conn, 1);
-    write(&mut conn, |tx| prepare(tx, &input));
-    let mut sender = request(&conn, &snapshot, &[1]);
-    sender.scope = SplitScope::Sender;
-    sender.source_split_id = None;
-    write(&mut conn, |tx| route(tx, &sender, 1));
-    let mut domain = request(&conn, &snapshot, &[1]);
-    domain.scope = SplitScope::Domain;
-    domain.destination_split_id = None;
-    write(&mut conn, |tx| route(tx, &domain, 2));
-
+    route_by_sender_and_domain(&mut conn, &snapshot);
     seed(&conn, 1, 3);
     snapshot.revision = ConfigRevision::from_bytes(b"unscanned-anchor");
     write(&mut conn, |tx| begin_reconcile(tx, &snapshot));
@@ -74,22 +83,12 @@ fn selected_unscanned_thread_derives_sender_and_domain_without_writes() {
     assert_eq!(dump(&conn), before);
     let first = snapshot.definitions[0].id;
     let second = snapshot.definitions[1].id;
-    assert_eq!(
-        authority.rules.resolutions[&first].source,
-        ResolutionSource::Domain
-    );
-    assert_eq!(
-        authority.rules.resolutions[&first].kind,
-        ResolutionKind::Excluded
-    );
-    assert_eq!(
-        authority.rules.resolutions[&second].source,
-        ResolutionSource::Sender
-    );
-    assert_eq!(
-        authority.rules.resolutions[&second].kind,
-        ResolutionKind::Included
-    );
+    let domain = &authority.rules.resolutions[&first];
+    assert_eq!(domain.source, ResolutionSource::Domain);
+    assert_eq!(domain.kind, ResolutionKind::Excluded);
+    let sender = &authority.rules.resolutions[&second];
+    assert_eq!(sender.source, ResolutionSource::Sender);
+    assert_eq!(sender.kind, ResolutionKind::Included);
     assert_eq!(authority.rules.applicable_rules.len(), 2);
     assert_eq!(
         authority.rules.routing_sender.unwrap().address,
@@ -150,20 +149,52 @@ fn selected_rejects_legacy_tokens_and_general_undo_cannot_redeem_selected_origin
     assert_eq!(dump(&conn), before);
 
     // Even a caller who supplies the new global revision cannot redeem an older selected action.
-    let outside = request(&conn, &snapshot, &[2]);
-    let latest = write(&mut conn, |tx| route(tx, &outside, 4));
+    assert_superseded_undo_conflicts(&mut conn, &snapshot, reversal);
+}
+
+fn assert_superseded_undo_conflicts(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    reversal: SplitTeachUndoRequest,
+) {
+    let outside = request(conn, snapshot, &[2]);
+    let latest = write(conn, |tx| route(tx, &outside, 4));
     let forged = SplitTeachUndoRequest {
         expected_rules_revision: latest.rules_revision,
         ..reversal
     };
-    let before = dump(&conn);
+    let before = dump(conn);
     let tx = conn.transaction().unwrap();
     assert!(matches!(
         rules::teach_undo(&tx, &forged, 5),
         Err(SplitStoreError::UndoConflict)
     ));
     tx.commit().unwrap();
-    assert_eq!(dump(&conn), before);
+    assert_eq!(dump(conn), before);
+}
+
+fn retire_and_readd_filter(
+    conn: &mut Connection,
+    original: &SplitSnapshot,
+    read: &SplitTeachReadRequest,
+) {
+    let split = original.definitions[0].id;
+    let mut retired = original.clone();
+    retired.definitions.remove(0);
+    retired.revision = ConfigRevision::from_bytes(b"without-local");
+    write(conn, |tx| begin_reconcile(tx, &retired));
+    // Reintroducing an ID before its old rows are purged cannot resurrect them.
+    write(conn, |tx| begin_reconcile(tx, original));
+    let pending = teach_read(conn, read).unwrap();
+    assert!(!pending.rules.resolutions.contains_key(&split));
+    assert!(
+        !pending
+            .rules
+            .applicable_rules
+            .iter()
+            .any(|rule| rule.split_id == split)
+    );
+    write(conn, |tx| reconcile(tx, original));
 }
 
 #[test]
@@ -175,25 +206,9 @@ fn selected_rebuild_uuid_fences_retired_and_readded_filter_at_identical_config_a
     write(&mut conn, |tx| reconcile(tx, &original));
     let read = read_request(&conn, &original, 1);
     let authority = teach_read(&conn, &read).unwrap();
-    let split = original.definitions[0].id;
-    let change = choice(&authority, split);
+    let change = choice(&authority, original.definitions[0].id);
     let chosen = write(&mut conn, |tx| rules::teach_apply(tx, &change, 6));
-    let mut retired = original.clone();
-    retired.definitions.remove(0);
-    retired.revision = ConfigRevision::from_bytes(b"without-local");
-    write(&mut conn, |tx| begin_reconcile(tx, &retired));
-    // Reintroducing an ID before its old rows are purged cannot resurrect them.
-    write(&mut conn, |tx| begin_reconcile(tx, &original));
-    let pending = teach_read(&conn, &read).unwrap();
-    assert!(!pending.rules.resolutions.contains_key(&split));
-    assert!(
-        !pending
-            .rules
-            .applicable_rules
-            .iter()
-            .any(|rule| rule.split_id == split)
-    );
-    write(&mut conn, |tx| reconcile(tx, &original));
+    retire_and_readd_filter(&mut conn, &original, &read);
     let authority = teach_read(&conn, &read).unwrap();
     assert_eq!(authority.epoch.generation, change.expected_epoch.generation);
     assert_ne!(authority.epoch.rebuild_id, change.expected_epoch.rebuild_id);
@@ -224,6 +239,33 @@ fn selected_rebuild_uuid_fences_retired_and_readded_filter_at_identical_config_a
     assert_eq!(dump(&conn), before);
 }
 
+fn invalidate_selected_authority(conn: &mut Connection, snapshot: &mut SplitSnapshot, cause: &str) {
+    match cause {
+        "off" => snapshot.enabled = false,
+        "unconsented" => snapshot.consented_accounts = vec![2],
+        "invalid setup" => snapshot.setup = None,
+        "suspended" => {
+            write(conn, lifecycle::suspend_projection);
+        }
+        "archived" => {
+            conn.execute("DELETE FROM message_folders WHERE message_id=1", [])
+                .unwrap();
+        }
+        "new incarnation" => {
+            conn.execute(
+                "UPDATE split_thread_state SET incarnation=?1 WHERE thread_id=1",
+                [uuid::Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        }
+        _ => panic!("unknown authority change: {cause}"),
+    }
+    if ["off", "unconsented", "invalid setup"].contains(&cause) {
+        snapshot.revision = ConfigRevision::from_bytes(cause.as_bytes());
+        write(conn, |tx| begin_reconcile(tx, snapshot));
+    }
+}
+
 #[test]
 fn selected_authority_rejects_off_suspension_revocation_archive_and_identity_drift_atomically() {
     for cause in [
@@ -240,29 +282,7 @@ fn selected_authority_rejects_off_suspension_revocation_archive_and_identity_dri
         let change = choice(&authority, snapshot.definitions[0].id);
         let chosen = write(&mut conn, |tx| rules::teach_apply(tx, &change, 5));
         let mut reversal = undo_choice(&change, &chosen);
-        match cause {
-            "off" => snapshot.enabled = false,
-            "unconsented" => snapshot.consented_accounts = vec![2],
-            "invalid setup" => snapshot.setup = None,
-            "suspended" => {
-                write(&mut conn, lifecycle::suspend_projection);
-            }
-            "archived" => {
-                conn.execute("DELETE FROM message_folders WHERE message_id=1", [])
-                    .unwrap();
-            }
-            _ => {
-                conn.execute(
-                    "UPDATE split_thread_state SET incarnation=?1 WHERE thread_id=1",
-                    [uuid::Uuid::new_v4().to_string()],
-                )
-                .unwrap();
-            }
-        }
-        if ["off", "unconsented", "invalid setup"].contains(&cause) {
-            snapshot.revision = ConfigRevision::from_bytes(cause.as_bytes());
-            write(&mut conn, |tx| begin_reconcile(tx, &snapshot));
-        }
+        invalidate_selected_authority(&mut conn, &mut snapshot, cause);
         let current_read = SplitTeachReadRequest {
             expected_revision: snapshot.revision.clone(),
             ..read

@@ -1,11 +1,43 @@
 use super::*;
-use crate::store::Store;
+
+fn assert_retargeted_requests_conflict(
+    tx: &rusqlite::Transaction<'_>,
+    thread: ThreadRef,
+    read: &SplitTeachReadRequest,
+    change: &SplitTeachApplyRequest,
+    reversal: &SplitTeachUndoRequest,
+) {
+    let stale_read = SplitTeachReadRequest {
+        thread: thread.clone(),
+        ..read.clone()
+    };
+    let stale_write = SplitTeachApplyRequest {
+        thread: thread.clone(),
+        ..change.clone()
+    };
+    let stale_undo = SplitTeachUndoRequest {
+        thread,
+        ..reversal.clone()
+    };
+    assert!(matches!(
+        teach_read(tx, &stale_read),
+        Err(SplitStoreError::Conflict)
+    ));
+    assert!(matches!(
+        rules::teach_apply(tx, &stale_write, 4),
+        Err(SplitStoreError::Conflict)
+    ));
+    assert!(matches!(
+        rules::teach_undo(tx, &stale_undo, 4),
+        Err(SplitStoreError::Conflict)
+    ));
+}
 
 #[test]
 fn selected_checked_identity_and_rule_cas_reject_retargeting_without_writes() {
     let (mut conn, snapshot) = fixture();
     let read = read_request(&conn, &snapshot, 1);
-    let change = choice(
+    let mut change = choice(
         &teach_read(&conn, &read).unwrap(),
         snapshot.definitions[0].id,
     );
@@ -17,6 +49,7 @@ fn selected_checked_identity_and_rule_cas_reject_retargeting_without_writes() {
         rules::teach_apply(&tx, &change, 4),
         Err(SplitStoreError::Conflict)
     ));
+    change.expected_rules_revision = chosen.rules_revision;
     for thread in [
         ThreadRef {
             account_id: 2,
@@ -35,31 +68,7 @@ fn selected_checked_identity_and_rule_cas_reject_retargeting_without_writes() {
             ..read.thread.clone()
         },
     ] {
-        let stale_read = SplitTeachReadRequest {
-            thread: thread.clone(),
-            ..read.clone()
-        };
-        let stale_write = SplitTeachApplyRequest {
-            thread: thread.clone(),
-            expected_rules_revision: chosen.rules_revision,
-            ..change.clone()
-        };
-        let stale_undo = SplitTeachUndoRequest {
-            thread,
-            ..reversal.clone()
-        };
-        assert!(matches!(
-            teach_read(&tx, &stale_read),
-            Err(SplitStoreError::Conflict)
-        ));
-        assert!(matches!(
-            rules::teach_apply(&tx, &stale_write, 4),
-            Err(SplitStoreError::Conflict)
-        ));
-        assert!(matches!(
-            rules::teach_undo(&tx, &stale_undo, 4),
-            Err(SplitStoreError::Conflict)
-        ));
+        assert_retargeted_requests_conflict(&tx, thread, &read, &change, &reversal);
     }
     let other = SplitTeachUndoRequest {
         thread: thread_ref(&tx, 2).unwrap().unwrap(),
@@ -109,9 +118,7 @@ fn selected_apply_exclude_and_undo_after_dirty_drain_survive_restart_and_publica
     );
     assert_eq!(kinds(&conn, 1)[&split.to_string()], "excluded");
     drop(conn);
-    let mut conn = Store::open(&dir.path().join("db"))
-        .unwrap()
-        .into_connection();
+    let mut conn = reopen_db(&dir);
     let resumed = write(&mut conn, |tx| begin_reconcile(tx, &snap));
     assert_eq!(resumed.token, progress.token);
     assert!(write(&mut conn, |tx| finish_reconcile(tx, &resumed.token)).is_none());
@@ -125,28 +132,32 @@ fn selected_apply_exclude_and_undo_after_dirty_drain_survive_restart_and_publica
     assert_eq!(dispatch_status(&conn, 12).unwrap().requests_started, 0);
 }
 
+fn publish_invoice_prediction(conn: &mut Connection, snap: &SplitSnapshot) {
+    conn.execute(
+        "UPDATE messages SET subject='invoice' WHERE id IN (1,2)",
+        [],
+    )
+    .unwrap();
+    write(conn, |tx| reconcile(tx, snap));
+    let claimed = lease(conn, snap, 1, 1);
+    reserved(write(conn, |tx| {
+        reserve_request(tx, &claimed.lease, "1970-01-01", 1)
+    }));
+    assert!(write(conn, |tx| complete(
+        tx,
+        &claimed.lease,
+        &answers(snap),
+        2
+    )));
+}
+
 #[test]
 fn selected_dirty_input_and_full_text_filter_use_only_current_selected_messages() {
     let (mut conn, mut snap) = fixture();
     let split = snap.definitions[0].id;
     snap.definitions[0].filter = "invoice is:unread".into();
     snap.revision = ConfigRevision::from_bytes(b"selected-word-filter");
-    conn.execute(
-        "UPDATE messages SET subject='invoice' WHERE id IN (1,2)",
-        [],
-    )
-    .unwrap();
-    write(&mut conn, |tx| reconcile(tx, &snap));
-    let claimed = lease(&mut conn, &snap, 1, 1);
-    reserved(write(&mut conn, |tx| {
-        reserve_request(tx, &claimed.lease, "1970-01-01", 1)
-    }));
-    assert!(write(&mut conn, |tx| complete(
-        tx,
-        &claimed.lease,
-        &answers(&snap),
-        2
-    )));
+    publish_invoice_prediction(&mut conn, &snap);
     assert_eq!(kinds(&conn, 1)[&split.to_string()], "included");
     snap.definitions[0].name = "New name".into();
     snap.revision = ConfigRevision::from_bytes(b"selected-dirty");

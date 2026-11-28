@@ -172,72 +172,19 @@ fn claim_inner(
     now: i64,
     template: &QuestionTemplate,
 ) -> StoreResult<Option<ClaimedEvaluation>> {
-    if !prepared_current(tx, input)?
-        || !view::eligible_thread(tx, input.thread.thread_id)?
-        || super::status::pause(tx)?.is_some()
-    {
-        return Ok(None);
-    }
-    let state = runtime(tx)?;
-    if state.model != request.model
-        || request.state != input.canonical.state
-        || serde_json::to_vec(request)?.len() > 60 * 1024
-    {
-        return Err(SplitStoreError::InvalidInput);
-    }
-    let Some(existing) = job(tx, input.thread.thread_id)? else {
+    let Some((state, existing)) = claimable_job(tx, input, request)? else {
         return Ok(None);
     };
-    if existing.suspended {
-        return Ok(None);
-    }
     let (mut request, questions) = pending_request(tx, input.thread.thread_id, request, template)?;
     if questions.is_empty() {
         return Ok(None);
     }
     let encoded = serde_json::to_string(&questions)?;
-    let same = existing.input_hash.as_deref() == Some(input.canonical.hash.as_str())
-        && existing.questions == encoded;
-    let attempts = if same { existing.attempts } else { 0 };
-    if attempts >= 3 {
-        if existing.state != "error"
-            && (existing.state != "leased"
-                || existing.lease_until.is_some_and(|until| until <= now))
-        {
-            tx.execute(
-                "UPDATE split_jobs SET state='error',lease_id=NULL,lease_until=NULL,
-                request_reserved=0,generation=?2,error_code='evaluation_failed' WHERE thread_id=?1",
-                params![input.thread.thread_id, state.generation.0],
-            )?;
-            view::reproject(tx, &[input.thread.thread_id])?;
-            bump_view(tx)?;
-        }
+    let Some(attempts) = claim_attempt(tx, input, &existing, &encoded, state.generation, now)?
+    else {
         return Ok(None);
-    }
-    if existing.due > now
-        || (existing.state == "error" && same)
-        || (existing.state == "leased" && existing.lease_until.is_some_and(|until| until > now))
-    {
-        return Ok(None);
-    }
-    let inflight: i64 = tx.query_row(
-        "SELECT count(*) FROM split_jobs WHERE state='leased' AND lease_until>?1",
-        [now],
-        |r| r.get(0),
-    )?;
-    if inflight >= 2 {
-        return Ok(None);
-    }
-    // Only enrich an already-scheduled, consented evaluation. A Teach action,
-    // background review or cache miss never creates an additional provider job.
-    request.collect_mail_evidence = request.questions.len() < 20
-        && input.canonical.completeness.is_complete()
-        && request.state["messages"]
-            .as_array()
-            .and_then(|m| m.last())
-            .and_then(|m| m["direction"].as_str())
-            == Some("received")
-        && super::mail_evidence::cached(tx, &input.thread)?.is_none();
+    };
+    request.collect_mail_evidence = needs_mail_evidence(tx, &request, input)?;
     let lease_until = now.checked_add(45).ok_or(SplitStoreError::InvalidInput)?;
     let lease = LeaseToken {
         thread: input.thread.clone(),
@@ -259,6 +206,93 @@ fn claim_inner(
         lease_until,
         attempt: attempts + 1,
     }))
+}
+
+fn claimable_job(
+    tx: &Transaction<'_>,
+    input: &PreparedInput,
+    request: &EvaluationRequest,
+) -> StoreResult<Option<(super::RuntimeState, Job)>> {
+    if !prepared_current(tx, input)?
+        || !view::eligible_thread(tx, input.thread.thread_id)?
+        || super::status::pause(tx)?.is_some()
+    {
+        return Ok(None);
+    }
+    let state = runtime(tx)?;
+    if state.model != request.model
+        || request.state != input.canonical.state
+        || serde_json::to_vec(request)?.len() > 60 * 1024
+    {
+        return Err(SplitStoreError::InvalidInput);
+    }
+    let Some(existing) = job(tx, input.thread.thread_id)? else {
+        return Ok(None);
+    };
+    if existing.suspended {
+        return Ok(None);
+    }
+    Ok(Some((state, existing)))
+}
+
+fn claim_attempt(
+    tx: &Transaction<'_>,
+    input: &PreparedInput,
+    existing: &Job,
+    encoded: &str,
+    generation: RuntimeGeneration,
+    now: i64,
+) -> StoreResult<Option<u32>> {
+    let same = existing.input_hash.as_deref() == Some(input.canonical.hash.as_str())
+        && existing.questions == encoded;
+    let attempts = if same { existing.attempts } else { 0 };
+    if attempts >= 3 {
+        if existing.state != "error"
+            && (existing.state != "leased"
+                || existing.lease_until.is_some_and(|until| until <= now))
+        {
+            tx.execute(
+                "UPDATE split_jobs SET state='error',lease_id=NULL,lease_until=NULL,
+                request_reserved=0,generation=?2,error_code='evaluation_failed' WHERE thread_id=?1",
+                params![input.thread.thread_id, generation.0],
+            )?;
+            view::reproject(tx, &[input.thread.thread_id])?;
+            bump_view(tx)?;
+        }
+        return Ok(None);
+    }
+    if existing.due > now
+        || (existing.state == "error" && same)
+        || (existing.state == "leased" && existing.lease_until.is_some_and(|until| until > now))
+    {
+        return Ok(None);
+    }
+    let inflight: i64 = tx.query_row(
+        "SELECT count(*) FROM split_jobs WHERE state='leased' AND lease_until>?1",
+        [now],
+        |r| r.get(0),
+    )?;
+    if inflight >= 2 {
+        return Ok(None);
+    }
+    Ok(Some(attempts))
+}
+
+fn needs_mail_evidence(
+    conn: &Connection,
+    request: &EvaluationRequest,
+    input: &PreparedInput,
+) -> StoreResult<bool> {
+    // Only enrich an already-scheduled, consented evaluation. A Teach action,
+    // background review or cache miss never creates an additional provider job.
+    Ok(request.questions.len() < 20
+        && input.canonical.completeness.is_complete()
+        && request.state["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .and_then(|m| m["direction"].as_str())
+            == Some("received")
+        && super::mail_evidence::cached(conn, &input.thread)?.is_none())
 }
 
 fn prepared_current(conn: &Connection, input: &PreparedInput) -> StoreResult<bool> {
@@ -294,17 +328,7 @@ fn pending_request(
         if id.question_id() != *key {
             return Err(SplitStoreError::InvalidInput);
         }
-        let definition: Option<(String, String, bool)> = conn
-            .query_row(
-                "SELECT question,question_hash,enabled
-            FROM split_definitions WHERE id=?1",
-                [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((question, hash, enabled)) = definition else {
-            return Err(SplitStoreError::Conflict);
-        };
+        let (question, hash, enabled) = request_definition(conn, id)?;
         if *value != template.compile(&question) {
             return Err(SplitStoreError::InvalidInput);
         }
@@ -328,6 +352,18 @@ fn pending_request(
         },
         hashes,
     ))
+}
+
+fn request_definition(conn: &Connection, id: SplitId) -> StoreResult<(String, String, bool)> {
+    let definition: Option<(String, String, bool)> = conn
+        .query_row(
+            "SELECT question,question_hash,enabled
+            FROM split_definitions WHERE id=?1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    definition.ok_or(SplitStoreError::Conflict)
 }
 
 fn lease_current(
@@ -370,6 +406,10 @@ fn lease_current(
     }) {
         return Ok(false);
     }
+    questions_current(conn, lease)
+}
+
+fn questions_current(conn: &Connection, lease: &LeaseToken) -> StoreResult<bool> {
     for (id, hash) in &lease.question_hashes {
         let valid: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM split_definitions WHERE id=?1
@@ -413,50 +453,52 @@ pub fn reserve_request(
             )?;
             return Ok(RequestReservation::ProviderDeferred { retry_at });
         }
-        // The legacy caller date is syntax-checked only. Admission time and durable history
-        // are the sole accounting authority, even if preparation crossed midnight.
-        let day = super::status::effective_day(tx, now)?;
-        let started: u32 = tx
-            .query_row(
-                "SELECT requests_started FROM split_budget WHERE utc_day=?1",
-                [&day],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        if runtime(tx)?.daily_limit_reached(started) {
-            let retry_at: Option<i64> =
-                tx.query_row("SELECT unixepoch(?1,'+1 day')", [&day], |r| r.get(0))?;
-            let retry_at = retry_at.ok_or(SplitStoreError::InvalidInput)?;
-            tx.execute("UPDATE split_jobs SET state='budget_paused',lease_id=NULL,lease_until=NULL,
+        reserve_from_budget(tx, lease, &current, now)
+    })
+}
+
+fn reserve_from_budget(
+    tx: &Transaction<'_>,
+    lease: &LeaseToken,
+    current: &Job,
+    now: i64,
+) -> StoreResult<RequestReservation> {
+    // The legacy caller date is syntax-checked only. Admission time and durable history
+    // are the sole accounting authority, even if preparation crossed midnight.
+    let day = super::status::effective_day(tx, now)?;
+    let started = super::status::requests_started(tx, &day)?;
+    if runtime(tx)?.daily_limit_reached(started) {
+        let retry_at: Option<i64> =
+            tx.query_row("SELECT unixepoch(?1,'+1 day')", [&day], |r| r.get(0))?;
+        let retry_at = retry_at.ok_or(SplitStoreError::InvalidInput)?;
+        tx.execute("UPDATE split_jobs SET state='budget_paused',lease_id=NULL,lease_until=NULL,
                 request_reserved=0,next_attempt_at=?2,error_code='budget_paused' WHERE thread_id=?1",
                 params![lease.thread.thread_id,retry_at])?;
-            view::reproject(tx, &[lease.thread.thread_id])?;
-            bump_view(tx)?;
-            return Ok(RequestReservation::BudgetPaused { retry_at });
-        }
-        let requests_started = started
-            .checked_add(1)
-            .ok_or(SplitStoreError::InvalidInput)?;
-        super::recovery::reserve(
-            tx,
-            lease,
-            current.lease_until.ok_or(SplitStoreError::StaleLease)?,
-        )?;
-        tx.execute(
-            "INSERT INTO split_budget(utc_day,requests_started) VALUES(?1,1)
+        view::reproject(tx, &[lease.thread.thread_id])?;
+        bump_view(tx)?;
+        return Ok(RequestReservation::BudgetPaused { retry_at });
+    }
+    let requests_started = started
+        .checked_add(1)
+        .ok_or(SplitStoreError::InvalidInput)?;
+    super::recovery::reserve(
+        tx,
+        lease,
+        current.lease_until.ok_or(SplitStoreError::StaleLease)?,
+    )?;
+    tx.execute(
+        "INSERT INTO split_budget(utc_day,requests_started) VALUES(?1,1)
             ON CONFLICT(utc_day) DO UPDATE SET requests_started=requests_started+1",
-            [&day],
-        )?;
-        tx.execute(
-            "UPDATE split_jobs SET request_reserved=1,attempts=attempts+1 WHERE thread_id=?1",
-            [lease.thread.thread_id],
-        )?;
-        Ok(RequestReservation::Reserved(BudgetReservation {
-            utc_day: day,
-            requests_started,
-        }))
-    })
+        [&day],
+    )?;
+    tx.execute(
+        "UPDATE split_jobs SET request_reserved=1,attempts=attempts+1 WHERE thread_id=?1",
+        [lease.thread.thread_id],
+    )?;
+    Ok(RequestReservation::Reserved(BudgetReservation {
+        utc_day: day,
+        requests_started,
+    }))
 }
 
 pub fn complete(
@@ -483,25 +525,7 @@ pub fn complete(
             return Err(SplitStoreError::InvalidInput);
         }
         super::recovery::responded(tx, lease, now)?;
-        let version = lease.question_template_version;
-        if version != BASELINE_QUESTION_TEMPLATE.version() {
-            super::prediction_version::ensure_installed(tx)?;
-        }
-        for (id, probability) in &batch.answers {
-            let question = lease
-                .question_hashes
-                .get(id)
-                .ok_or(SplitStoreError::InvalidInput)?;
-            tx.execute("INSERT INTO split_predictions(thread_id,split_id,input_hash,question_hash,requested_model,returned_model,probability,computed_at)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(thread_id,split_id) DO UPDATE SET
-                input_hash=excluded.input_hash,question_hash=excluded.question_hash,requested_model=excluded.requested_model,
-                returned_model=excluded.returned_model,probability=excluded.probability,computed_at=excluded.computed_at",
-                params![lease.thread.thread_id,id.to_string(),lease.input_hash.as_str(),question.as_str(),lease.model,batch.model,probability,now])?;
-            if version != BASELINE_QUESTION_TEMPLATE.version() {
-                tx.prepare_cached("UPDATE split_predictions SET question_template_version=?3 WHERE thread_id=?1 AND split_id=?2")?
-                    .execute(params![lease.thread.thread_id, id.to_string(), version])?;
-            }
-        }
+        store_predictions(tx, lease, batch, now)?;
         if let Some(evidence) = batch.mail_evidence
             && super::mail_evidence::save(tx, lease, evidence)?
             && evidence != crate::splits::MailEvidence::Unknown
@@ -515,6 +539,34 @@ pub fn complete(
         bump_view(tx)?;
         Ok(true)
     })
+}
+
+fn store_predictions(
+    tx: &Transaction<'_>,
+    lease: &LeaseToken,
+    batch: &ValidatedBatch,
+    now: i64,
+) -> StoreResult<()> {
+    let version = lease.question_template_version;
+    if version != BASELINE_QUESTION_TEMPLATE.version() {
+        super::prediction_version::ensure_installed(tx)?;
+    }
+    for (id, probability) in &batch.answers {
+        let question = lease
+            .question_hashes
+            .get(id)
+            .ok_or(SplitStoreError::InvalidInput)?;
+        tx.execute("INSERT INTO split_predictions(thread_id,split_id,input_hash,question_hash,requested_model,returned_model,probability,computed_at)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(thread_id,split_id) DO UPDATE SET
+                input_hash=excluded.input_hash,question_hash=excluded.question_hash,requested_model=excluded.requested_model,
+                returned_model=excluded.returned_model,probability=excluded.probability,computed_at=excluded.computed_at",
+                params![lease.thread.thread_id,id.to_string(),lease.input_hash.as_str(),question.as_str(),lease.model,batch.model,probability,now])?;
+        if version != BASELINE_QUESTION_TEMPLATE.version() {
+            tx.prepare_cached("UPDATE split_predictions SET question_template_version=?3 WHERE thread_id=?1 AND split_id=?2")?
+                    .execute(params![lease.thread.thread_id, id.to_string(), version])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn fail(
@@ -547,35 +599,46 @@ pub fn fail(
                 kind.code()
             ],
         )?;
-        if kind == FailureKind::RateLimited
-            && let Some(deadline) = retry_at
-        {
-            tx.execute(
-                "UPDATE split_runtime SET provider_retry_after=max(coalesce(provider_retry_after,0),?1)
-                 WHERE singleton=1", [deadline],
-            )?;
-        }
-        if kind == FailureKind::AuthFailed || kind == FailureKind::ModelMismatch {
-            if tx.execute(
-                "UPDATE split_runtime SET dispatch_pause=?1,pause_epoch=pause_epoch+1
-                WHERE singleton=1 AND pause_epoch<9223372036854775807",
-                [kind.code()],
-            )? != 1
-            {
-                return Err(SplitStoreError::InvalidInput);
-            }
-            // The latch invalidates every lease. Only the at most two live rows need release;
-            // expired residual leases remain fenced until normal recovery after explicit repair.
-            tx.execute(
-                "UPDATE split_jobs SET state='queued',lease_id=NULL,lease_until=NULL,
-                request_reserved=0,next_attempt_at=0 WHERE state='leased' AND lease_until>?1",
-                [now],
-            )?;
-        }
+        apply_provider_failure(tx, kind, retry_at, now)?;
         view::reproject(tx, &[lease.thread.thread_id])?;
         bump_view(tx)?;
         Ok(true)
     })
+}
+
+fn apply_provider_failure(
+    tx: &Transaction<'_>,
+    kind: FailureKind,
+    retry_at: Option<i64>,
+    now: i64,
+) -> StoreResult<()> {
+    if kind == FailureKind::RateLimited
+        && let Some(deadline) = retry_at
+    {
+        tx.execute(
+            "UPDATE split_runtime SET provider_retry_after=max(coalesce(provider_retry_after,0),?1)
+                 WHERE singleton=1",
+            [deadline],
+        )?;
+    }
+    if kind == FailureKind::AuthFailed || kind == FailureKind::ModelMismatch {
+        if tx.execute(
+            "UPDATE split_runtime SET dispatch_pause=?1,pause_epoch=pause_epoch+1
+                WHERE singleton=1 AND pause_epoch<9223372036854775807",
+            [kind.code()],
+        )? != 1
+        {
+            return Err(SplitStoreError::InvalidInput);
+        }
+        // The latch invalidates every lease. Only the at most two live rows need release;
+        // expired residual leases remain fenced until normal recovery after explicit repair.
+        tx.execute(
+            "UPDATE split_jobs SET state='queued',lease_id=NULL,lease_until=NULL,
+                request_reserved=0,next_attempt_at=0 WHERE state='leased' AND lease_until>?1",
+            [now],
+        )?;
+    }
+    Ok(())
 }
 
 /// Explicit retry resets attempts but never request accounting.

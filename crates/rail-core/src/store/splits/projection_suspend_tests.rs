@@ -17,25 +17,30 @@ fn assert_repeat_is_inert(conn: &mut Connection) {
     assert_eq!(dump(conn), before);
 }
 
+fn reserved_with_manual_route(paused: bool) -> (Connection, SplitSnapshot, LeaseToken) {
+    let (mut conn, snapshot) = fixture();
+    let claimed = lease(&mut conn, &snapshot, 2, 10);
+    reserved(write(&mut conn, |tx| {
+        reserve_request(tx, &claimed.lease, "1970-01-01", 10)
+    }));
+    let change = request(&conn, &snapshot, &[1]);
+    write(&mut conn, |tx| route(tx, &change, 11));
+    if paused {
+        assert!(write(&mut conn, |tx| fail(
+            tx,
+            &claimed.lease,
+            FailureKind::AuthFailed,
+            None,
+            11
+        )));
+    }
+    (conn, snapshot, claimed.lease)
+}
+
 #[test]
 fn split_g2_suspend_projection_fences_leases_and_preserves_pause_budget_and_rules() {
     for paused in [false, true] {
-        let (mut conn, snapshot) = fixture();
-        let claimed = lease(&mut conn, &snapshot, 2, 10);
-        reserved(write(&mut conn, |tx| {
-            reserve_request(tx, &claimed.lease, "1970-01-01", 10)
-        }));
-        let change = request(&conn, &snapshot, &[1]);
-        write(&mut conn, |tx| route(tx, &change, 11));
-        if paused {
-            assert!(write(&mut conn, |tx| fail(
-                tx,
-                &claimed.lease,
-                FailureKind::AuthFailed,
-                None,
-                11
-            )));
-        }
+        let (mut conn, snapshot, lease) = reserved_with_manual_route(paused);
         let old = runtime(&conn).unwrap();
         let preserved: Vec<_> = dump(&conn)
             .into_iter()
@@ -57,10 +62,10 @@ fn split_g2_suspend_projection_fences_leases_and_preserves_pause_budget_and_rule
         assert_eq!(dispatch_status(&conn, 12).unwrap().pause, pause);
         assert_eq!(dispatch_status(&conn, 12).unwrap().requests_started, 1);
         assert!(due_threads(&conn, 100, 100).unwrap().is_empty());
-        assert!(!lease_is_current(&conn, &claimed.lease, 12).unwrap());
+        assert!(!lease_is_current(&conn, &lease, 12).unwrap());
         assert!(!write(&mut conn, |tx| complete(
             tx,
-            &claimed.lease,
+            &lease,
             &answers(&snapshot),
             12
         )));

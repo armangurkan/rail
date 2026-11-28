@@ -1,5 +1,7 @@
+use super::route::{route_outcome, visible_memberships};
 use super::*;
 use crate::splits::RoutingSender;
+use crate::splits::{RouteOutcome, ThreadRef};
 use crate::store::splits::{input, lifecycle};
 
 /// This point resolution is valid only in the caller's read or write transaction.
@@ -17,27 +19,7 @@ impl SelectedThread {
         runtime: &RuntimeState,
         active_ids: &str,
     ) -> Result<Self> {
-        // Bound filters and anchor ordering even on pathological conversations. The indexed
-        // size witness visits at most 101 entries in the one selected thread.
-        if conn
-            .prepare_cached("SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1 OFFSET 100")?
-            .exists([thread.thread_id])?
-        {
-            return Err(SplitStoreError::InputLimited);
-        }
-        // Folder and snooze relationships affect Inbox authority. Header-only rules and the
-        // first sender may parse these fields, so measure byte lengths before decoding them.
-        if !count_projection::selected_sources_within_budget(conn, thread.thread_id)?
-            || conn
-                .prepare_cached(
-                    "SELECT 1 FROM messages WHERE thread_id=?1 AND
-                 octet_length(subject)+octet_length(from_json)+octet_length(to_json)+
-                 octet_length(cc_json)+octet_length(bcc_json)>65536 LIMIT 1",
-                )?
-                .exists([thread.thread_id])?
-        {
-            return Err(SplitStoreError::RelatedInputLimited);
-        }
+        check_selection_limits(conn, thread.thread_id)?;
         let point = format!("t.id=?1 AND {}", lifecycle::CONFIGURED_THREAD);
         if !conn
             .prepare_cached(&eligibility_sql(&point))?
@@ -164,4 +146,29 @@ impl SelectedThread {
             route_outcome(thread, &after, source, destination)?,
         ))
     }
+}
+
+fn check_selection_limits(conn: &Connection, thread_id: i64) -> Result<()> {
+    // Bound filters and anchor ordering even on pathological conversations. The indexed
+    // size witness visits at most 101 entries in the one selected thread.
+    if conn
+        .prepare_cached("SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1 OFFSET 100")?
+        .exists([thread_id])?
+    {
+        return Err(SplitStoreError::InputLimited);
+    }
+    // Folder and snooze relationships affect Inbox authority. Header-only rules and the
+    // first sender may parse these fields, so measure byte lengths before decoding them.
+    if !count_projection::selected_sources_within_budget(conn, thread_id)?
+        || conn
+            .prepare_cached(
+                "SELECT 1 FROM messages WHERE thread_id=?1 AND
+                 octet_length(subject)+octet_length(from_json)+octet_length(to_json)+
+                 octet_length(cc_json)+octet_length(bcc_json)>65536 LIMIT 1",
+            )?
+            .exists([thread_id])?
+    {
+        return Err(SplitStoreError::RelatedInputLimited);
+    }
+    Ok(())
 }

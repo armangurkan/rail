@@ -253,38 +253,7 @@ fn split_g2_manual_decision_keeps_reserved_response_but_blocks_unreserved_dispat
         let change = request(&conn, &snapshot, &[1]);
         write(&mut conn, |tx| route(tx, &change, 11));
         let manual = kinds(&conn, 1);
-        let input = prepared(&conn, 1);
-        assert!(
-            write(&mut conn, |tx| claim(
-                tx,
-                &input,
-                &evaluation(&snapshot, &input),
-                11
-            ))
-            .is_none()
-        );
-        assert!(
-            !due_threads(&conn, 11, 100)
-                .unwrap()
-                .iter()
-                .any(|thread| thread.thread_id == 1)
-        );
-        assert!(
-            !lease_is_current(&conn, &old.lease, 11).unwrap(),
-            "even reserved work must not first-poll HTTP after becoming dormant"
-        );
-        let status = dispatch_status(&conn, 11).unwrap();
-        assert_eq!(status.inflight, u64::from(was_reserved));
-        assert_eq!(
-            status.pending, 1,
-            "only the other conversation needs new work"
-        );
-        let tx = conn.transaction().unwrap();
-        assert_eq!(
-            reserve_request(&tx, &old.lease, "1970-01-01", 11),
-            Err(SplitStoreError::StaleLease)
-        );
-        tx.commit().unwrap();
+        assert_manual_dispatch_blocked(&mut conn, &snapshot, &old.lease, was_reserved);
         assert_eq!(
             write(&mut conn, |tx| complete(
                 tx,
@@ -313,4 +282,44 @@ fn split_g2_manual_decision_keeps_reserved_response_but_blocks_unreserved_dispat
             u32::from(was_reserved)
         );
     }
+}
+
+fn assert_manual_dispatch_blocked(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    old: &LeaseToken,
+    was_reserved: bool,
+) {
+    let input = prepared(conn, 1);
+    assert!(
+        write(conn, |tx| claim(
+            tx,
+            &input,
+            &evaluation(snapshot, &input),
+            11
+        ))
+        .is_none()
+    );
+    assert!(
+        !due_threads(conn, 11, 100)
+            .unwrap()
+            .iter()
+            .any(|thread| thread.thread_id == 1)
+    );
+    assert!(
+        !lease_is_current(conn, old, 11).unwrap(),
+        "even reserved work must not first-poll HTTP after becoming dormant"
+    );
+    let status = dispatch_status(conn, 11).unwrap();
+    assert_eq!(status.inflight, u64::from(was_reserved));
+    assert_eq!(
+        status.pending, 1,
+        "only the other conversation needs new work"
+    );
+    let tx = conn.transaction().unwrap();
+    assert_eq!(
+        reserve_request(&tx, old, "1970-01-01", 11),
+        Err(SplitStoreError::StaleLease)
+    );
+    tx.commit().unwrap();
 }

@@ -198,14 +198,16 @@ fn local_split_anchors_support_broad_overrides_before_semantic_preparation() {
         rules_list(&conn, &thread).unwrap().routing_sender,
         Some(anchor)
     );
-    let prepared: i64 = conn
-        .query_row(
-            "SELECT prepared_revision FROM split_thread_state WHERE thread_id=1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(prepared, 0);
+    assert_eq!(prepared_revision(&conn, 1), 0);
+}
+
+fn prepared_revision(conn: &Connection, thread_id: i64) -> i64 {
+    conn.query_row(
+        "SELECT prepared_revision FROM split_thread_state WHERE thread_id=?1",
+        [thread_id],
+        |r| r.get(0),
+    )
+    .unwrap()
 }
 
 fn add_message(conn: &Connection, id: i64, date: i64, internal: i64, sender: &str) {

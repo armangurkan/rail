@@ -91,19 +91,7 @@ pub fn dispatch_status(conn: &Connection, now: i64) -> StoreResult<DispatchStatu
         let pause = pause(conn)?;
         let provider_retry_after = provider_retry_after(conn, now)?;
         let (utc_day, requests_started, budget_reset_at) = budget_window(conn, now)?;
-        // Drive the aggregate from jobs. SQLite can otherwise probe Inbox eligibility on
-        // every archived thread before testing whether that conversation even has a job.
-        let sql = format!("SELECT
-            count(CASE WHEN j.suspended=0 AND j.state<>'error' THEN 1 END),count(CASE WHEN j.suspended=0 AND j.state='error' THEN 1 END),
-            count(CASE WHEN j.state='leased' AND j.lease_until>?1 AND j.generation=?2 THEN 1 END),
-            min(CASE WHEN j.suspended=0 AND j.state='leased' THEN j.lease_until
-                WHEN j.suspended=0 AND j.state IN ('queued','retry','budget_paused') THEN j.next_attempt_at END)
-            FROM split_jobs j CROSS JOIN threads t ON t.id=j.thread_id
-            CROSS JOIN split_accounts a ON a.account_id=t.account_id WHERE {}", view::inbox_eligible_sql());
-        let (pending, errors, inflight, next): (i64, i64, i64, Option<i64>) =
-            conn.query_row(&sql, params![now, runtime.generation.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?;
+        let (pending, errors, inflight, next) = job_counts(conn, now, runtime.generation.0)?;
         let dispatchable = runtime.enabled && runtime.ready && pause.is_none();
         let recovery = super::recovery::current(conn)?
             .filter(|_| dispatchable && pending > 0)
@@ -139,24 +127,48 @@ pub fn dispatch_status(conn: &Connection, now: i64) -> StoreResult<DispatchStatu
     })
 }
 
+fn job_counts(
+    conn: &Connection,
+    now: i64,
+    generation: i64,
+) -> StoreResult<(i64, i64, i64, Option<i64>)> {
+    // Drive the aggregate from jobs. SQLite can otherwise probe Inbox eligibility on
+    // every archived thread before testing whether that conversation even has a job.
+    let sql = format!("SELECT
+            count(CASE WHEN j.suspended=0 AND j.state<>'error' THEN 1 END),count(CASE WHEN j.suspended=0 AND j.state='error' THEN 1 END),
+            count(CASE WHEN j.state='leased' AND j.lease_until>?1 AND j.generation=?2 THEN 1 END),
+            min(CASE WHEN j.suspended=0 AND j.state='leased' THEN j.lease_until
+                WHEN j.suspended=0 AND j.state IN ('queued','retry','budget_paused') THEN j.next_attempt_at END)
+            FROM split_jobs j CROSS JOIN threads t ON t.id=j.thread_id
+            CROSS JOIN split_accounts a ON a.account_id=t.account_id WHERE {}", view::inbox_eligible_sql());
+    Ok(conn.query_row(&sql, params![now, generation], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    })?)
+}
+
 fn budget_window(conn: &Connection, now: i64) -> StoreResult<(String, u32, i64)> {
     let utc_day = effective_day(conn, now)?;
-    let requests_started: Option<u32> = conn
-        .query_row(
-            "SELECT requests_started FROM split_budget WHERE utc_day=?1",
-            [&utc_day],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let requests_started = requests_started(conn, &utc_day)?;
     let reset: Option<i64> =
         conn.query_row("SELECT unixepoch(?1,'+1 day')", [&utc_day], |row| {
             row.get(0)
         })?;
     Ok((
         utc_day,
-        requests_started.unwrap_or(0),
+        requests_started,
         reset.ok_or(SplitStoreError::InvalidInput)?,
     ))
+}
+
+pub(super) fn requests_started(conn: &Connection, utc_day: &str) -> StoreResult<u32> {
+    let requests_started: Option<u32> = conn
+        .query_row(
+            "SELECT requests_started FROM split_budget WHERE utc_day=?1",
+            [utc_day],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(requests_started.unwrap_or(0))
 }
 
 pub(super) fn effective_day(conn: &Connection, now: i64) -> StoreResult<String> {

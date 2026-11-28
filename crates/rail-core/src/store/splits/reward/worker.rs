@@ -271,18 +271,7 @@ pub(crate) fn apply_scores(tx: &Transaction<'_>, scores: &Scores) -> StoreResult
     }
     let mut changed = false;
     for vote in &scores.votes {
-        let Some(current) = tx
-            .prepare_cached(
-                "SELECT active FROM split_reward_models WHERE account_id=?1 AND split_id=?2 AND active=wanted",
-            )?
-            .query_row(params![thread.account_id, vote.split], |r| {
-                r.get::<_, i64>(0)
-            })
-            .optional()?
-        else {
-            continue;
-        };
-        if current != vote.version || current == 0 {
+        if !vote_is_current(tx, thread, vote)? {
             continue;
         }
         let signed = vote
@@ -314,6 +303,18 @@ pub(crate) fn apply_scores(tx: &Transaction<'_>, scores: &Scores) -> StoreResult
         changed |= count != 0;
     }
     Ok(changed)
+}
+
+fn vote_is_current(tx: &Transaction<'_>, thread: &ThreadRef, vote: &Vote) -> StoreResult<bool> {
+    let current = tx
+            .prepare_cached(
+                "SELECT active FROM split_reward_models WHERE account_id=?1 AND split_id=?2 AND active=wanted",
+            )?
+            .query_row(params![thread.account_id, vote.split], |r| {
+                r.get::<_, i64>(0)
+            })
+        .optional()?;
+    Ok(current.is_some_and(|version| version != 0 && version == vote.version))
 }
 
 #[derive(Clone)]

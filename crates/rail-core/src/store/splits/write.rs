@@ -2,11 +2,12 @@
 
 use rusqlite::Transaction;
 
-use super::types::StoreResult;
+use super::types::StoreResult as Result;
 use super::{
     DirtyReason, FailureKind, ReconcileProgress, ReconcileToken, RepairContext, RequestReservation,
     RuntimeState,
 };
+use super::{jobs, lifecycle, personal_review, reward, rules, schema, status};
 use crate::ops::splits::{
     SplitRouteRequest, SplitRouteResponse, SplitRulesResetRequest, SplitRulesResetResponse,
     SplitTeachApplyRequest, SplitTeachBulkApplyRequest, SplitTeachBulkUndoRequest,
@@ -162,96 +163,60 @@ impl std::fmt::Debug for SplitWriteOutcome {
     }
 }
 
+use SplitWrite::*;
+use SplitWriteOutcome::{
+    Applied, Changed, Claimed, Finished, Prepared, Reconcile as Progress, Reservation,
+    Reset as RulesReset, Retried, Routed, Runtime, Undone,
+};
+
 /// Execute inside the caller's writer transaction. A BudgetPaused outcome must commit;
 /// an error must never authorize transport or a partial routing operation.
-pub fn apply(
-    tx: &Transaction<'_>,
-    command: &SplitWrite,
-    now: i64,
-) -> StoreResult<SplitWriteOutcome> {
+pub fn apply(tx: &Transaction<'_>, command: &SplitWrite, now: i64) -> Result<SplitWriteOutcome> {
     match command {
-        SplitWrite::SuspendProjection => {
-            super::lifecycle::suspend_projection(tx).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::BeginReconcile { snapshot } => {
-            super::begin_reconcile(tx, snapshot).map(SplitWriteOutcome::Reconcile)
-        }
-        SplitWrite::StartReconcile { snapshot } => {
-            super::lifecycle::begin(tx, snapshot, true).map(SplitWriteOutcome::Reconcile)
-        }
-        SplitWrite::ReconcilePage { token } => {
-            super::reconcile_page(tx, token).map(SplitWriteOutcome::Reconcile)
-        }
-        SplitWrite::FinishReconcile { token } => {
-            super::finish_reconcile(tx, token).map(SplitWriteOutcome::Finished)
-        }
-        SplitWrite::RepairVerified { context } => {
-            super::repair_verified(tx, context).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::PreparationFailed {
+        SuspendProjection => lifecycle::suspend_projection(tx).map(Applied),
+        BeginReconcile { snapshot } => lifecycle::begin_reconcile(tx, snapshot).map(Progress),
+        StartReconcile { snapshot } => lifecycle::begin(tx, snapshot, true).map(Progress),
+        ReconcilePage { token } => lifecycle::reconcile_page(tx, token).map(Progress),
+        FinishReconcile { token } => lifecycle::finish_reconcile(tx, token).map(Finished),
+        RepairVerified { context } => status::repair_verified(tx, context).map(Applied),
+        PreparationFailed {
             thread,
             dirty_revision,
             generation,
-        } => super::preparation_failed(tx, thread, *dirty_revision, *generation)
-            .map(SplitWriteOutcome::Applied),
-        SplitWrite::Reconcile { snapshot } => {
-            super::reconcile(tx, snapshot).map(SplitWriteOutcome::Runtime)
+        } => jobs::preparation_failed(tx, thread, *dirty_revision, *generation).map(Applied),
+        Reconcile { snapshot } => schema::reconcile(tx, snapshot).map(Runtime),
+        MarkDirty { threads, reason } => schema::mark_dirty(tx, threads, *reason).map(|()| Changed),
+        Prepare { input } => schema::prepare(tx, input).map(Prepared),
+        ApplyPersonalReview { page } => personal_review::apply_page(tx, page).map(|()| Changed),
+        PublishRewardModel { model } => reward::publish(tx, model).map(Applied),
+        ApplyRewardPoint { point } => reward::apply_point(tx, point).map(Applied),
+        ExpireBulkTeachUndo => super::expire_bulk_undo(tx, now).map(Applied),
+        Claim { input, request } => {
+            jobs::claim(tx, input, request, now).map(|claim| Claimed(claim.map(Box::new)))
         }
-        SplitWrite::MarkDirty { threads, reason } => {
-            super::mark_dirty(tx, threads, *reason).map(|()| SplitWriteOutcome::Changed)
+        ReserveRequest { lease, utc_day } => {
+            jobs::reserve_request(tx, lease, utc_day, now).map(Reservation)
         }
-        SplitWrite::Prepare { input } => super::prepare(tx, input).map(SplitWriteOutcome::Prepared),
-        SplitWrite::ApplyPersonalReview { page } => {
-            super::personal_review::apply_page(tx, page).map(|()| SplitWriteOutcome::Changed)
-        }
-        SplitWrite::PublishRewardModel { model } => {
-            super::reward::publish(tx, model).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::ApplyRewardPoint { point } => {
-            super::reward::apply_point(tx, point).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::ExpireBulkTeachUndo => {
-            super::expire_bulk_undo(tx, now).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::Claim { input, request } => super::claim(tx, input, request, now)
-            .map(|claim| SplitWriteOutcome::Claimed(claim.map(Box::new))),
-        SplitWrite::ReserveRequest { lease, utc_day } => {
-            super::reserve_request(tx, lease, utc_day, now).map(SplitWriteOutcome::Reservation)
-        }
-        SplitWrite::Complete { lease, batch } => {
-            super::complete(tx, lease, batch, now).map(SplitWriteOutcome::Applied)
-        }
-        SplitWrite::Fail {
+        Complete { lease, batch } => jobs::complete(tx, lease, batch, now).map(Applied),
+        Fail {
             lease,
             kind,
             retry_at,
-        } => super::fail(tx, lease, *kind, *retry_at, now).map(SplitWriteOutcome::Applied),
-        SplitWrite::Route { request } => {
-            super::route(tx, request, now).map(SplitWriteOutcome::Routed)
+        } => jobs::fail(tx, lease, *kind, *retry_at, now).map(Applied),
+        Route { request } => rules::route(tx, request, now).map(Routed),
+        TeachApply { request } => rules::teach_apply(tx, request, now).map(Routed),
+        TeachFeedback { request, admission } => {
+            rules::teach_feedback(tx, request, admission, now).map(Routed)
         }
-        SplitWrite::TeachApply { request } => {
-            super::rules::teach_apply(tx, request, now).map(SplitWriteOutcome::Routed)
+        TeachUndo { request } => rules::teach_undo(tx, request, now).map(Undone),
+        TeachBulkApply { request, admission } => {
+            rules::teach_bulk_apply(tx, request, admission, now).map(Routed)
         }
-        SplitWrite::TeachFeedback { request, admission } => {
-            super::rules::teach_feedback(tx, request, admission, now).map(SplitWriteOutcome::Routed)
+        TeachBulkUndo { request, admission } => {
+            rules::teach_bulk_undo(tx, request, admission, now).map(Undone)
         }
-        SplitWrite::TeachUndo { request } => {
-            super::rules::teach_undo(tx, request, now).map(SplitWriteOutcome::Undone)
-        }
-        SplitWrite::TeachBulkApply { request, admission } => {
-            super::rules::teach_bulk_apply(tx, request, admission, now)
-                .map(SplitWriteOutcome::Routed)
-        }
-        SplitWrite::TeachBulkUndo { request, admission } => {
-            super::rules::teach_bulk_undo(tx, request, admission, now)
-                .map(SplitWriteOutcome::Undone)
-        }
-        SplitWrite::Reset { request } => {
-            super::reset_rules(tx, request, now).map(SplitWriteOutcome::Reset)
-        }
-        SplitWrite::Undo { token } => super::undo(tx, *token, now).map(SplitWriteOutcome::Undone),
-        SplitWrite::Retry { thread } => {
-            super::retry(tx, thread.as_ref(), now).map(SplitWriteOutcome::Retried)
-        }
+        Reset { request } => rules::reset_rules(tx, request, now).map(RulesReset),
+        Undo { token } => rules::undo(tx, *token, now).map(Undone),
+        Retry { thread } => jobs::retry(tx, thread.as_ref(), now).map(Retried),
     }
 }

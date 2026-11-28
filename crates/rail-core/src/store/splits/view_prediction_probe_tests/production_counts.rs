@@ -275,34 +275,12 @@ fn retirement_is_atomic_and_legacy_writes_stay_canonical_until_fully_rebuilt() {
     let mut prepared = raw
         .prepare("DELETE FROM message_folders WHERE message_id=?1")
         .unwrap();
-    raw.execute_batch("BEGIN IMMEDIATE; UPDATE split_runtime SET enabled=0")
-        .unwrap();
-    assert!(count_projection::retire(&raw).unwrap());
-    assert_eq!(source_trigger_count(&raw), 0);
-    assert_eq!(source_trigger_count(&other), attached);
-    raw.execute_batch("ROLLBACK").unwrap();
-    assert!(!count_projection::dormant(&raw));
+    assert_retirement_rollback(&raw, &other, attached);
     check(store, true);
     raw.execute_batch("UPDATE split_runtime SET enabled=0")
         .unwrap();
     let mut reopened = Store::open(path).unwrap();
-    assert!(count_projection::dormant(&raw));
-    assert_eq!(source_trigger_count(&raw), 0);
-    assert_eq!(
-        raw.query_row("SELECT count(*) FROM rail_count_v1_seal", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    let schema: i64 = raw
-        .pragma_query_value(None, "schema_version", |r| r.get(0))
-        .unwrap();
-    drop(Store::open(path).unwrap());
-    assert_eq!(
-        schema,
-        raw.pragma_query_value(None, "schema_version", |r| r.get::<_, i64>(0))
-            .unwrap()
-    );
+    assert_reopen_keeps_retired_schema(&raw, path);
     assert_eq!(prepared.execute([1]).unwrap(), 1);
     raw.execute_batch(
         "UPDATE split_runtime SET enabled=1,ready=1; UPDATE split_runtime SET enabled=0;",
@@ -323,6 +301,37 @@ fn retirement_is_atomic_and_legacy_writes_stay_canonical_until_fully_rebuilt() {
     check(&reopened, false);
     settle(&mut reopened);
     check(&reopened, true);
+}
+
+fn assert_retirement_rollback(writer: &Connection, reader: &Connection, attached: i64) {
+    writer
+        .execute_batch("BEGIN IMMEDIATE; UPDATE split_runtime SET enabled=0")
+        .unwrap();
+    assert!(count_projection::retire(writer).unwrap());
+    assert_eq!(source_trigger_count(writer), 0);
+    assert_eq!(source_trigger_count(reader), attached);
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(!count_projection::dormant(writer));
+}
+
+fn assert_reopen_keeps_retired_schema(raw: &Connection, path: &std::path::Path) {
+    assert!(count_projection::dormant(raw));
+    assert_eq!(source_trigger_count(raw), 0);
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM rail_count_v1_seal", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let schema: i64 = raw
+        .pragma_query_value(None, "schema_version", |r| r.get(0))
+        .unwrap();
+    drop(Store::open(path).unwrap());
+    assert_eq!(
+        schema,
+        raw.pragma_query_value(None, "schema_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    );
 }
 
 #[test]
