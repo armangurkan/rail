@@ -93,6 +93,12 @@ pub enum NotOpened {
     Contents,
 }
 
+/// A picture failure the reader can explain without exposing its address.
+pub enum PictureFailure {
+    TemporaryNetwork,
+    Unavailable,
+}
+
 /// One answer to the mail screen.
 pub enum MailEvent {
     Split(Box<split_jobs::SplitEvent>),
@@ -113,12 +119,12 @@ pub enum MailEvent {
         message_id: i64,
         result: Result<Option<HtmlBody>, ReadError>,
     },
-    /// An inline picture fetched and decoded; `None` when it could not be had.
+    /// The outcome of fetching and decoding a picture for the open reader.
     Picture {
         message_id: i64,
         source: crate::tui::screens::reader::PictureSource,
         request: std::sync::Arc<()>,
-        image: Option<crate::tui::screens::reader::DecodedPicture>,
+        image: Result<crate::tui::screens::reader::DecodedPicture, PictureFailure>,
     },
     /// An image encoded for the terminal at one visible size.
     PictureEncoded(Box<crate::tui::screens::reader::EncodedPicture>),
@@ -366,7 +372,7 @@ impl fmt::Debug for MailEvent {
             } => f
                 .debug_struct("Picture")
                 .field("message_id", message_id)
-                .field("ok", &image.is_some())
+                .field("ok", &image.is_ok())
                 .finish(),
             Self::PictureEncoded(_) => f.write_str("PictureEncoded"),
             Self::RichHtml { message_id, .. } => f

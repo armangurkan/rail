@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use super::MailScreen;
 use super::themes::Saved;
 use crate::tui::app::Effect;
-use crate::tui::data::MailEvent;
-use crate::tui::keys::Action;
+use crate::tui::data::{MailEvent, PictureFailure};
+use crate::tui::keys::{Action, Binding};
 use crate::tui::modals::{Modal, Picker, PickerItem, PickerKind, TrustChoice};
 use crate::tui::screens::reader::{DecodedPicture, PictureSource, Reader, domain_entry};
 use crate::tui::text::escape;
@@ -218,16 +218,33 @@ impl MailScreen {
         message_id: i64,
         source: PictureSource,
         request: &std::sync::Arc<()>,
-        image: Option<DecodedPicture>,
+        image: Result<DecodedPicture, PictureFailure>,
     ) -> Vec<Effect> {
         if let Some(reader) = self
             .reader
             .as_mut()
             .filter(|r| r.awaiting_picture(message_id, &source, request))
         {
-            reader.picture_read(message_id, source, image);
+            if matches!(source, PictureSource::Remote(_))
+                && matches!(image, Err(PictureFailure::TemporaryNetwork))
+            {
+                let notice = download_failure_notice(
+                    reader.allows_remote_pictures_for_thread(),
+                    self.ctx.keymap.bindings(Action::ReaderLoadImages),
+                );
+                self.status.notify(notice, self.tick);
+            }
+            reader.picture_read(message_id, source, image.ok());
         }
         self.load_pictures()
+    }
+}
+
+fn download_failure_notice(thread_allowed: bool, load_keys: &[Binding]) -> String {
+    let notice = "Could not download a picture.";
+    match (thread_allowed, load_keys) {
+        (true, [key, ..]) => format!("{notice} Press {key} to retry."),
+        _ => notice.to_string(),
     }
 }
 
@@ -238,5 +255,18 @@ fn trust_item(choice: TrustChoice, entry: &str, covers: &str) -> PickerItem {
         name: format!("{entry}  ({covers})"),
         checked: false,
         swatch: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unbound_picture_retry_only_reports_the_failure() {
+        assert_eq!(
+            download_failure_notice(true, &[]),
+            "Could not download a picture."
+        );
     }
 }

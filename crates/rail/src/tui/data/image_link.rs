@@ -7,15 +7,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rail_core::error::ErrorClass;
 use rail_core::ops::op::{AttachmentImage, ImageRemote};
 use rail_core::ops::{
-    AttachmentImageRequest, AttachmentImageResponse, OpError, RemoteImageRequest,
+    AttachmentImageRequest, AttachmentImageResponse, ErrorCode, OpError, RemoteImageRequest,
 };
 
 use rail_core::daemon::Connector;
 
 use super::daemon_link::Link;
-use super::{DaemonLink, MailEvent, job, send};
+use super::{DaemonLink, MailEvent, PictureFailure, job, send};
 use crate::tui::app::Effect;
 use crate::tui::screens::reader::{DecodedPicture, PictureEncoding, PictureSource, decode_picture};
 
@@ -98,20 +99,23 @@ async fn fetched(
     }
 }
 
-async fn decoded(answer: Result<AttachmentImageResponse, OpError>) -> Option<DecodedPicture> {
-    let response = match answer {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::debug!(code = ?error.code, "a picture was not fetched");
-            return None;
+async fn decoded(
+    answer: Result<AttachmentImageResponse, OpError>,
+) -> Result<DecodedPicture, PictureFailure> {
+    let response = answer.map_err(|error| {
+        tracing::debug!(code = ?error.code, "a picture was not fetched");
+        if error.code == ErrorCode::Network && error.class == ErrorClass::Transient {
+            PictureFailure::TemporaryNetwork
+        } else {
+            PictureFailure::Unavailable
         }
-    };
+    })?;
     let path = PathBuf::from(response.path);
     match tokio::task::spawn_blocking(move || decode_picture(&path)).await {
-        Ok(Ok(image)) => Some(image),
+        Ok(Ok(image)) => Ok(image),
         Ok(Err(_)) | Err(_) => {
             tracing::warn!("a picture could not be decoded");
-            None
+            Err(PictureFailure::Unavailable)
         }
     }
 }

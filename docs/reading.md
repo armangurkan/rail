@@ -426,6 +426,10 @@ blocks when the answer is none of those. It does not ask, and uses half blocks, 
 
 Start Rail in an attached tmux session to get full pictures there.
 
+When running Zellij inside Kitty, Rail draws pictures with colored half blocks.
+Running Rail directly in Kitty shows them at full resolution. In other Zellij
+sessions, Rail can use Sixel when the pane reports support for it.
+
 ### Remote pictures
 
 **Remote pictures**, the ones an HTML message loads from the web, are held back, because fetching
@@ -434,9 +438,10 @@ one tells its sender you opened the mail.
 - The message starts with
   `Remote pictures are not shown; i loads them, I always for this sender or domain.`
 - A remote picture with alt text shows `[image: …]` in its place.
-- `i` loads the open thread's remote pictures. It can fetch a tracking pixel when the mail
-  omits its size. If a picture shows `[image unavailable]` or `[image unavailable: …]`, press
-  `i` again to retry it.
+- `i` allows remote pictures for the whole open thread. It can fetch a tracking pixel
+  when the mail omits its size. Once you have allowed pictures for the whole thread,
+  press `i` again to retry a failed download. The status bar shows the retry key for
+  a temporary failure when your keymap has one.
 - `remote_images = true` under `[general]`, or `:remote-images`, loads them in every thread.
 
 ### Trusting a sender or a domain

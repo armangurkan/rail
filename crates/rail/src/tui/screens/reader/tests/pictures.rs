@@ -5,7 +5,8 @@
 
 use crossterm::event::KeyCode;
 use image::RgbaImage;
-use rail_core::ops::AttachmentImageResponse;
+use rail_core::error::ErrorClass;
+use rail_core::ops::{AttachmentImageResponse, ErrorCode, OpError};
 use rail_core::store::Store;
 
 use ratatui::Terminal;
@@ -183,6 +184,7 @@ async fn a_mail_with_many_pictures_has_only_the_readers_cap_asked_for() {
 }
 
 const SALE: &str = "https://cdn.example.com/sale.png";
+const PRIVATE_BANNER: &str = "https://other.example.test/banner.png";
 
 /// m1 shows a remote 160 by 64 picture, whose bytes the fake daemon has, Tom's domain vouched
 /// for by the receiving server.
@@ -224,6 +226,17 @@ fn remote_calls(f: &Fixture) -> Vec<FakeCall> {
         .collect()
 }
 
+fn time_out_sale(f: &Fixture) -> AttachmentImageResponse {
+    let timeout = OpError::new(ErrorCode::Network, ErrorClass::Transient, "timed out");
+    f.fake
+        .image_answers
+        .lock()
+        .unwrap()
+        .insert(SALE.into(), Err(timeout))
+        .unwrap()
+        .unwrap()
+}
+
 fn has_hint(f: &Fixture) -> bool {
     f.screen.reader().unwrap().lines(80).iter().any(|l| {
         l.text()
@@ -253,11 +266,12 @@ async fn a_remote_picture_waits_for_i_and_is_then_fetched_once_and_drawn() {
 #[tokio::test]
 async fn pressing_i_again_retries_a_failed_remote_picture_and_draws_it() {
     let (mut f, _dir) = with_a_remote_picture().await;
-    let image = f.fake.image_answers.lock().unwrap().remove(SALE).unwrap();
+    let image = time_out_sale(&f);
     press(&mut f, KeyCode::Enter).await;
     open_toms_card(&mut f).await;
     press(&mut f, KeyCode::Char('i')).await;
     assert_eq!(picture_rows(&f), 0);
+    assert!(f.screen.status_line().contains("Press i to retry."));
     assert!(
         f.screen
             .reader()
@@ -271,7 +285,7 @@ async fn pressing_i_again_retries_a_failed_remote_picture_and_draws_it() {
         .image_answers
         .lock()
         .unwrap()
-        .insert(SALE.into(), image);
+        .insert(SALE.into(), Ok(image));
     press(&mut f, KeyCode::Char('i')).await;
     assert_eq!(remote_calls(&f).len(), 2);
     assert_red_picture(&mut f).await;
@@ -454,10 +468,7 @@ fn chooser_rows(f: &Fixture) -> Vec<String> {
     picker.items().iter().map(|i| i.name.clone()).collect()
 }
 
-#[tokio::test]
-async fn trusting_one_sender_keeps_another_open_messages_picture_held() {
-    let (mut f, _dir) = with_a_remote_picture().await;
-    let other = "https://other.example.test/banner.png";
+fn add_other_senders_picture(f: &Fixture) {
     write_bodies(&f.paths, &["m3".into()]);
     Store::open(&f.paths.db_file())
         .unwrap()
@@ -465,10 +476,16 @@ async fn trusting_one_sender_keeps_another_open_messages_picture_held() {
         .execute(
             "UPDATE messages SET body_html=?1 WHERE remote_id='m3'",
             [format!(
-                r#"<img src="{other}" width="160" height="64" alt="Private banner">"#
+                r#"<img src="{PRIVATE_BANNER}" width="160" height="64" alt="Private banner">"#
             )],
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn trusting_one_sender_keeps_another_open_messages_picture_held() {
+    let (mut f, _dir) = with_a_remote_picture().await;
+    add_other_senders_picture(&f);
     press(&mut f, KeyCode::Enter).await;
     open_toms_card(&mut f).await;
     press(&mut f, KeyCode::Char('I')).await;
@@ -481,9 +498,26 @@ async fn trusting_one_sender_keeps_another_open_messages_picture_held() {
         remote_calls(&f),
         [
             FakeCall::RemoteImage(SALE.into()),
-            FakeCall::RemoteImage(other.into())
+            FakeCall::RemoteImage(PRIVATE_BANNER.into())
         ]
     );
+}
+
+#[tokio::test]
+async fn a_trusted_senders_timeout_does_not_offer_to_load_the_whole_thread() {
+    let (mut f, _dir) = with_a_remote_picture().await;
+    add_other_senders_picture(&f);
+    time_out_sale(&f);
+    press(&mut f, KeyCode::Enter).await;
+    open_toms_card(&mut f).await;
+    press(&mut f, KeyCode::Char('I')).await;
+    press(&mut f, KeyCode::Enter).await;
+
+    let status = f.screen.status_line();
+    assert!(status.contains("Could not download a picture."), "{status}");
+    assert!(!status.contains("retry"), "{status}");
+    assert!(has_hint(&f), "the other sender still needs permission");
+    assert_eq!(remote_calls(&f), [FakeCall::RemoteImage(SALE.into())]);
 }
 
 #[tokio::test]

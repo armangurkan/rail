@@ -10,6 +10,7 @@ use std::sync::Arc;
 use rail_core::config::Config;
 use rail_core::ops::BrowserEnv;
 use rail_core::paths::Paths;
+use ratatui_image::picker::{Capability, Picker, ProtocolType};
 
 use crate::tui::clock::Clock;
 use crate::tui::data::{DaemonLink, StoreReader};
@@ -168,9 +169,13 @@ fn hint_for(error: &ThemeError) -> &'static str {
 /// inside tmux with no client attached, where tmux answers queries itself but passes the
 /// picture query through to an outer terminal that is not there (`tmux_has_client`). Each of
 /// those gets half blocks.
-fn picker() -> Option<ratatui_image::picker::Picker> {
-    let halfblocks = ratatui_image::picker::Picker::halfblocks;
-    if test_hooks::no_image_query() {
+fn picker() -> Option<Picker> {
+    let halfblocks = Picker::halfblocks;
+    let in_zellij = std::env::var_os("ZELLIJ").is_some();
+    // Kitty cannot display Zellij's Sixel output, and the pane can lose Kitty virtual
+    // placements. Colored cells survive both layers, even during pane startup.
+    let zellij_in_kitty = in_zellij && std::env::var_os("KITTY_WINDOW_ID").is_some();
+    if test_hooks::no_image_query() || zellij_in_kitty {
         return Some(halfblocks());
     }
     let in_tmux = std::env::var_os("TMUX").is_some();
@@ -180,8 +185,29 @@ fn picker() -> Option<ratatui_image::picker::Picker> {
     {
         return Some(halfblocks());
     }
-    let picker = ratatui_image::picker::Picker::from_query_stdio();
-    Some(picker.unwrap_or_else(|_| halfblocks()))
+    let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| halfblocks());
+    let protocol =
+        reader_picture_protocol(picker.protocol_type(), in_zellij, picker.capabilities());
+    picker.set_protocol_type(protocol);
+    Some(picker)
+}
+
+/// Zellij can answer the Kitty query yet drop the virtual placements that Rail uses
+/// for scrolling. Use the pane's advertised Sixel support or draw colored cells.
+fn reader_picture_protocol(
+    detected: ProtocolType,
+    in_zellij: bool,
+    capabilities: &[Capability],
+) -> ProtocolType {
+    if in_zellij && detected == ProtocolType::Kitty {
+        if capabilities.contains(&Capability::Sixel) {
+            ProtocolType::Sixel
+        } else {
+            ProtocolType::Halfblocks
+        }
+    } else {
+        detected
+    }
 }
 
 /// How many clients tmux says this session has (`#{session_attached}`), as tmux printed it;
@@ -224,6 +250,22 @@ fn asks_terminal(term: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_pictures_use_a_visible_protocol_in_zellij() {
+        use ProtocolType::{Halfblocks, Iterm2, Kitty, Sixel};
+
+        let both = [Capability::Kitty, Capability::Sixel];
+        assert_eq!(reader_picture_protocol(Kitty, true, &both), Sixel);
+        assert_eq!(
+            reader_picture_protocol(Kitty, true, &[Capability::Kitty]),
+            Halfblocks
+        );
+        assert_eq!(reader_picture_protocol(Kitty, false, &both), Kitty);
+        for detected in [Halfblocks, Iterm2, Sixel] {
+            assert_eq!(reader_picture_protocol(detected, true, &both), detected);
+        }
+    }
 
     /// #155: a tmux session with no client passes the picture query to nobody, so it gets half
     /// blocks; an unreadable answer counts as no client.

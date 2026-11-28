@@ -322,6 +322,11 @@ impl Reader {
         });
     }
 
+    /// Whether the reader may fetch remote pictures from every message in this thread.
+    pub(crate) fn allows_remote_pictures_for_thread(&self) -> bool {
+        self.remote
+    }
+
     /// `:remote-images` flipped: from now on, this thread's remote pictures fetched or not.
     pub fn set_remote(&mut self, loaded: bool) {
         self.remote = loaded;
