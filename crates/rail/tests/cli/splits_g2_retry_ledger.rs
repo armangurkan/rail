@@ -210,13 +210,20 @@ impl Scenario {
 
 #[tokio::test]
 async fn split_qa_g2_snooze_wake_preserves_exhausted_batch_until_actual_body_change() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let mut scenario = Scenario::new().await;
-        scenario.exhaust().await;
-        scenario.metadata_round_trip().await;
-        scenario.changed_input_gets_new_batch().await;
-        scenario.finish().await;
-    })
-    .await
-    .expect("bounded actual writer/service retry ledger");
+    let mut scenario = bounded("fixture setup", Scenario::new()).await;
+    bounded("three evaluator attempts", scenario.exhaust()).await;
+    bounded("snooze and wake", scenario.metadata_round_trip()).await;
+    bounded(
+        "new batch after a body change",
+        scenario.changed_input_gets_new_batch(),
+    )
+    .await;
+    bounded("actor shutdown", scenario.finish()).await;
+}
+
+/// Bound each phase so earlier database work cannot consume the next actor's deadline.
+async fn bounded<F: std::future::Future>(phase: &str, work: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .unwrap_or_else(|_| panic!("retry ledger timed out during {phase}"))
 }
