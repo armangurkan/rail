@@ -8,7 +8,6 @@
 //! subtree is set aside for the call (`GraphCursor::set_aside`).
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::PoisonError;
 
 use serde_json::Value;
 
@@ -100,19 +99,15 @@ impl GraphProvider {
 
     pub(crate) async fn delta(&self, raw: &SyncCursor) -> Result<ChangeSet, ProviderError> {
         let mut cursor = GraphCursor::decode(raw)?;
-        let folders = self.known_folders().await?;
+        let inventory = self.known_folder_inventory().await?;
+        let folders = inventory.folders;
         self.stuck().keep_only(&folders);
         cursor.follow(&folders)?;
         cursor.begin_round();
         let mut net = Net::default();
         let mut pages = 0;
-        let skipped = self
-            .skipped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
         'folders: for id in cursor.order(&folders) {
-            if skipped.contains(&id) {
+            if inventory.skipped.contains(&id) {
                 cursor.set_aside(&id);
                 continue;
             }

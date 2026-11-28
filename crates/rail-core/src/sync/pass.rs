@@ -81,11 +81,12 @@ impl Engine {
 
     async fn labels(&self) -> Result<(), SyncError> {
         self.phase(SyncPhase::Labels);
-        let folders = self
-            .call(SyncPhase::Labels, self.provider.folders())
+        let (folders, complete) = self
+            .call(SyncPhase::Labels, self.provider.sync_folders())
             .await?;
         let batch = Batch {
             folders: Some(folders),
+            partial_folders: !complete,
             state: StateUpdate {
                 needs_auth: Some(false),
                 ..StateUpdate::default()

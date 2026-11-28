@@ -64,8 +64,9 @@ pub struct Sweep {
 #[derive(Debug, Clone, Default)]
 pub struct Batch {
     pub account_id: i64,
-    /// The whole folder list: folders not in it are deleted (their messages stay).
+    /// Folders reported by the provider. An incomplete listing preserves unlisted folders.
     pub folders: Option<Vec<RemoteFolder>>,
+    pub partial_folders: bool,
     pub upserts: Vec<Envelope>,
     /// The origin of `upserts`.
     pub origin: Origin,

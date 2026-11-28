@@ -39,6 +39,10 @@ pub use types::{
 pub trait Provider: Send + Sync {
     /// Every folder (Gmail: label) of the mailbox.
     async fn folders(&self) -> Result<Vec<RemoteFolder>, ProviderError>;
+    /// The sync folder listing and whether it can establish that a missing folder is gone.
+    async fn sync_folders(&self) -> Result<(Vec<RemoteFolder>, bool), ProviderError> {
+        Ok((self.folders().await?, true))
+    }
     /// The mailbox's current sync cursor and size, read before a backfill.
     async fn profile(&self) -> Result<Profile, ProviderError>;
     /// One page of the message ids inside `window`, in the provider's order (Gmail: roughly

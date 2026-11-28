@@ -60,7 +60,7 @@ impl Store {
         let mut touched = BTreeSet::new();
         let mut outcome = BatchOutcome::default();
         if let Some(folders) = &batch.folders {
-            replace_folders(&tx, account, folders)?;
+            store_folders(&tx, account, folders, batch.partial_folders)?;
         }
         for envelope in &batch.upserts {
             upsert(&tx, account, envelope, batch.origin, now, &mut touched)?;
@@ -110,10 +110,11 @@ fn incoming_snoozes(tx: &Transaction, batch: &Batch, now: i64) -> Result<usize, 
     super::snoozes::incoming(tx, batch.account_id, &arrived, now)
 }
 
-fn replace_folders(
+fn store_folders(
     tx: &Transaction,
     account: i64,
     folders: &[RemoteFolder],
+    partial: bool,
 ) -> Result<(), StoreError> {
     for folder in folders {
         tx.execute(
@@ -130,6 +131,9 @@ fn replace_folders(
              WHERE account_id = ?1 AND remote_id = ?2",
             params![account, folder.remote_id, folder.parent],
         )?;
+    }
+    if partial {
+        return Ok(());
     }
     let keep: HashSet<&str> = folders.iter().map(|f| f.remote_id.as_str()).collect();
     let mut stmt = tx.prepare("SELECT id, remote_id FROM folders WHERE account_id = ?1")?;
