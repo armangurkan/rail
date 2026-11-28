@@ -1,11 +1,19 @@
 //! Same-daemon public keyboard checks with independently held fictional provider replies.
-use super::super::http::IncomingMail;
+use super::super::http::{Evaluation, IncomingMail};
 use super::{
     BILLING, GuardedBinary, Http, Paths, SECRET, StopsDaemon, Terminal, actions, held_pair,
     members, stop_daemon, ui,
 };
 use crate::splits::e01_terminal::observer::{Color, Frame, NavigationKey, PaintScope};
+use rail_core::daemon::DaemonClient;
+use rail_core::ops::splits::SplitListResponse;
+use rail_core::splits::{ConfigRevision, SplitId, ThreadRef};
+use rail_core::store::{Store, splits};
 use std::time::Instant;
+
+const SPLIT_NAME: &str = "Sort Mixed";
+const CRITERION: &str = "Does this synthetic item need sorting?";
+const UNSORTED: &str = "2";
 
 fn mixed_seed(dir: &tempfile::TempDir) -> Paths {
     use rail_core::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
@@ -188,15 +196,7 @@ async fn mixed_navigation(terminal: &mut Terminal) {
     );
 }
 
-async fn mixed_create(
-    terminal: &mut Terminal,
-    paths: &Paths,
-    client: &rail_core::daemon::DaemonClient,
-    name: &str,
-) -> rail_core::splits::SplitId {
-    use rail_core::splits::ConfigRevision;
-    const CRITERION: &str = "Does this synthetic item need sorting?";
-    let before = ConfigRevision::from_bytes(&std::fs::read(paths.config_file()).unwrap());
+async fn open_mixed_editor(terminal: &mut Terminal) -> u128 {
     let nav = Instant::now();
     terminal.keys(b":");
     terminal
@@ -225,6 +225,10 @@ async fn mixed_create(
             f.contains("Create split") && f.contains("What belongs here?")
         })
         .await;
+    nav_us
+}
+
+async fn fill_mixed_editor(terminal: &mut Terminal, name: &str) -> (u128, u128) {
     let name_start = Instant::now();
     terminal.keys(name.as_bytes());
     terminal
@@ -243,6 +247,14 @@ async fn mixed_create(
         .await;
     let criterion_us = question_start.elapsed().as_micros();
     actions::focus(terminal, "Save").await;
+    (name_us, criterion_us)
+}
+
+async fn pending_before_save(
+    paths: &Paths,
+    client: &DaemonClient,
+    before: &ConfigRevision,
+) -> (i64, i64, i64) {
     let old_generation = mixed_scalar(paths, "SELECT generation FROM split_runtime");
     let active = mixed_scalar(
         paths,
@@ -253,52 +265,70 @@ async fn mixed_create(
         "SELECT count(*) FROM messages WHERE account_id=3 AND remote_id='m1'",
     );
     let ready = mixed_list(client, "before-enter", None).await;
-    assert_eq!(ready.revision, before);
+    assert_eq!(&ready.revision, before);
     assert_eq!(active, 2);
     assert_eq!(incoming, 0);
     assert_eq!(ready.service_status.pending_count, 2);
+    (old_generation, active, incoming)
+}
+
+async fn visible_save(terminal: &mut Terminal, name: &str, save: Instant) -> (u128, bool, u128) {
+    let first = terminal
+        .wait("first visible save progress or success", |f| {
+            f.contains("Saving or loading") || f.contains("Manage splits") && f.contains(name)
+        })
+        .await;
+    let feedback_us = save.elapsed().as_micros();
+    let initial_pending = first.contains("Saving or loading");
+    let accepted_us = if first.contains("Manage splits") && first.contains(name) && !initial_pending
+    {
+        feedback_us
+    } else {
+        terminal
+            .wait("authoritative saved split manager", |f| {
+                f.contains("Manage splits") && f.contains(name) && !f.contains("Saving or loading")
+            })
+            .await;
+        save.elapsed().as_micros()
+    };
+    (feedback_us, initial_pending, accepted_us)
+}
+
+async fn saved_revision(
+    paths: &Paths,
+    before: &ConfigRevision,
+    save: Instant,
+) -> (ConfigRevision, u128) {
+    let revision = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let bytes = std::fs::read(paths.config_file()).unwrap();
+            let revision = ConfigRevision::from_bytes(&bytes);
+            if &revision != before {
+                break revision;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+    })
+    .await
+    .expect("single physical Save reaches the private configuration");
+    (revision, save.elapsed().as_micros())
+}
+
+async fn mixed_create(
+    terminal: &mut Terminal,
+    paths: &Paths,
+    client: &DaemonClient,
+    name: &str,
+) -> SplitId {
+    let before = ConfigRevision::from_bytes(&std::fs::read(paths.config_file()).unwrap());
+    let nav_us = open_mixed_editor(terminal).await;
+    let (name_us, criterion_us) = fill_mixed_editor(terminal, name).await;
+    let (old_generation, active, incoming) = pending_before_save(paths, client, &before).await;
     let save = Instant::now();
     terminal.keys(b"\r");
     let ((feedback_us, initial_pending, accepted_us), (revision, config_observed_us)) = tokio::join!(
-        async {
-            let first = terminal
-                .wait("first visible save progress or success", |f| {
-                    f.contains("Saving or loading")
-                        || f.contains("Manage splits") && f.contains(name)
-                })
-                .await;
-            let feedback_us = save.elapsed().as_micros();
-            let initial_pending = first.contains("Saving or loading");
-            let accepted_us =
-                if first.contains("Manage splits") && first.contains(name) && !initial_pending {
-                    feedback_us
-                } else {
-                    terminal
-                        .wait("authoritative saved split manager", |f| {
-                            f.contains("Manage splits")
-                                && f.contains(name)
-                                && !f.contains("Saving or loading")
-                        })
-                        .await;
-                    save.elapsed().as_micros()
-                };
-            (feedback_us, initial_pending, accepted_us)
-        },
-        async {
-            let revision = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                loop {
-                    let bytes = std::fs::read(paths.config_file()).unwrap();
-                    let revision = ConfigRevision::from_bytes(&bytes);
-                    if revision != before {
-                        break revision;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
-                }
-            })
-            .await
-            .expect("single physical Save reaches the private configuration");
-            (revision, save.elapsed().as_micros())
-        }
+        visible_save(terminal, name, save),
+        saved_revision(paths, &before, save),
     );
     let result = mixed_list(client, "accepted", None).await;
     let public_us = save.elapsed().as_micros();
@@ -324,11 +354,36 @@ async fn mixed_create(
     created[0].id
 }
 
+struct PinnedThread {
+    store: Store,
+    identity: ThreadRef,
+}
+
+impl PinnedThread {
+    fn read(paths: &Paths) -> Self {
+        let store = Store::open_reader(&paths.db_file()).unwrap();
+        let identity = splits::thread_ref(store.conn(), 1).unwrap().unwrap();
+        assert_eq!(
+            (identity.account_id, identity.remote_thread_id.as_str()),
+            (1, "qa-remote-thread")
+        );
+        Self { store, identity }
+    }
+
+    fn assert_unchanged(&self) {
+        assert!(splits::thread_ref(self.store.conn(), 1).unwrap().unwrap() == self.identity);
+    }
+}
+
+struct RestartState {
+    listing: SplitListResponse,
+    evaluations: usize,
+    config: Vec<u8>,
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
-    use rail_core::store::{Store, splits};
     let binary = GuardedBinary::qualify().await;
-    let name = "Sort Mixed";
     let dir = tempfile::tempdir().unwrap();
     let _stop = StopsDaemon(&dir);
     let paths = mixed_seed(&dir);
@@ -338,6 +393,40 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
     let (daemon, client) = mixed_daemon(&binary, &dir, &paths, &http, &gmail).await;
     let mut terminal = binary.start(&dir, &http.endpoint).await;
     terminal.protect_secret(SECRET);
+    wait_initial_inbox(&mut terminal).await;
+    let clock = Instant::now();
+    let held = held_pair(&mut http).await;
+    http.automatic();
+    gmail.first_poll().await;
+    let pinned = PinnedThread::read(&paths);
+    let tui = terminal.rail_pid().unwrap();
+    mixed_navigation(&mut terminal).await;
+    println!(
+        "mixed admission Mixed daemon={} tui={tui} evaluator=true first_polls={} gmail_get_started=true eligible_thread={} incarnation={} elapsed_us={}",
+        client.daemon().pid,
+        http.counts().evaluations,
+        pinned.identity.thread_id,
+        pinned.identity.incarnation,
+        clock.elapsed().as_micros()
+    );
+    let id = mixed_create(&mut terminal, &paths, &client, SPLIT_NAME).await;
+
+    // Gmail is released first. The old HTTP responses remain owned by the fixture
+    // across the configuration generation change and the manual correction.
+    select_oldest_thread(&mut terminal).await;
+    release_incoming_mail(&mut terminal, &paths, &gmail, &pinned, clock).await;
+    exclude_oldest_from_billing(&mut terminal, &paths).await;
+    release_late_evaluations(held, clock);
+    let before = state_before_restart(&client, &pinned, &http, &paths, id).await;
+    terminal.assert_secret_absent(SECRET);
+    terminal.finish().await;
+    drop(client);
+    stop_mixed(&dir, &paths, daemon);
+    verify_restart(&binary, &dir, &paths, &http, &gmail, before).await;
+    http.finish().await;
+}
+
+async fn wait_initial_inbox(terminal: &mut Terminal) {
     terminal
         .wait(
             "Inbox and first projection on the same physical daemon",
@@ -349,30 +438,9 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
             },
         )
         .await;
-    let clock = Instant::now();
-    let held = held_pair(&mut http).await;
-    http.automatic();
-    gmail.first_poll().await;
-    let guard = Store::open_reader(&paths.db_file()).unwrap();
-    let pinned = splits::thread_ref(guard.conn(), 1).unwrap().unwrap();
-    assert_eq!(
-        (pinned.account_id, pinned.remote_thread_id.as_str()),
-        (1, "qa-remote-thread")
-    );
-    let tui = terminal.rail_pid().unwrap();
-    mixed_navigation(&mut terminal).await;
-    println!(
-        "mixed admission Mixed daemon={} tui={tui} evaluator=true first_polls={} gmail_get_started=true eligible_thread={} incarnation={} elapsed_us={}",
-        client.daemon().pid,
-        http.counts().evaluations,
-        pinned.thread_id,
-        pinned.incarnation,
-        clock.elapsed().as_micros()
-    );
-    let id = mixed_create(&mut terminal, &paths, &client, name).await;
+}
 
-    // Gmail is released first. The old HTTP responses remain owned by the fixture
-    // across the configuration generation change and the manual correction.
+async fn select_oldest_thread(terminal: &mut Terminal) {
     terminal
         .wait(
             "saved editor returns to the original unobscured Inbox",
@@ -395,7 +463,16 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
         .calibration_frame(|f| selected(f, "subject-0"))
         .await
         .expect("physical Inbox selection pins A thread 1 before the incoming row");
-    assert!(splits::thread_ref(guard.conn(), 1).unwrap().unwrap() == pinned);
+}
+
+async fn release_incoming_mail(
+    terminal: &mut Terminal,
+    paths: &Paths,
+    gmail: &IncomingMail,
+    pinned: &PinnedThread,
+    clock: Instant,
+) {
+    pinned.assert_unchanged();
     let release_at = clock.elapsed().as_micros();
     gmail.release();
     terminal
@@ -416,28 +493,33 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
         .await;
     assert_eq!(
         mixed_scalar(
-            &paths,
+            paths,
             "SELECT count(*) FROM messages WHERE account_id=3 AND remote_id='m1'"
         ),
         1
     );
-    terminal.calibration_frame(|f|selected(f,"subject-0")).await.expect("incoming Inbox reorder preserves the same focused A conversation without a navigation key");
-    assert!(splits::thread_ref(guard.conn(), 1).unwrap().unwrap() == pinned);
+    terminal
+        .calibration_frame(|f| selected(f, "subject-0"))
+        .await
+        .expect("incoming Inbox reorder preserves the same focused A conversation without a navigation key");
+    pinned.assert_unchanged();
     println!(
         "mixed focus Mixed pinned_thread={} incarnation={} focused_before_and_after=subject-0",
-        pinned.thread_id, pinned.incarnation
+        pinned.identity.thread_id, pinned.identity.incarnation
     );
     println!(
         "mixed gates Mixed gmail_release_us={release_at} gmail_visible_or_control_us={} held_old_jev_responses=2",
         clock.elapsed().as_micros()
     );
-    let unsorted = "2";
-    actions::counts(&mut terminal, unsorted, &[("Billing", "2"), (name, "2")]).await;
-    assert_eq!(members(&paths, "Billing"), [1, 3]);
-    assert_eq!(members(&paths, name), [1, 3]);
-    actions::scope(&mut terminal, "Billing").await;
+}
+
+async fn exclude_oldest_from_billing(terminal: &mut Terminal, paths: &Paths) {
+    actions::counts(terminal, UNSORTED, &[("Billing", "2"), (SPLIT_NAME, "2")]).await;
+    assert_eq!(members(paths, "Billing"), [1, 3]);
+    assert_eq!(members(paths, SPLIT_NAME), [1, 3]);
+    actions::scope(terminal, "Billing").await;
     terminal.keys(b"\x1b[F");
-    ui::palette(&mut terminal, "Teach me").await;
+    ui::palette(terminal, "Teach me").await;
     terminal
         .wait("correction is for the pinned oldest reader thread", |f| {
             f.contains("Teach me")
@@ -452,12 +534,15 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
             "one durable manual exclusion with the other overlap intact",
             |f| {
                 f.contains("Excluded from Billing.")
-                    && members(&paths, "Billing") == [3]
-                    && members(&paths, name) == [1, 3]
+                    && members(paths, "Billing") == [3]
+                    && members(paths, SPLIT_NAME) == [1, 3]
             },
         )
         .await;
     terminal.keys(b"\x1b");
+}
+
+fn release_late_evaluations(held: [Evaluation; 2], clock: Instant) {
     let mut old_server_replies_accepted = 0;
     for reply in held {
         old_server_replies_accepted += usize::from(reply.high());
@@ -466,14 +551,23 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
         "mixed gates Mixed old_evaluation_release_us={} old_server_reply_receivers={old_server_replies_accepted}",
         clock.elapsed().as_micros()
     );
-    let after = mixed_list(&client, "post-correction-and-late-reply", None).await;
+}
+
+async fn state_before_restart(
+    client: &DaemonClient,
+    pinned: &PinnedThread,
+    http: &Http,
+    paths: &Paths,
+    id: SplitId,
+) -> RestartState {
+    let after = mixed_list(client, "post-correction-and-late-reply", None).await;
     assert_eq!(after.counts.unsorted, Some(2));
     assert_eq!(after.counts.splits[&id], Some(2));
     assert_eq!(after.service_status.pending_count, 0);
-    let other = mixed_list(&client, "excluded-accounts", Some(vec![2, 3])).await;
+    let other = mixed_list(client, "excluded-accounts", Some(vec![2, 3])).await;
     assert_eq!(other.counts.unsorted, after.counts.unsorted);
     assert!(other.counts.splits.values().all(|v| *v == Some(0)));
-    assert!(splits::thread_ref(guard.conn(), 1).unwrap().unwrap() == pinned);
+    pinned.assert_unchanged();
     let before_restart = http.counts().evaluations;
     assert!((2..=6).contains(&before_restart));
     assert_eq!(http.counts().models, 0);
@@ -481,39 +575,48 @@ async fn split_e01_keyboard_create_with_simultaneous_sorting_and_mail_sync() {
         u32::try_from(before_restart).unwrap(),
         after.service_status.requests_started_today
     );
-    let bytes = std::fs::read(paths.config_file()).unwrap();
-    terminal.assert_secret_absent(SECRET);
-    terminal.finish().await;
-    drop(client);
-    stop_mixed(&dir, &paths, daemon);
-    let (daemon, restarted) = mixed_daemon(&binary, &dir, &paths, &http, &gmail).await;
-    let mut fresh = binary.start(&dir, &http.endpoint).await;
+    RestartState {
+        listing: after,
+        evaluations: before_restart,
+        config: std::fs::read(paths.config_file()).unwrap(),
+    }
+}
+
+async fn verify_restart(
+    binary: &GuardedBinary,
+    dir: &tempfile::TempDir,
+    paths: &Paths,
+    http: &Http,
+    gmail: &IncomingMail,
+    before: RestartState,
+) {
+    let (daemon, restarted) = mixed_daemon(binary, dir, paths, http, gmail).await;
+    let mut fresh = binary.start(dir, &http.endpoint).await;
     fresh.protect_secret(SECRET);
-    actions::counts(&mut fresh, unsorted, &[("Billing", "1"), (name, "2")]).await;
+    actions::counts(&mut fresh, UNSORTED, &[("Billing", "1"), (SPLIT_NAME, "2")]).await;
     println!(
         "mixed restart Mixed daemon={} tui={}",
         restarted.daemon().pid,
         fresh.rail_pid().unwrap()
     );
     let post = mixed_list(&restarted, "restarted", None).await;
-    assert_eq!(post.revision, after.revision);
-    assert_eq!(post.counts, after.counts);
-    assert_eq!(post.definitions, after.definitions);
-    assert_eq!(std::fs::read(paths.config_file()).unwrap(), bytes);
-    assert_eq!(members(&paths, "Billing"), [3]);
-    assert_eq!(members(&paths, name), [1, 3]);
-    assert_eq!(http.counts().evaluations, before_restart);
+    assert_eq!(post.revision, before.listing.revision);
+    assert_eq!(post.counts, before.listing.counts);
+    assert_eq!(post.definitions, before.listing.definitions);
+    assert_eq!(std::fs::read(paths.config_file()).unwrap(), before.config);
+    assert_eq!(members(paths, "Billing"), [3]);
+    assert_eq!(members(paths, SPLIT_NAME), [1, 3]);
+    assert_eq!(http.counts().evaluations, before.evaluations);
     fresh.assert_secret_absent(SECRET);
     fresh.finish().await;
     drop(restarted);
-    stop_mixed(&dir, &paths, daemon);
+    stop_mixed(dir, paths, daemon);
     let (requests, fetches) = gmail.requests().await;
     assert!((1..=4).contains(&fetches));
     assert!((1..=24).contains(&requests));
     println!(
-        "mixed complete Mixed late_answers=2 jev_calls={} gmail_calls={requests} gmail_m1_fetches={fetches} final_unsorted={unsorted} billing=[3] created=[1,3] unconsented_members=0 private_socket_removed={}",
+        "mixed complete Mixed late_answers=2 jev_calls={} gmail_calls={requests} gmail_m1_fetches={fetches} final_unsorted={UNSORTED} billing=[3] created=[1,3] unconsented_members=0 private_socket_removed={}",
         http.counts().evaluations,
         !paths.socket_file().exists()
     );
-    http.finish().await;
 }

@@ -214,8 +214,20 @@ async fn block(binary: &GuardedBinary, block: usize, enabled: bool) -> Vec<u64> 
         0,
         "local cached navigation performs no evaluation"
     );
+    stop_fixture_daemon(&dir, &mut daemon).await;
+    http.finish().await;
+    let samples = samples.expect("every planned key matched its complete prequalified target");
+    assert_eq!(samples.len(), WARMUP + MEASURED);
+    println!(
+        "keypress_block {}",
+        json!({"block":block,"enabled":enabled,"warmup":WARMUP,"samples":MEASURED,"geometry":[120,40],"keys":["1b5b42","1b5b41"],"elapsed_ns":samples})
+    );
+    samples[WARMUP..].to_vec()
+}
+
+async fn stop_fixture_daemon(dir: &tempfile::TempDir, daemon: &mut KillsChild) {
     assert!(
-        bounded(rail_cmd(&dir).args(["daemon", "stop"]))
+        bounded(rail_cmd(dir).args(["daemon", "stop"]))
             .status
             .success()
     );
@@ -229,14 +241,6 @@ async fn block(binary: &GuardedBinary, block: usize, enabled: bool) -> Vec<u64> 
         assert!(Instant::now() < deadline, "owned daemon failed to exit");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    http.finish().await;
-    let samples = samples.expect("every planned key matched its complete prequalified target");
-    assert_eq!(samples.len(), WARMUP + MEASURED);
-    println!(
-        "keypress_block {}",
-        json!({"block":block,"enabled":enabled,"warmup":WARMUP,"samples":MEASURED,"geometry":[120,40],"keys":["1b5b42","1b5b41"],"elapsed_ns":samples})
-    );
-    samples[WARMUP..].to_vec()
 }
 
 #[test]

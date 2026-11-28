@@ -84,6 +84,25 @@ async fn split_endpoint_binary_context_canonical_and_proxy_bypass() {
     onboard(&client).await;
     let revision = wait_for_memberships(&client).await;
     check_requests(target.received_requests().await.unwrap());
+    check_question_versions(&client, &dir, revision).await;
+    assert!(
+        proxy.received_requests().await.unwrap().is_empty(),
+        "fixture bypasses all proxy variables"
+    );
+    stop(client).await;
+    let output = finish(child, Duration::from_secs(10)).await;
+    output.assert_bounded();
+    assert!(output.status.success(), "fixture daemon exits normally");
+    output.assert_redacted();
+    assert_logs_clean(&dir);
+}
+
+#[cfg(debug_assertions)]
+async fn check_question_versions(
+    client: &DaemonClient,
+    dir: &tempfile::TempDir,
+    revision: ConfigRevision,
+) {
     let reader = Store::open_reader(&Paths::all_in(dir.path()).db_file()).unwrap();
     let thread = rail_core::store::splits::thread_ref(reader.conn(), 1)
         .unwrap()
@@ -101,16 +120,6 @@ async fn split_endpoint_binary_context_canonical_and_proxy_bypass() {
             rail_core::splits::input::ACTIVE_QUESTION_TEMPLATE.version()
         );
     }
-    assert!(
-        proxy.received_requests().await.unwrap().is_empty(),
-        "fixture bypasses all proxy variables"
-    );
-    stop(client).await;
-    let output = finish(child, Duration::from_secs(10)).await;
-    output.assert_bounded();
-    assert!(output.status.success(), "fixture daemon exits normally");
-    output.assert_redacted();
-    assert_logs_clean(&dir);
 }
 
 #[cfg(debug_assertions)]
@@ -273,6 +282,25 @@ fn check_requests(requests: Vec<wiremock::Request>) {
     assert!(post.url.path() == "/v1/systemone", "fixed evaluation route");
     let value: serde_json::Value =
         serde_json::from_slice(&post.body).expect("canonical JSON request");
+    check_compiled_questions(&value);
+    for request in requests {
+        let expected = format!("Bearer {SECRET}");
+        require_authorization(
+            request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                == Some(expected.as_str()),
+        );
+        assert!(
+            request.headers["accept-encoding"] == "identity",
+            "identity encoding"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+fn check_compiled_questions(value: &serde_json::Value) {
     assert!(value["model"] == "jev-1.14.0", "pinned model");
     let questions = value["questions"].as_object().expect("question map");
     assert_eq!(questions["rail_mail_evidence_v1"]["type"], "choice");
@@ -296,20 +324,6 @@ fn check_requests(requests: Vec<wiremock::Request>) {
         assert_eq!(
             questions[id],
             serde_json::to_value(template.compile(criterion)).unwrap()
-        );
-    }
-    for request in requests {
-        let expected = format!("Bearer {SECRET}");
-        require_authorization(
-            request
-                .headers
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                == Some(expected.as_str()),
-        );
-        assert!(
-            request.headers["accept-encoding"] == "identity",
-            "identity encoding"
         );
     }
 }

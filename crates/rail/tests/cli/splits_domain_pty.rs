@@ -434,6 +434,10 @@ async fn assert_winners(terminal: &mut Terminal, paths: &Paths) {
         &["You chose this for this conversation."],
     )
     .await;
+    assert_stored_winners(paths);
+}
+
+fn assert_stored_winners(paths: &Paths) {
     let store = Store::open_reader(&paths.db_file()).unwrap();
     let sources: Vec<(i64, String, String)> = store
         .conn()

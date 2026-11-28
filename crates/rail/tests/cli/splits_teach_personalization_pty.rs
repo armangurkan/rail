@@ -7,9 +7,10 @@ use std::time::Duration;
 use rail_core::daemon::DaemonClient;
 use rail_core::ops::op;
 use rail_core::ops::splits::{
-    SplitListRequest, SplitPutRequest, SplitTeachApplyRequest, SplitTeachReadRequest,
+    SplitListRequest, SplitListResponse, SplitPutRequest, SplitTeachApplyRequest,
+    SplitTeachReadRequest, SplitTeachReadResponse,
 };
-use rail_core::splits::{ResolutionKind, ResolutionSource, RuleDecision};
+use rail_core::splits::{ResolutionKind, ResolutionSource, RuleDecision, SplitId};
 
 use super::e01_terminal::Terminal;
 #[path = "splits_teach_personalization_pty/bulk.rs"]
@@ -100,27 +101,8 @@ async fn check(
     kind: ResolutionKind,
     source: ResolutionSource,
 ) {
-    let who = profile.thread(remote);
-    let view = client
-        .call::<op::SplitList>(&SplitListRequest {
-            accounts: Some(vec![who.account_id]),
-        })
-        .await
-        .unwrap();
-    let sid = view
-        .definitions
-        .iter()
-        .find(|d| d.id.to_string() == SID)
-        .unwrap()
-        .id;
-    let reply = client
-        .call::<op::SplitTeachRead>(&SplitTeachReadRequest {
-            thread: who.clone(),
-            expected_revision: view.revision,
-        })
-        .await
-        .unwrap();
-    assert_eq!(reply.thread, who);
+    let (view, sid, reply) = filing_view(profile, client, remote).await;
+    let who = &reply.thread;
     let result = &reply.rules.resolutions[&sid];
     let filed = profile.rows(who.account_id, Some(sid));
     let unsorted = profile.rows(who.account_id, None);
@@ -148,15 +130,50 @@ async fn check(
         kind != ResolutionKind::Included,
         "actual Unsorted membership for {remote}"
     );
+    assert_account_projection(&view, sid, filed.len(), unsorted.len());
+}
+
+async fn filing_view(
+    profile: &Profile,
+    client: &DaemonClient,
+    remote: &str,
+) -> (SplitListResponse, SplitId, SplitTeachReadResponse) {
+    let who = profile.thread(remote);
+    let view = client
+        .call::<op::SplitList>(&SplitListRequest {
+            accounts: Some(vec![who.account_id]),
+        })
+        .await
+        .unwrap();
+    let sid = view
+        .definitions
+        .iter()
+        .find(|d| d.id.to_string() == SID)
+        .unwrap()
+        .id;
+    let reply = client
+        .call::<op::SplitTeachRead>(&SplitTeachReadRequest {
+            thread: who.clone(),
+            expected_revision: view.revision.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.thread, who);
+    (view, sid, reply)
+}
+
+fn assert_account_projection(
+    view: &SplitListResponse,
+    sid: SplitId,
+    filed: usize,
+    unsorted: usize,
+) {
     assert_eq!(
         view.counts.splits[&sid],
-        Some(filed.len().try_into().unwrap()),
+        Some(filed.try_into().unwrap()),
         "account projection and public count agree"
     );
-    assert_eq!(
-        view.counts.unsorted,
-        Some(unsorted.len().try_into().unwrap())
-    );
+    assert_eq!(view.counts.unsorted, Some(unsorted.try_into().unwrap()));
     assert_eq!(
         view.service_status.requests_started_today, 0,
         "offline fixture has no hosted request debits"
@@ -325,6 +342,41 @@ async fn exclude_just_this_arrival(profile: &Profile, client: &DaemonClient, rem
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
     let mut profile = Profile::new();
+    let binary = qualified_binary(&profile).await;
+    let river = profile.arrive(0, RIVER_TRAIN, REPEATING, MIXED_SENDER);
+    let lake = profile.arrive(1, LAKE_TRAIN, REPEATING, MIXED_SENDER);
+    let daemon = Daemon::start(&profile, &binary).await;
+    let mut tui = open_teach(&profile, &binary, RIVER_TRAIN, 0).await;
+    teach_river_with_consent(&mut profile, &daemon.client, &mut tui, &river).await;
+    let changed = check_river_arrivals(&mut profile, &daemon.client).await;
+    undo_and_relearn(&mut profile, &daemon.client, &mut tui, &changed).await;
+    close(tui).await;
+    daemon.stop().await;
+    let daemon = Daemon::start(&profile, &binary).await;
+    let restarted = check_restarted_arrivals(&mut profile, &daemon.client).await;
+    let mut tui = open_teach(&profile, &binary, LAKE_TRAIN, 1).await;
+    consent(&mut tui, 1, b'e').await;
+    check(
+        &profile,
+        &daemon.client,
+        &lake,
+        ResolutionKind::Excluded,
+        ResolutionSource::Conversation,
+    )
+    .await;
+    let (negative, positive) = check_opposite_accounts(&mut profile, &daemon.client).await;
+    check_varied_arrivals(&mut profile, &daemon.client).await;
+    forget_lake_example(&mut profile, &daemon.client, &mut tui, &lake, &negative).await;
+    close(tui).await;
+    exclude_just_this_arrival(&profile, &daemon.client, &positive).await;
+    edit_criterion(&daemon.client).await;
+    let revised = profile.arrive(0, "Checkout outage INC-9909", REPEATING, MIXED_SENDER);
+    check_unlearned(&profile, &daemon.client, &revised).await;
+    check_unlearned(&profile, &daemon.client, &restarted).await;
+    daemon.stop().await;
+}
+
+async fn qualified_binary(profile: &Profile) -> PathBuf {
     let binary = std::env::var_os("RAIL_PERSONAL_QA_BIN")
         .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rail")), PathBuf::from);
     let digest = Terminal::fingerprint(&profile.dir, &binary).await;
@@ -335,25 +387,30 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
         "real terminal/daemon executable={} sha256={digest}",
         binary.display()
     );
-    let river = profile.arrive(0, RIVER_TRAIN, REPEATING, MIXED_SENDER);
-    let lake = profile.arrive(1, LAKE_TRAIN, REPEATING, MIXED_SENDER);
-    let daemon = Daemon::start(&profile, &binary).await;
-    let mut tui = open_teach(&profile, &binary, RIVER_TRAIN, 0).await;
+    binary
+}
+
+async fn teach_river_with_consent(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    river: &str,
+) {
     tui.keys(b"i");
     tui.wait("this-conversation include committed", |frame| {
         frame.contains("Included in Operations.")
     })
     .await;
     check(
-        &profile,
-        &daemon.client,
-        &river,
+        profile,
+        client,
+        river,
         ResolutionKind::Included,
         ResolutionSource::Conversation,
     )
     .await;
     let ordinary = profile.arrive(0, "Checkout outage INC-4598", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &ordinary).await;
+    check_unlearned(profile, client, &ordinary).await;
     tui.keys(b"t");
     tui.wait(
         "consent is visibly scoped before it can be granted",
@@ -366,21 +423,24 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
     })
     .await;
     let cancelled = profile.arrive(0, "Checkout outage INC-4699", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &cancelled).await;
-    consent(&mut tui, 0, b'i').await;
-    historical_filing(&profile, &daemon.client, &ordinary).await;
-    historical_filing(&profile, &daemon.client, &cancelled).await;
+    check_unlearned(profile, client, &cancelled).await;
+    consent(tui, 0, b'i').await;
+    historical_filing(profile, client, &ordinary).await;
+    historical_filing(profile, client, &cancelled).await;
+}
+
+async fn check_river_arrivals(profile: &mut Profile, client: &DaemonClient) -> String {
     let changed = profile.arrive(0, "Checkout outage INC-9756", REPEATING, MIXED_SENDER);
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &changed,
         ResolutionKind::Included,
         ResolutionSource::Personal,
     )
     .await;
     let decoy = profile.arrive(0, "Relay monthly newsletter", NEWS, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &decoy).await;
+    check_unlearned(profile, client, &decoy).await;
     let filtered = profile.arrive_with_read_state(
         0,
         "Checkout outage INC-7208",
@@ -389,31 +449,40 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
         true,
     );
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &filtered,
         ResolutionKind::Excluded,
         ResolutionSource::Filter,
     )
     .await;
     let other = profile.arrive(1, "Checkout outage INC-9756", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &other).await;
+    check_unlearned(profile, client, &other).await;
+    changed
+}
+
+async fn undo_and_relearn(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    changed: &str,
+) {
     tui.keys(b"u");
     tui.wait("undo committed", |frame| {
         frame.contains("Split choices restored.")
     })
     .await;
     let undone = profile.arrive(0, "Checkout outage INC-7643", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &undone).await;
-    check_unlearned(&profile, &daemon.client, &changed).await;
-    consent(&mut tui, 0, b'i').await;
-    close(tui).await;
-    daemon.stop().await;
-    let daemon = Daemon::start(&profile, &binary).await;
+    check_unlearned(profile, client, &undone).await;
+    check_unlearned(profile, client, changed).await;
+    consent(tui, 0, b'i').await;
+}
+
+async fn check_restarted_arrivals(profile: &mut Profile, client: &DaemonClient) -> String {
     let restarted = profile.arrive(0, "Checkout outage INC-7800", REPEATING, MIXED_SENDER);
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &restarted,
         ResolutionKind::Included,
         ResolutionSource::Personal,
@@ -426,36 +495,30 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
         "duty@other.example.test",
     );
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &paraphrase,
         ResolutionKind::Included,
         ResolutionSource::Personal,
     )
     .await;
-    let mut tui = open_teach(&profile, &binary, LAKE_TRAIN, 1).await;
-    consent(&mut tui, 1, b'e').await;
-    check(
-        &profile,
-        &daemon.client,
-        &lake,
-        ResolutionKind::Excluded,
-        ResolutionSource::Conversation,
-    )
-    .await;
+    restarted
+}
+
+async fn check_opposite_accounts(profile: &mut Profile, client: &DaemonClient) -> (String, String) {
     let negative = profile.arrive(1, "Checkout outage INC-5140", REPEATING, MIXED_SENDER);
     let positive = profile.arrive(0, "Checkout outage INC-5140", REPEATING, MIXED_SENDER);
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &negative,
         ResolutionKind::Excluded,
         ResolutionSource::Personal,
     )
     .await;
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &positive,
         ResolutionKind::Included,
         ResolutionSource::Personal,
@@ -468,13 +531,17 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
         "duty@other.example.test",
     );
     check(
-        &profile,
-        &daemon.client,
+        profile,
+        client,
         &lake_paraphrase,
         ResolutionKind::Excluded,
         ResolutionSource::Personal,
     )
     .await;
+    (negative, positive)
+}
+
+async fn check_varied_arrivals(profile: &mut Profile, client: &DaemonClient) {
     for (account, expected) in [(0, ResolutionKind::Included), (1, ResolutionKind::Excluded)] {
         let telegraphic = profile.arrive(
             account,
@@ -483,8 +550,8 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
             "pager@other.example.test",
         );
         check(
-            &profile,
-            &daemon.client,
+            profile,
+            client,
             &telegraphic,
             expected,
             ResolutionSource::Personal,
@@ -492,14 +559,23 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
         .await;
     }
     let lake_decoy = profile.arrive(1, "Relay monthly newsletter", NEWS, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &lake_decoy).await;
+    check_unlearned(profile, client, &lake_decoy).await;
     let truncated = profile.arrive(
         0,
         "Checkout outage INC-0924",
         &REPEATING.repeat(30),
         MIXED_SENDER,
     );
-    check_unlearned(&profile, &daemon.client, &truncated).await;
+    check_unlearned(profile, client, &truncated).await;
+}
+
+async fn forget_lake_example(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    lake: &str,
+    negative: &str,
+) {
     tui.keys(b"t");
     tui.wait("the retained negative example can be forgotten", |frame| {
         frame.contains(ACCOUNTS[1]) && frame.contains("f Forget example")
@@ -511,21 +587,14 @@ async fn split_teach_personalization_offline_pty_arrivals_undo_and_restart() {
     })
     .await;
     check(
-        &profile,
-        &daemon.client,
-        &lake,
+        profile,
+        client,
+        lake,
         ResolutionKind::Excluded,
         ResolutionSource::Conversation,
     )
     .await;
     let forgotten = profile.arrive(1, "Checkout outage INC-5581", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &forgotten).await;
-    check_unlearned(&profile, &daemon.client, &negative).await;
-    close(tui).await;
-    exclude_just_this_arrival(&profile, &daemon.client, &positive).await;
-    edit_criterion(&daemon.client).await;
-    let revised = profile.arrive(0, "Checkout outage INC-9909", REPEATING, MIXED_SENDER);
-    check_unlearned(&profile, &daemon.client, &revised).await;
-    check_unlearned(&profile, &daemon.client, &restarted).await;
-    daemon.stop().await;
+    check_unlearned(profile, client, &forgotten).await;
+    check_unlearned(profile, client, negative).await;
 }

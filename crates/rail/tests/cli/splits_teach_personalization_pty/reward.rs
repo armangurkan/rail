@@ -142,6 +142,42 @@ async fn train(
 ) {
     let shown = read(profile, client, remote).await;
     let before = signed_count(profile);
+    let include = reveal_suggestion(tui, account).await;
+    let accepted = include == (answer == b'i');
+    tui.keys(if accepted { b"\r" } else { b"r" });
+    tui.wait("the actual feedback was committed", |frame| {
+        frame.contains("Feedback saved. Local learning queued.") && frame.contains("u Undo")
+    })
+    .await;
+    let current = read(profile, client, remote).await;
+    let (stored_shown, stored_decision): (i64, i64) = Store::open_reader(&profile.paths.db_file())
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT shown,decision FROM split_personal_examples WHERE thread_id=?1",
+            [current.thread.thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored_shown, if include { 1 } else { -1 });
+    assert_eq!(stored_decision, if answer == b'i' { 1 } else { -1 });
+    assert_eq!(signed_count(profile), before + 1);
+    assert_feedback_replay_rejected(profile, client, &shown, accepted, before).await;
+    println!(
+        "signed thread={remote} account={} proposal={:?} shown={stored_shown} decision={stored_decision} key={}",
+        current.thread.account_address,
+        shown.proposals,
+        if accepted { "Enter" } else { "r" }
+    );
+    assert_eq!(current.thread.account_address, ACCOUNTS[account]);
+    assert_eq!(
+        current.lessons.len(),
+        1,
+        "one explicitly saved example for this conversation"
+    );
+}
+
+async fn reveal_suggestion(tui: &mut Terminal, account: usize) -> bool {
     tui.keys(b"t");
     let frame = tui
         .wait("the action and account are rendered", |frame| {
@@ -162,25 +198,16 @@ async fn train(
     };
     let include = frame.contains("suggestion: Include");
     assert!(include || frame.contains("suggestion: Exclude"));
-    let accepted = include == (answer == b'i');
-    tui.keys(if accepted { b"\r" } else { b"r" });
-    tui.wait("the actual feedback was committed", |frame| {
-        frame.contains("Feedback saved. Local learning queued.") && frame.contains("u Undo")
-    })
-    .await;
-    let current = read(profile, client, remote).await;
-    let (stored_shown, stored_decision): (i64, i64) = Store::open_reader(&profile.paths.db_file())
-        .unwrap()
-        .conn()
-        .query_row(
-            "SELECT shown,decision FROM split_personal_examples WHERE thread_id=?1",
-            [current.thread.thread_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(stored_shown, if include { 1 } else { -1 });
-    assert_eq!(stored_decision, if answer == b'i' { 1 } else { -1 });
-    assert_eq!(signed_count(profile), before + 1);
+    include
+}
+
+async fn assert_feedback_replay_rejected(
+    profile: &Profile,
+    client: &DaemonClient,
+    shown: &SplitTeachReadResponse,
+    accepted: bool,
+    before: i64,
+) {
     let split = *shown.rules.resolutions.keys().next().unwrap();
     let replay = client
         .call::<op::SplitTeachFeedback>(&SplitTeachFeedbackRequest {
@@ -206,18 +233,6 @@ async fn train(
         signed_count(profile),
         before + 1,
         "a repeated key cannot add a reward"
-    );
-    println!(
-        "signed thread={remote} account={} proposal={:?} shown={stored_shown} decision={stored_decision} key={}",
-        current.thread.account_address,
-        shown.proposals,
-        if accepted { "Enter" } else { "r" }
-    );
-    assert_eq!(current.thread.account_address, ACCOUNTS[account]);
-    assert_eq!(
-        current.lessons.len(),
-        1,
-        "one explicitly saved example for this conversation"
     );
 }
 
@@ -283,6 +298,8 @@ async fn legacy_outage_anchor(
     );
 }
 
+const ONE_OFF_SUBJECT: &str = "Individual action control";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_reward_frozen_accounts_pty() {
     let cases = cases();
@@ -291,29 +308,95 @@ async fn split_reward_frozen_accounts_pty() {
     fingerprint(&profile, &binary).await;
     let learned = arrivals(&mut profile, &cases, &cases.teach);
     let historical = arrivals(&mut profile, &cases, &cases.held_out);
-    let one_off_subject = "Individual action control";
-    let one_off = profile.arrive(0, one_off_subject, &cases.teach[0][2], &cases.sender);
+    let one_off = profile.arrive(0, ONE_OFF_SUBJECT, &cases.teach[0][2], &cases.sender);
     let daemon = Daemon::start(&profile, &binary).await;
-    for pair in &historical {
+    assert_abstentions(&profile, &daemon.client, &historical, "silence").await;
+    give_signed_rewards(
+        &mut profile,
+        &daemon.client,
+        &binary,
+        &cases,
+        &learned,
+        &one_off,
+    )
+    .await;
+
+    let fresh = arrivals(&mut profile, &cases, &cases.held_out);
+    // These fixture batches are committed from this test process. Real provider batches
+    // increment the daemon writer's watch after commit. An ordinary local draft commit
+    // increments that same watch without changing a filing, lesson, or model version.
+    commit_local_draft(&profile, &daemon.client, "after-fixture-arrivals").await;
+    for (stage, runs) in [("historical", &historical), ("arrival", &fresh)] {
+        assert_frozen_filings(&profile, &daemon.client, &cases, runs, stage).await;
+    }
+    daemon.stop().await;
+    let daemon = Daemon::start(&profile, &binary).await;
+    let restarted = arrivals(&mut profile, &cases, &cases.held_out);
+    commit_local_draft(&profile, &daemon.client, "after-fixture-restart-arrivals").await;
+    assert_frozen_filings(&profile, &daemon.client, &cases, &restarted, "restart").await;
+    forget_drill_example(
+        &mut profile,
+        &daemon.client,
+        &binary,
+        &cases,
+        &learned[0][0],
+        &restarted[0][1],
+    )
+    .await;
+    daemon.stop().await;
+}
+
+async fn give_signed_rewards(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    binary: &Path,
+    cases: &Cases,
+    learned: &[[String; 2]],
+    one_off: &str,
+) {
+    let mut tui = open_teach(profile, binary, ONE_OFF_SUBJECT, 10).await;
+    let controls =
+        one_off_controls(profile, client, cases, &mut tui, one_off, ONE_OFF_SUBJECT).await;
+    teach_drill_after_undo(
+        profile,
+        client,
+        &mut tui,
+        &cases.teach[0][1],
+        &learned[0][0],
+        &controls[0][0],
+    )
+    .await;
+    teach_other_rewards(profile, client, &mut tui, cases, learned).await;
+    tui.finish().await;
+}
+
+async fn assert_abstentions(
+    profile: &Profile,
+    client: &DaemonClient,
+    pairs: &[[String; 2]],
+    stage: &str,
+) {
+    for pair in pairs {
         for remote in pair {
-            expect_case(&profile, &daemon.client, remote, "abstain", "silence").await;
+            expect_case(profile, client, remote, "abstain", stage).await;
         }
     }
+}
 
-    let drill = &cases.teach[0][1];
-    let outage = &cases.teach[1][1];
-    let mut tui = open_teach(&profile, &binary, one_off_subject, 10).await;
+async fn one_off_controls(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    cases: &Cases,
+    tui: &mut Terminal,
+    one_off: &str,
+    one_off_subject: &str,
+) -> Vec<[String; 2]> {
     tui.keys(b"e");
     tui.wait("one-off Exclude commits", |frame| {
         frame.contains("Excluded from Operations.")
     })
     .await;
-    assert!(
-        read(&profile, &daemon.client, &one_off)
-            .await
-            .lessons
-            .is_empty()
-    );
+    assert!(read(profile, client, one_off).await.lessons.is_empty());
     tui.keys(b"t");
     tui.wait("consent was offered", |frame| {
         frame.contains(ACCOUNTS[0]) && frame.to_lowercase().contains("similar")
@@ -324,51 +407,57 @@ async fn split_reward_frozen_accounts_pty() {
         frame.contains("i Include") && frame.contains("e Exclude")
     })
     .await;
-    assert!(
-        read(&profile, &daemon.client, &one_off)
-            .await
-            .lessons
-            .is_empty()
-    );
-    let controls = arrivals(&mut profile, &cases, &cases.held_out);
-    for pair in &controls {
-        for remote in pair {
-            expect_case(
-                &profile,
-                &daemon.client,
-                remote,
-                "abstain",
-                "canceled/one-off",
-            )
-            .await;
-        }
-    }
-
+    assert!(read(profile, client, one_off).await.lessons.is_empty());
+    let controls = arrivals(profile, cases, &cases.held_out);
+    assert_abstentions(profile, client, &controls, "canceled/one-off").await;
     assert_eq!(
-        signed_count(&profile),
+        signed_count(profile),
         0,
         "silence, one-off and canceled consent"
     );
-    leave(&mut tui, one_off_subject).await;
-    select_teach(&mut tui, drill, 0).await;
-    train(&profile, &daemon.client, &mut tui, &learned[0][0], 0, b'e').await;
+    leave(tui, one_off_subject).await;
+    controls
+}
+
+async fn teach_drill_after_undo(
+    profile: &Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    drill: &str,
+    learned: &str,
+    control: &str,
+) {
+    select_teach(tui, drill, 0).await;
+    train(profile, client, tui, learned, 0, b'e').await;
     tui.keys(b"u");
     tui.wait("real Undo restores the prior choice", |frame| {
         frame.contains("Split choices restored.")
     })
     .await;
-    let undone = read(&profile, &daemon.client, &learned[0][0]).await;
+    let undone = read(profile, client, learned).await;
     assert!(undone.lessons.is_empty());
-    assert_eq!(signed_count(&profile), 0);
-    expect_case(&profile, &daemon.client, &controls[0][0], "abstain", "undo").await;
-    train(&profile, &daemon.client, &mut tui, &learned[0][0], 0, b'e').await;
-    leave(&mut tui, drill).await;
-    let anchors = arrivals(&mut profile, &cases, &cases.teach[1..]);
+    assert_eq!(signed_count(profile), 0);
+    expect_case(profile, client, control, "abstain", "undo").await;
+    train(profile, client, tui, learned, 0, b'e').await;
+    leave(tui, drill).await;
+}
+
+async fn teach_other_rewards(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    cases: &Cases,
+    learned: &[[String; 2]],
+) {
+    let drill = &cases.teach[0][1];
+    let outage = &cases.teach[1][1];
+    let anchors = arrivals(profile, cases, &cases.teach[1..]);
     for (slot, account, subject, up, answer) in [
         (0, 1, drill, 1, b'i'),
         (1, 0, outage, 2, b'i'),
         (1, 1, outage, 3, b'e'),
     ] {
+        let remote = &learned[slot][account];
         if slot == 1 {
             // An older explicit demonstration gives this new context a binary filing.
             // The fresh, separate training row can now receive a signed Enter/r click.
@@ -377,11 +466,11 @@ async fn split_reward_frozen_accounts_pty() {
             } else {
                 RuleDecision::Exclude
             };
-            legacy_outage_anchor(&profile, &daemon.client, &anchors[0][account], decision).await;
+            legacy_outage_anchor(profile, client, &anchors[0][account], decision).await;
             expect_case(
-                &profile,
-                &daemon.client,
-                &learned[slot][account],
+                profile,
+                client,
+                remote,
                 if account == 0 {
                     "included/personal"
                 } else {
@@ -391,56 +480,43 @@ async fn split_reward_frozen_accounts_pty() {
             )
             .await;
         }
-        select_teach(&mut tui, subject, up).await;
-        train(
-            &profile,
-            &daemon.client,
-            &mut tui,
-            &learned[slot][account],
-            account,
-            answer,
-        )
-        .await;
-        leave(&mut tui, subject).await;
+        select_teach(tui, subject, up).await;
+        train(profile, client, tui, remote, account, answer).await;
+        leave(tui, subject).await;
     }
-    tui.finish().await;
+}
 
-    let fresh = arrivals(&mut profile, &cases, &cases.held_out);
-    // These fixture batches are committed from this test process. Real provider batches
-    // increment the daemon writer's watch after commit. An ordinary local draft commit
-    // increments that same watch without changing a filing, lesson, or model version.
-    commit_local_draft(&profile, &daemon.client, "after-fixture-arrivals").await;
-    for (stage, runs) in [("historical", &historical), ("arrival", &fresh)] {
-        for (idx, [key, _, _]) in cases.held_out.iter().enumerate() {
-            for (account, name) in ["river", "lake"].iter().enumerate() {
-                expect_case(
-                    &profile,
-                    &daemon.client,
-                    &runs[idx][account],
-                    &cases.expectations[*name][key],
-                    stage,
-                )
-                .await;
-            }
-        }
-    }
-    daemon.stop().await;
-    let daemon = Daemon::start(&profile, &binary).await;
-    let restarted = arrivals(&mut profile, &cases, &cases.held_out);
-    commit_local_draft(&profile, &daemon.client, "after-fixture-restart-arrivals").await;
+async fn assert_frozen_filings(
+    profile: &Profile,
+    client: &DaemonClient,
+    cases: &Cases,
+    runs: &[[String; 2]],
+    stage: &str,
+) {
     for (idx, [key, _, _]) in cases.held_out.iter().enumerate() {
         for (account, name) in ["river", "lake"].iter().enumerate() {
             expect_case(
-                &profile,
-                &daemon.client,
-                &restarted[idx][account],
+                profile,
+                client,
+                &runs[idx][account],
                 &cases.expectations[*name][key],
-                "restart",
+                stage,
             )
             .await;
         }
     }
-    let mut tui = open_teach(&profile, &binary, drill, 0).await;
+}
+
+async fn forget_drill_example(
+    profile: &mut Profile,
+    client: &DaemonClient,
+    binary: &Path,
+    cases: &Cases,
+    learned: &str,
+    other: &str,
+) {
+    let drill = &cases.teach[0][1];
+    let mut tui = open_teach(profile, binary, drill, 0).await;
     tui.keys(b"t");
     tui.wait("Forget is offered for this example", |frame| {
         frame.contains("f Forget") && frame.contains(ACCOUNTS[0])
@@ -451,26 +527,25 @@ async fn split_reward_frozen_accounts_pty() {
         frame.contains("Local example forgotten.")
     })
     .await;
-    let forgotten = read(&profile, &daemon.client, &learned[0][0]).await;
+    let forgotten = read(profile, client, learned).await;
     assert!(forgotten.lessons.is_empty());
-    assert_eq!(signed_count(&profile), 3);
+    assert_eq!(signed_count(profile), 3);
     assert_eq!(
         forgotten.rules.resolutions.values().next().unwrap().source,
         ResolutionSource::Conversation
     );
     let probe = profile.arrive(0, drill, &cases.teach[0][2], &cases.sender);
-    expect_case(&profile, &daemon.client, &probe, "abstain", "forget").await;
+    expect_case(profile, client, &probe, "abstain", "forget").await;
     expect_case(
-        &profile,
-        &daemon.client,
-        &restarted[0][1],
+        profile,
+        client,
+        other,
         "included/personal",
         "other account after forget",
     )
     .await;
     leave(&mut tui, drill).await;
     tui.finish().await;
-    daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -487,48 +562,21 @@ async fn split_reward_held_learner_serves_terminal_and_writer() {
         &cases.sender,
     );
     let repeat = profile.arrive(0, "Replacement service bulletin", text, &cases.sender);
-    // Only the explicitly instrumented child gets a path to this fresh private directory.
-    let binary = std::env::var_os("RAIL_REWARD_QA_GATED_BIN")
-        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rail")), PathBuf::from);
-    let digest = Terminal::fingerprint(&profile.dir, &binary).await;
-    println!(
-        "learner latch executable={} sha256={digest}",
-        binary.display()
-    );
-    let gate = profile.dir.path().join("learner-latch");
-    std::fs::create_dir(&gate).unwrap();
+    let (binary, gate) = gated_binary(&profile).await;
     let daemon = Daemon::start_with_latch(&profile, &binary, Some(&gate)).await;
     let mut tui = open_teach(&profile, &binary, subject, 0).await;
     std::fs::write(gate.join("arm"), []).unwrap();
     train(&profile, &daemon.client, &mut tui, &lesson, 0, b'i').await;
-    tokio::time::timeout(Duration::from_secs(12), async {
-        while !gate.join("entered").exists() {
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
-    .expect("the real background learner must acknowledge the hold before any concurrency probe");
-
-    tui.wait(
-        "the slow local fit is visible without dismissing Teach",
-        |page| page.contains("Training locally"),
+    exercise_held_learner(
+        &profile,
+        &daemon.client,
+        &mut tui,
+        subject,
+        other_subject,
+        &repeat,
+        &gate,
     )
     .await;
-    let start = std::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(4), async {
-        leave(&mut tui, subject).await;
-        // End returns to the selected source. Up must visibly navigate to a different
-        // account's neighboring conversation, confirmed in the new Teach overlay.
-        select_teach(&mut tui, other_subject, 1).await;
-        commit_local_draft(&profile, &daemon.client, "held-learner-writer-check").await;
-        let while_held = read(&profile, &daemon.client, &repeat).await;
-        assert_eq!(classification(&while_held), "abstain", "held work must not have published");
-    }).await.expect("physical navigation, a writer commit and an interactive selected-thread read must finish before release");
-    assert!(!gate.join("release").exists());
-    println!(
-        "learner held while physical navigation, draft.save and split.teach.read succeeded in {} ms",
-        start.elapsed().as_millis()
-    );
     std::fs::write(gate.join("release"), []).unwrap();
     expect_case(
         &profile,
@@ -545,4 +593,57 @@ async fn split_reward_held_learner_serves_terminal_and_writer() {
     leave(&mut tui, other_subject).await;
     tui.finish().await;
     daemon.stop().await;
+}
+
+async fn gated_binary(profile: &Profile) -> (PathBuf, PathBuf) {
+    // Only the explicitly instrumented child gets a path to this fresh private directory.
+    let binary = std::env::var_os("RAIL_REWARD_QA_GATED_BIN")
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rail")), PathBuf::from);
+    let digest = Terminal::fingerprint(&profile.dir, &binary).await;
+    println!(
+        "learner latch executable={} sha256={digest}",
+        binary.display()
+    );
+    let gate = profile.dir.path().join("learner-latch");
+    std::fs::create_dir(&gate).unwrap();
+    (binary, gate)
+}
+
+async fn exercise_held_learner(
+    profile: &Profile,
+    client: &DaemonClient,
+    tui: &mut Terminal,
+    subject: &str,
+    other_subject: &str,
+    repeat: &str,
+    gate: &Path,
+) {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !gate.join("entered").exists() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("the real background learner must acknowledge the hold before any concurrency probe");
+
+    tui.wait(
+        "the slow local fit is visible without dismissing Teach",
+        |page| page.contains("Training locally"),
+    )
+    .await;
+    let start = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        leave(tui, subject).await;
+        // End returns to the selected source. Up must visibly navigate to a different
+        // account's neighboring conversation, confirmed in the new Teach overlay.
+        select_teach(tui, other_subject, 1).await;
+        commit_local_draft(profile, client, "held-learner-writer-check").await;
+        let while_held = read(profile, client, repeat).await;
+        assert_eq!(classification(&while_held), "abstain", "held work must not have published");
+    }).await.expect("physical navigation, a writer commit and an interactive selected-thread read must finish before release");
+    assert!(!gate.join("release").exists());
+    println!(
+        "learner held while physical navigation, draft.save and split.teach.read succeeded in {} ms",
+        start.elapsed().as_millis()
+    );
 }

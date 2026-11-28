@@ -109,6 +109,13 @@ async fn split_writer_commits_routes_and_keeps_working_after_a_conflict() {
     );
     assert_eq!(splits::runtime(reader.conn()).unwrap(), state);
     request.expected_revision = snapshot.revision.clone();
+    route_and_undo(&writer, &reader, request).await;
+    drop(writer);
+    assert!(task.finish(Duration::from_secs(5)).await);
+}
+
+async fn route_and_undo(writer: &WriterHandle, reader: &Store, request: SplitRouteRequest) {
+    let rules_revision = request.expected_rules_revision;
     let SplitWriteOutcome::Routed(routed) = writer
         .split_at(SplitWrite::Route { request }, 12)
         .await
@@ -116,7 +123,7 @@ async fn split_writer_commits_routes_and_keeps_working_after_a_conflict() {
     else {
         panic!("route returned the wrong outcome");
     };
-    assert!(routed.rules_revision > state.rules_revision);
+    assert!(routed.rules_revision > rules_revision);
     assert_eq!(
         reader
             .conn()
@@ -151,8 +158,6 @@ async fn split_writer_commits_routes_and_keeps_working_after_a_conflict() {
             .unwrap(),
         0
     );
-    drop(writer);
-    assert!(task.finish(Duration::from_secs(5)).await);
 }
 
 async fn claim(
@@ -241,7 +246,11 @@ async fn split_writer_budget_pause_commits_and_reservations_survive_reopen() {
     drop(writer);
     assert!(task.finish(Duration::from_secs(5)).await);
     drop(reader);
-    let reopened = Store::open_reader(&db).unwrap();
+    assert_paused_reservation(&db);
+}
+
+fn assert_paused_reservation(db: &Path) {
+    let reopened = Store::open_reader(db).unwrap();
     assert_eq!(
         reopened
             .conn()
@@ -298,7 +307,16 @@ async fn projected_fixture(
     let (writer, task) = spawn_writer(&db).unwrap();
     initialize(&writer, &snapshot, INPUT_NOW).await;
     let reader = Store::open_reader(&db).unwrap();
-    let lease = claim(&writer, &reader, &snapshot, 1, INPUT_NOW).await;
+    publish_fixture_membership(&writer, &reader, &snapshot).await;
+    (dir, writer, task, reader, snapshot)
+}
+
+async fn publish_fixture_membership(
+    writer: &WriterHandle,
+    reader: &Store,
+    snapshot: &SplitSnapshot,
+) {
+    let lease = claim(writer, reader, snapshot, 1, INPUT_NOW).await;
     assert!(matches!(
         writer
             .split_at(
@@ -330,8 +348,7 @@ async fn projected_fixture(
             .unwrap(),
         SplitWriteOutcome::Applied(true)
     ));
-    assert_eq!(split_count(&reader, &snapshot), Some(1));
-    (dir, writer, task, reader, snapshot)
+    assert_eq!(split_count(reader, snapshot), Some(1));
 }
 
 fn split_count(reader: &Store, snapshot: &SplitSnapshot) -> Option<u64> {

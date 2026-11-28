@@ -128,13 +128,23 @@ impl Profile {
             size: body.len().try_into().unwrap(),
             ..Envelope::default()
         };
+        let batch = Self::inbox_batch(self.accounts[account], message, envelope, body);
+        let outcome = Store::open(&self.paths.db_file())
+            .unwrap()
+            .apply(&batch, at)
+            .unwrap();
+        assert_eq!(outcome.upserted, 1);
+        thread
+    }
+
+    fn inbox_batch(account_id: i64, message: String, envelope: Envelope, body: &str) -> Batch {
         let folder = RemoteFolder {
             remote_id: "INBOX".into(),
             name: "Inbox".into(),
             kind: FolderKind::Inbox,
             parent: None,
         };
-        let batch = Batch {
+        Batch {
             folders: Some(vec![folder]),
             upserts: vec![envelope],
             bodies: vec![(
@@ -144,14 +154,8 @@ impl Profile {
                     ..Body::default()
                 },
             )],
-            ..Batch::new(self.accounts[account])
-        };
-        let outcome = Store::open(&self.paths.db_file())
-            .unwrap()
-            .apply(&batch, at)
-            .unwrap();
-        assert_eq!(outcome.upserted, 1);
-        thread
+            ..Batch::new(account_id)
+        }
     }
 
     pub fn thread(&self, remote: &str) -> ThreadRef {
@@ -227,7 +231,22 @@ impl Daemon {
                 ))
             }),
         );
-        let client = tokio::time::timeout(Duration::from_secs(12), async {
+        let client = Self::wait_for_counts(&connector, profile).await;
+        assert_eq!(client.daemon().pid, child.0.as_ref().unwrap().id());
+        assert_eq!(
+            std::fs::canonicalize(&client.daemon().data_dir).unwrap(),
+            std::fs::canonicalize(&profile.paths.data_dir).unwrap()
+        );
+        println!("disposable daemon pid={}", client.daemon().pid);
+        Self {
+            client,
+            child,
+            connector,
+        }
+    }
+
+    async fn wait_for_counts(connector: &Connector, profile: &Profile) -> DaemonClient {
+        tokio::time::timeout(Duration::from_secs(12), async {
             loop {
                 if let Ok(Some(client)) = connector.connect_existing().await {
                     let view = client
@@ -252,18 +271,7 @@ impl Daemon {
             }
         })
         .await
-        .expect("disposable daemon did not publish its initial counts");
-        assert_eq!(client.daemon().pid, child.0.as_ref().unwrap().id());
-        assert_eq!(
-            std::fs::canonicalize(&client.daemon().data_dir).unwrap(),
-            std::fs::canonicalize(&profile.paths.data_dir).unwrap()
-        );
-        println!("disposable daemon pid={}", client.daemon().pid);
-        Self {
-            client,
-            child,
-            connector,
-        }
+        .expect("disposable daemon did not publish its initial counts")
     }
 
     pub async fn stop(mut self) {

@@ -21,30 +21,7 @@ pub(super) async fn palette(terminal: &mut Terminal, command: &str) {
 
 pub(super) async fn complete_setup(terminal: &mut Terminal, http: &mut Http) {
     super::open_initial_setup(terminal).await;
-    // Consent begins with account zero focused and neither account selected.
-    terminal.keys(b" \t\t\t\r");
-    terminal
-        .wait("connect after deliberate account selection", |frame| {
-            frame.contains("CONNECT JEV") && frame.contains("Private file")
-        })
-        .await;
-    terminal.keys(SECRET.as_bytes());
-    let dots = "•".repeat(SECRET.chars().count());
-    let stars = "*".repeat(SECRET.chars().count());
-    terminal
-        .wait("complete key entry is visibly masked", |frame| {
-            frame.contains(&dots) || frame.contains(&stars)
-        })
-        .await;
-    terminal.capture("setup-key-masked");
-    terminal.keys(b"\r");
-    terminal
-        .wait("actual models verification", |frame| {
-            frame.contains("Credential ready for this session")
-        })
-        .await;
-    assert_eq!(http.counts().models, 1, "one explicit authentication probe");
-    assert_eq!(http.counts().evaluations, 0);
+    connect_jev(terminal, http).await;
     // Successful authentication focuses Continue for review.
     terminal.keys(b"\r");
     terminal
@@ -69,6 +46,33 @@ pub(super) async fn complete_setup(terminal: &mut Terminal, http: &mut Http) {
                 && !frame.contains("SETUP SAVED")
         })
         .await;
+}
+
+async fn connect_jev(terminal: &mut Terminal, http: &Http) {
+    // Consent begins with account zero focused and neither account selected.
+    terminal.keys(b" \t\t\t\r");
+    terminal
+        .wait("connect after deliberate account selection", |frame| {
+            frame.contains("CONNECT JEV") && frame.contains("Private file")
+        })
+        .await;
+    terminal.keys(SECRET.as_bytes());
+    let dots = "•".repeat(SECRET.chars().count());
+    let stars = "*".repeat(SECRET.chars().count());
+    terminal
+        .wait("complete key entry is visibly masked", |frame| {
+            frame.contains(&dots) || frame.contains(&stars)
+        })
+        .await;
+    terminal.capture("setup-key-masked");
+    terminal.keys(b"\r");
+    terminal
+        .wait("actual models verification", |frame| {
+            frame.contains("Credential ready for this session")
+        })
+        .await;
+    assert_eq!(http.counts().models, 1, "one explicit authentication probe");
+    assert_eq!(http.counts().evaluations, 0);
 }
 
 pub(super) async fn create(terminal: &mut Terminal, name: &str, question: &str) {

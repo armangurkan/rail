@@ -176,8 +176,13 @@ async fn split_bulk_teach_marks_real_rows_and_restores_unsigned_group() {
     .await;
     assert!(examples(&profile).is_empty());
     close_dialog(tui).await;
+    check_single_row_after_undo(&profile, &binary).await;
+    daemon.stop().await;
+}
+
+async fn check_single_row_after_undo(profile: &Profile, binary: &Path) {
     let mut fresh =
-        Terminal::start_feature_off(&profile.dir, DISABLED_ENDPOINT, &binary, DISABLED_ENDPOINT)
+        Terminal::start_feature_off(&profile.dir, DISABLED_ENDPOINT, binary, DISABLED_ENDPOINT)
             .await;
     select_teach(&mut fresh, "Kitchen meeting", 1).await;
     fresh.keys(b"\x1b");
@@ -187,7 +192,6 @@ async fn split_bulk_teach_marks_real_rows_and_restores_unsigned_group() {
         })
         .await;
     fresh.finish().await;
-    daemon.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -225,10 +229,22 @@ async fn split_bulk_teach_offers_practice_and_files_unlearnable_row() {
         p.contains("Saved 2 conversations") && p.contains("Undo group")
     })
     .await;
-    let rich = profile.thread(&rich);
-    let brief = profile.thread(&brief);
+    assert_practice_filing(&profile, &daemon, &rich, &brief).await;
+    tui.keys(b"u");
+    tui.wait("one undo covers both kinds of row", |p| {
+        p.to_ascii_lowercase().contains("undone")
+    })
+    .await;
+    assert!(examples(&profile).is_empty());
+    close_dialog(tui).await;
+    daemon.stop().await;
+}
+
+async fn assert_practice_filing(profile: &Profile, daemon: &Daemon, rich: &str, brief: &str) {
+    let rich = profile.thread(rich);
+    let brief = profile.thread(brief);
     assert_eq!(
-        examples(&profile),
+        examples(profile),
         vec![(rich.account_id, rich.thread_id, 1, Some(-1))]
     );
     let store = Store::open_reader(&profile.paths.db_file()).unwrap();
@@ -242,13 +258,5 @@ async fn split_bulk_teach_offers_practice_and_files_unlearnable_row() {
         .unwrap();
     assert_eq!(choice, "include");
     drop(store);
-    assert_published_practice(&profile, &daemon, rich.account_id).await;
-    tui.keys(b"u");
-    tui.wait("one undo covers both kinds of row", |p| {
-        p.to_ascii_lowercase().contains("undone")
-    })
-    .await;
-    assert!(examples(&profile).is_empty());
-    close_dialog(tui).await;
-    daemon.stop().await;
+    assert_published_practice(profile, daemon, rich.account_id).await;
 }

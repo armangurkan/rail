@@ -313,22 +313,7 @@ async fn connection(
             json!({"models":[{"name":"jev-1.14.0"}]})
         }
         "POST /v1/systemone HTTP/1.1" => {
-            let body: Value = serde_json::from_slice(&body).expect("canonical evaluation JSON");
-            assert!(body["model"] == "jev-1.14.0", "pinned synthetic model");
-            assert!(
-                body["state"]["account_owner"] == "reader@example.test",
-                "only the explicitly consented synthetic account is evaluated"
-            );
-            let questions = body["questions"].as_object().expect("question map");
-            assert!(!questions.is_empty() && questions.len() <= 20);
-            assert!(questions.iter().all(|(id, question)| {
-                id.starts_with("split_")
-                    || (id == "rail_mail_evidence_v1"
-                        && question["type"] == "choice"
-                        && question["criteria"].as_object().is_some_and(|criteria| {
-                            criteria.len() == 8 && criteria.contains_key("unknown")
-                        }))
-            }));
+            let body = checked_evaluation(&body);
             counts.send_modify(|count| count.evaluations += 1);
             if hold.load(Ordering::SeqCst) {
                 let (response, receive) = oneshot::channel();
@@ -351,6 +336,26 @@ async fn connection(
         let _ = socket.write_all(&body).await;
         let _ = socket.shutdown().await;
     }
+}
+
+fn checked_evaluation(bytes: &[u8]) -> Value {
+    let body: Value = serde_json::from_slice(bytes).expect("canonical evaluation JSON");
+    assert!(body["model"] == "jev-1.14.0", "pinned synthetic model");
+    assert!(
+        body["state"]["account_owner"] == "reader@example.test",
+        "only the explicitly consented synthetic account is evaluated"
+    );
+    let questions = body["questions"].as_object().expect("question map");
+    assert!(!questions.is_empty() && questions.len() <= 20);
+    assert!(questions.iter().all(|(id, question)| {
+        id.starts_with("split_")
+            || (id == "rail_mail_evidence_v1"
+                && question["type"] == "choice"
+                && question["criteria"].as_object().is_some_and(|criteria| {
+                    criteria.len() == 8 && criteria.contains_key("unknown")
+                }))
+    }));
+    body
 }
 
 fn high(request: &Value) -> Value {
@@ -477,18 +482,10 @@ async fn split_e01_http_shutdown_cancels_unreleased_response_and_joins_connectio
     );
 }
 
-#[tokio::test]
-async fn split_e01_http_cancelled_finish_aborts_server_and_held_connection() {
+async fn cancel_pending_finish(http: Http) {
     use std::future::{Future, poll_fn};
     use std::task::Poll;
 
-    let (_release, gate) = oneshot::channel();
-    let (http, mut socket, held) =
-        held_request(Http::start_with_shutdown_gate(Some(gate)).await).await;
-    let server = http.task.as_ref().unwrap().abort_handle();
-    let connections = http.connections.clone();
-    let endpoint = http.endpoint.clone();
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
     let mut finish = Box::pin(http.finish());
     // The single-thread executor cannot run the server between this first poll
     // and dropping the pending finish future. The gate keeps a detached server live.
@@ -501,22 +498,37 @@ async fn split_e01_http_cancelled_finish_aborts_server_and_held_connection() {
     })
     .await;
     drop(finish);
-    let stopped = tokio::time::timeout(Duration::from_secs(2), async {
+}
+
+async fn wait_for_server_cleanup(
+    server: &tokio::task::AbortHandle,
+    connections: &AtomicUsize,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(Duration::from_secs(2), async {
         while !server.is_finished() || connections.load(Ordering::SeqCst) != 0 {
             tokio::task::yield_now().await;
         }
     })
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn split_e01_http_cancelled_finish_aborts_server_and_held_connection() {
+    let (_release, gate) = oneshot::channel();
+    let (http, mut socket, held) =
+        held_request(Http::start_with_shutdown_gate(Some(gate)).await).await;
+    let server = http.task.as_ref().unwrap().abort_handle();
+    let connections = http.connections.clone();
+    let endpoint = http.endpoint.clone();
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    cancel_pending_finish(http).await;
+    let stopped = wait_for_server_cleanup(&server, &connections).await;
     // Keep the negative regression itself bounded when run against the old owner.
     if stopped.is_err() {
         server.abort();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !server.is_finished() || connections.load(Ordering::SeqCst) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("negative control fallback also stops every task");
+        wait_for_server_cleanup(&server, &connections)
+            .await
+            .expect("negative control fallback also stops every task");
     }
     assert!(
         stopped.is_ok(),
