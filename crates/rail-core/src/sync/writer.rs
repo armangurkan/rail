@@ -239,96 +239,112 @@ fn writer_loop(
     events: &watch::Sender<u64>,
     permits: Option<std::sync::mpsc::Receiver<()>>,
 ) {
-    // Between quanta a queued foreground job always wins. Previously used profiles
-    // also notice legacy config re-enablement while our own mailbox is asleep.
-    let mut more = true;
-    let mut timer = None;
-    let mut data_version = None;
-    let mut retry_busy = false;
-    let mut count_started = None;
-    let mut next_count = Instant::now();
-    loop {
-        let job = match queue.try_recv() {
-            Ok(job) => job,
-            Err(mpsc::error::TryRecvError::Disconnected) => break,
-            Err(mpsc::error::TryRecvError::Empty) if more && Instant::now() >= next_count => {
-                let started = *count_started.get_or_insert_with(Instant::now);
-                data_version = store
-                    .conn()
-                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-                    .ok();
-                more = store.count_projection_step().unwrap_or_else(|error| {
-                    retry_busy = matches!(
-                        error.sqlite_error_code(),
-                        Some(
-                            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-                        )
-                    );
-                    tracing::debug!(%error,"optional count worker deferred");
-                    false
-                });
-                if !more {
-                    count_started = None;
-                } else if started.elapsed() >= COUNT_WORK_SLICE {
-                    next_count = Instant::now() + COUNT_WRITE_GAP;
-                    count_started = None;
-                }
-                continue;
-            }
-            Err(mpsc::error::TryRecvError::Empty)
-                if more || store.count_projection_watch || retry_busy =>
-            {
-                let delay = if more {
-                    next_count.saturating_duration_since(Instant::now())
-                } else {
-                    Duration::from_millis(250)
-                };
-                let timer = timer.get_or_insert_with(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_time()
-                        .build()
-                });
-                if let Ok(rt) = timer {
-                    match rt.block_on(async { tokio::time::timeout(delay, queue.recv()).await }) {
-                        Ok(Some(job)) => job,
-                        Ok(None) => break,
-                        Err(_) if more => continue,
-                        Err(_) => {
-                            let current = store
-                                .conn()
-                                .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-                                .ok();
-                            more = retry_busy || current != data_version;
-                            retry_busy = false;
-                            continue;
-                        }
-                    }
-                } else if more {
-                    // A timer initialization failure must not strand an unfinished scan.
-                    std::thread::sleep(delay);
-                    continue;
-                } else if let Some(job) = queue.blocking_recv() {
-                    job
-                } else {
-                    break;
-                }
-            }
-            Err(mpsc::error::TryRecvError::Empty) => {
-                let Some(job) = queue.blocking_recv() else {
-                    break;
-                };
-                job
-            }
-        };
-        count_started = None;
+    let mut counts = CountWork::new();
+    while let Some(job) = counts.next_job(store, queue) {
+        counts.started = None;
         if let Some(permits) = &permits
             && permits.recv().is_err()
         {
             break;
         }
-        let configuration_finished = matches!(&job,Job::Split(write,_,_) if matches!(write.as_ref(),SplitWrite::FinishReconcile{..}));
+        let configuration_finished = matches!(
+            &job, Job::Split(write, _, _) if matches!(write.as_ref(), SplitWrite::FinishReconcile { .. })
+        );
         run_job(store, job, events);
-        more |= configuration_finished || store.count_projection_enabled;
+        counts.more |= configuration_finished || store.count_projection_enabled;
+    }
+}
+
+/// State for background counts between foreground writes. Check the job queue before each
+/// quantum, and check for writes from other SQLite connections when the queue is idle.
+struct CountWork {
+    more: bool,
+    timer: Option<std::io::Result<tokio::runtime::Runtime>>,
+    data_version: Option<i64>,
+    retry_busy: bool,
+    started: Option<Instant>,
+    next_count: Instant,
+}
+
+impl CountWork {
+    fn new() -> Self {
+        Self {
+            more: true,
+            timer: None,
+            data_version: None,
+            retry_busy: false,
+            started: None,
+            next_count: Instant::now(),
+        }
+    }
+
+    fn data_version(store: &Store) -> Option<i64> {
+        store
+            .conn()
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .ok()
+    }
+
+    fn step(&mut self, store: &mut Store) {
+        let started = *self.started.get_or_insert_with(Instant::now);
+        self.data_version = Self::data_version(store);
+        self.more = store.count_projection_step().unwrap_or_else(|error| {
+            self.retry_busy = matches!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+            tracing::debug!(%error, "optional count worker deferred");
+            false
+        });
+        if !self.more {
+            self.started = None;
+        } else if started.elapsed() >= COUNT_WORK_SLICE {
+            self.next_count = Instant::now() + COUNT_WRITE_GAP;
+            self.started = None;
+        }
+    }
+
+    fn next_job(&mut self, store: &mut Store, queue: &mut mpsc::Receiver<Job>) -> Option<Job> {
+        loop {
+            match queue.try_recv() {
+                Ok(job) => return Some(job),
+                Err(mpsc::error::TryRecvError::Disconnected) => return None,
+                Err(mpsc::error::TryRecvError::Empty) => {}
+            }
+            if self.more && Instant::now() >= self.next_count {
+                self.step(store);
+                continue;
+            }
+            if !self.more && !store.count_projection_watch && !self.retry_busy {
+                return queue.blocking_recv();
+            }
+            let delay = if self.more {
+                self.next_count.saturating_duration_since(Instant::now())
+            } else {
+                Duration::from_millis(250)
+            };
+            let timer = self.timer.get_or_insert_with(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+            });
+            if let Ok(runtime) = timer {
+                if let Ok(job) =
+                    runtime.block_on(async { tokio::time::timeout(delay, queue.recv()).await })
+                {
+                    return job;
+                }
+                if !self.more {
+                    self.more = self.retry_busy || Self::data_version(store) != self.data_version;
+                    self.retry_busy = false;
+                }
+            } else if self.more {
+                // Timer startup failed. Finish the current scan after its normal write gap.
+                std::thread::sleep(delay);
+            } else {
+                return queue.blocking_recv();
+            }
+        }
     }
 }
 

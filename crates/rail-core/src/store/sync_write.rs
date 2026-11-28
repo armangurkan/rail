@@ -59,53 +59,9 @@ impl Store {
         let account = batch.account_id;
         #[cfg(any(test, feature = "test-gates"))]
         let count_acquired = std::time::Instant::now();
-        let mut touched = BTreeSet::new();
-        let mut folder_touched = BTreeSet::new();
-        let mut semantic = BTreeSet::new();
         let mut outcome = BatchOutcome::default();
-        if let Some(folders) = &batch.folders
-            && !folders_match(&tx, account, folders)?
-        {
-            folder_threads(&tx, account, &mut folder_touched)?;
-            replace_folders(&tx, account, folders)?;
-        }
-        for envelope in &batch.upserts {
-            let changed = envelope_changed(&tx, account, envelope)?;
-            let old = message_row(&tx, account, &envelope.remote_id)?;
-            upsert(&tx, account, envelope, batch.origin, now, &mut touched)?;
-            if changed {
-                semantic.extend(old.map(|(_, thread)| thread));
-                semantic.extend(
-                    message_row(&tx, account, &envelope.remote_id)?.map(|(_, thread)| thread),
-                );
-            }
-        }
-        outcome.upserted = batch.upserts.len();
-        for change in &batch.relabels {
-            relabel(&tx, account, change, &mut touched)?;
-        }
-        outcome.deleted = delete(&tx, account, &batch.deletes, &mut semantic)?;
-        touched.extend(&semantic);
-        // What the server said about these threads settles their failed actions (a body
-        // fetched for the reader, a sweep or a prune does not).
-        outcome.failed_cleared = super::outbox::clear_failed(&tx, account, &touched)?;
-        // Folder metadata affects local rollups and split eligibility, but contains
-        // no server message state that could settle a failed action.
-        touched.extend(folder_touched);
-        for (id, body) in &batch.bodies {
-            if body_changed(&tx, account, id, body)? {
-                semantic.extend(message_row(&tx, account, id)?.map(|(_, thread)| thread));
-            }
-            store_body(&tx, account, id, body, now, &mut touched)?;
-        }
-        mark_searched(&tx, account, &batch.searched, now)?;
-        if let Some(sweep) = batch.sweep {
-            outcome.swept = sweep_unseen(&tx, account, sweep, &mut semantic)?;
-        }
-        if let Some(prune) = batch.prune {
-            outcome.pruned = prune_old(&tx, account, prune, &mut semantic)?;
-        }
-        touched.extend(&semantic);
+        let AffectedThreads { touched, semantic } =
+            apply_message_changes(&tx, batch, now, &mut outcome)?;
         // Before the waiting actions are applied again: a snooze's own archive never hides it.
         outcome.snoozes_due = incoming_snoozes(&tx, batch, now)?;
         // The conflict rule: actions still waiting for Gmail stay on top of what it said.
@@ -128,6 +84,78 @@ impl Store {
         super::splits::view::count_projection::timed("sync", count_acquired);
         Ok(outcome)
     }
+}
+
+struct AffectedThreads {
+    touched: BTreeSet<i64>,
+    semantic: BTreeSet<i64>,
+}
+
+fn apply_message_changes(
+    tx: &Transaction,
+    batch: &Batch,
+    now: i64,
+    outcome: &mut BatchOutcome,
+) -> Result<AffectedThreads, StoreError> {
+    let account = batch.account_id;
+    let mut touched = BTreeSet::new();
+    let mut folder_touched = BTreeSet::new();
+    let mut semantic = BTreeSet::new();
+    if let Some(folders) = &batch.folders
+        && !folders_match(tx, account, folders)?
+    {
+        folder_threads(tx, account, &mut folder_touched)?;
+        replace_folders(tx, account, folders)?;
+    }
+    upsert_messages(tx, batch, now, &mut touched, &mut semantic)?;
+    outcome.upserted = batch.upserts.len();
+    for change in &batch.relabels {
+        relabel(tx, account, change, &mut touched)?;
+    }
+    outcome.deleted = delete(tx, account, &batch.deletes, &mut semantic)?;
+    touched.extend(&semantic);
+    // What the server said about these threads settles their failed actions (a body
+    // fetched for the reader, a sweep or a prune does not).
+    outcome.failed_cleared = super::outbox::clear_failed(tx, account, &touched)?;
+    // Folder metadata affects local rollups and split eligibility, but contains
+    // no server message state that could settle a failed action.
+    touched.extend(folder_touched);
+    for (id, body) in &batch.bodies {
+        if body_changed(tx, account, id, body)? {
+            semantic.extend(message_row(tx, account, id)?.map(|(_, thread)| thread));
+        }
+        store_body(tx, account, id, body, now, &mut touched)?;
+    }
+    mark_searched(tx, account, &batch.searched, now)?;
+    if let Some(sweep) = batch.sweep {
+        outcome.swept = sweep_unseen(tx, account, sweep, &mut semantic)?;
+    }
+    if let Some(prune) = batch.prune {
+        outcome.pruned = prune_old(tx, account, prune, &mut semantic)?;
+    }
+    touched.extend(&semantic);
+    Ok(AffectedThreads { touched, semantic })
+}
+
+fn upsert_messages(
+    tx: &Transaction,
+    batch: &Batch,
+    now: i64,
+    touched: &mut BTreeSet<i64>,
+    semantic: &mut BTreeSet<i64>,
+) -> Result<(), StoreError> {
+    let account = batch.account_id;
+    for envelope in &batch.upserts {
+        let changed = envelope_changed(tx, account, envelope)?;
+        let old = message_row(tx, account, &envelope.remote_id)?;
+        upsert(tx, account, envelope, batch.origin, now, touched)?;
+        if changed {
+            semantic.extend(old.map(|(_, thread)| thread));
+            semantic
+                .extend(message_row(tx, account, &envelope.remote_id)?.map(|(_, thread)| thread));
+        }
+    }
+    Ok(())
 }
 
 /// Each sync pass supplies its folder snapshot. Only changed metadata can invalidate
