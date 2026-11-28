@@ -48,16 +48,21 @@ pub fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
     migrate_up_to(conn, LATEST_VERSION)
 }
 
-/// `migrate`, stopping after version `target`. Each migration and its `user_version` bump
-/// commit together, so a reader sees one version or the next, never a half-applied one.
-pub(crate) fn migrate_up_to(conn: &mut Connection, target: i64) -> Result<(), StoreError> {
-    let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if current > LATEST_VERSION {
+fn supported_version(conn: &Connection) -> Result<i64, StoreError> {
+    let found = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found > LATEST_VERSION {
         return Err(StoreError::TooNew {
-            found: current,
+            found,
             supported: LATEST_VERSION,
         });
     }
+    Ok(found)
+}
+
+/// `migrate`, stopping after version `target`. Each migration and its `user_version` bump
+/// commit together, so a reader sees one version or the next, never a half-applied one.
+pub(crate) fn migrate_up_to(conn: &mut Connection, target: i64) -> Result<(), StoreError> {
+    supported_version(conn)?;
     for (version, sql) in MIGRATIONS {
         if *version > target {
             break;
@@ -65,14 +70,7 @@ pub(crate) fn migrate_up_to(conn: &mut Connection, target: i64) -> Result<(), St
         // Take the write lock before reading `user_version`, so a concurrent opener
         // waits here and then sees the version we committed instead of re-applying.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if current > LATEST_VERSION {
-            return Err(StoreError::TooNew {
-                found: current,
-                supported: LATEST_VERSION,
-            });
-        }
-        if *version <= current {
+        if *version <= supported_version(&tx)? {
             continue;
         }
         tracing::info!(version, "applying store migration");

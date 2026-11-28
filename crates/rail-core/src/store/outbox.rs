@@ -6,15 +6,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::apply_local::{self, Prior};
 use super::drafts::{DraftSaved, DraftWrite, ListedFile};
-use super::outbox_drafts::{draft_remote, draft_write, enqueue_draft, insert_delete_draft};
+use super::outbox_drafts::{draft_remote, enqueue_draft, insert_delete_draft};
 use super::snoozes::{self, SnoozeNew};
 use super::{Store, StoreError, rollup};
 use crate::ops::{Action, DraftId, OutboxId, RowToken};
 use crate::provider::DraftIds;
+
+mod write;
 
 /// Attempts after which a transiently failing row gives up.
 pub const MAX_ATTEMPTS: u32 = 20;
@@ -608,121 +610,7 @@ pub(crate) fn recover(tx: &Transaction, account: i64) -> Result<Vec<OutboxId>, S
     Ok(ids.collect::<Result<_, _>>()?)
 }
 
-/// Resolve identities before outbox completion/deletion can erase their source rows.
-fn split_affected(
-    tx: &Transaction,
-    write: &OutboxWrite,
-) -> Result<(BTreeSet<i64>, BTreeSet<i64>), StoreError> {
-    let mut touched = BTreeSet::new();
-    let mut semantic = BTreeSet::new();
-    let rows = match write {
-        OutboxWrite::Enqueue(new) => {
-            touched.extend(&new.threads);
-            Vec::new()
-        }
-        OutboxWrite::Snooze(new) => {
-            touched.extend(&new.threads);
-            Vec::new()
-        }
-        OutboxWrite::Unsnooze { threads, .. } => {
-            touched.extend(threads);
-            Vec::new()
-        }
-        OutboxWrite::Complete { id, .. }
-        | OutboxWrite::Fail { id, .. }
-        | OutboxWrite::Retry { id, .. } => vec![*id],
-        OutboxWrite::Undo { rows } => rows.iter().map(|row| row.row).collect(),
-        _ => Vec::new(),
-    };
-    for id in rows {
-        if let Some(row) = one(tx, id)? {
-            touched.extend(row.thread_ids);
-            if matches!(write, OutboxWrite::Complete { .. })
-                && matches!(row.action, Action::Send { .. })
-            {
-                let source: Option<i64> = tx
-                    .query_row(
-                        "SELECT COALESCE(m.thread_id,t.id) FROM drafts d
-                    LEFT JOIN messages m ON m.account_id=d.account_id AND m.remote_id=d.source_remote_id
-                    LEFT JOIN threads t ON t.id=d.thread_id AND t.account_id=d.account_id
-                    WHERE d.id=?1 AND d.account_id=?2",
-                        rusqlite::params![row.draft_id, row.account_id],
-                        |row| row.get::<_, Option<i64>>(0),
-                    )
-                    .optional()?.flatten();
-                semantic.extend(source);
-            }
-        }
-    }
-    touched.extend(&semantic);
-    Ok((touched, semantic))
-}
-
 impl Store {
-    /// One outbox write in one `IMMEDIATE` transaction.
-    pub fn outbox_write(
-        &mut self,
-        write: &OutboxWrite,
-        now: i64,
-    ) -> Result<OutboxOutcome, StoreError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (mut touched, semantic) = split_affected(&tx, write)?;
-        let outcome = match write {
-            OutboxWrite::Enqueue(new) => {
-                let (rows, applied) =
-                    enqueue(&tx, new)?.map_or((Vec::new(), 0), |(id, n)| (vec![id], n));
-                OutboxOutcome::Enqueued { rows, applied }
-            }
-            OutboxWrite::Claim { account_id } => {
-                OutboxOutcome::Claimed(claim_next(&tx, *account_id, now)?)
-            }
-            OutboxWrite::Complete { id, draft_consumed } => {
-                complete(&tx, *id, *draft_consumed, now)?;
-                OutboxOutcome::Done
-            }
-            OutboxWrite::Fail { id, failure } => {
-                let (gave_up, row) = fail(&tx, *id, failure)?;
-                OutboxOutcome::Failed { gave_up, row }
-            }
-            OutboxWrite::Release { id } => {
-                release(&tx, *id)?;
-                OutboxOutcome::Done
-            }
-            OutboxWrite::Undo { rows } => {
-                let (undone, too_late) = remove_pending(&tx, rows)?;
-                OutboxOutcome::Undone { undone, too_late }
-            }
-            OutboxWrite::Retry { id, client_token } => {
-                OutboxOutcome::Retried(retry(&tx, *id, client_token, now)?)
-            }
-            OutboxWrite::Recover { account_id } => {
-                OutboxOutcome::Recovered(recover(&tx, *account_id)?)
-            }
-            OutboxWrite::DraftSendAttempted { .. }
-            | OutboxWrite::DraftSave { .. }
-            | OutboxWrite::DraftDelete(_)
-            | OutboxWrite::CompletePush { .. }
-            | OutboxWrite::DraftImport { .. } => draft_write(&tx, write, now)?,
-            OutboxWrite::Snooze(new) => snoozes::snooze(&tx, new, now)?,
-            OutboxWrite::Unsnooze {
-                account_id,
-                threads,
-            } => snoozes::clear(&tx, *account_id, threads, now)?,
-            OutboxWrite::Wake { account_id } => snoozes::wake(&tx, *account_id, now)?,
-        };
-        if let OutboxOutcome::Woke { threads } = &outcome {
-            touched.extend(threads);
-        }
-        super::sync_write::refresh_splits(&tx, &touched, &semantic)?;
-        if self.count_projection_enabled {
-            super::splits::view::count_projection::foreground(&tx);
-        }
-        tx.commit()?;
-        Ok(outcome)
-    }
-
     /// The account's rows by state: waiting counts inflight ones, sending is the inflight
     /// `send` rows, and saving the inflight `push_draft` rows.
     pub fn outbox_depth(&self, account_id: i64) -> Result<OutboxCounts, StoreError> {

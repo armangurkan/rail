@@ -288,18 +288,7 @@ impl Filter {
             conds.push(word_predicate.into());
             params.push(Value::Text(query));
         }
-        for value in &self.from {
-            conds.push(mailbox_like(&["m.from_json"]));
-            params.extend(std::iter::repeat_n(Value::Text(pattern(value)), 2));
-        }
-        for value in &self.from_exact {
-            conds.push(mailbox_is("m.from_json"));
-            params.push(Value::Text(value.clone()));
-        }
-        for value in &self.to {
-            conds.push(mailbox_like(&["m.to_json", "m.cc_json", "m.bcc_json"]));
-            params.extend(std::iter::repeat_n(Value::Text(pattern(value)), 6));
-        }
+        self.address_conds(&mut conds, &mut params);
         for value in &self.subject {
             conds.push(like("m.subject"));
             params.push(Value::Text(pattern(value)));
@@ -318,6 +307,21 @@ impl Filter {
                 params,
             )
         })
+    }
+
+    fn address_conds(&self, conds: &mut Vec<String>, params: &mut Vec<Value>) {
+        for value in &self.from {
+            conds.push(mailbox_like(&["m.from_json"]));
+            params.extend(std::iter::repeat_n(Value::Text(pattern(value)), 2));
+        }
+        for value in &self.from_exact {
+            conds.push(mailbox_is("m.from_json"));
+            params.push(Value::Text(value.clone()));
+        }
+        for value in &self.to {
+            conds.push(mailbox_like(&["m.to_json", "m.cc_json", "m.bcc_json"]));
+            params.extend(std::iter::repeat_n(Value::Text(pattern(value)), 6));
+        }
     }
 
     fn flag_conds(&self, conds: &mut Vec<String>) {

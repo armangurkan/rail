@@ -91,6 +91,15 @@ impl Store {
         else {
             return Ok(None);
         };
+        self.add_creation_labels(&mut context, &account)?;
+        Ok(Some(context))
+    }
+
+    fn add_creation_labels(
+        &self,
+        context: &mut SplitCreationContext,
+        account: &str,
+    ) -> Result<(), StoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT f.name, f.remote_id FROM message_folders mf
              JOIN folders f ON f.id = mf.folder_id
@@ -112,13 +121,13 @@ impl Store {
                     SplitCreationKind::Label,
                     name,
                     ExactMatch::Label {
-                        account: account.clone(),
+                        account: account.to_owned(),
                         remote_id: remote_id.to_owned(),
                     },
                 );
             }
         }
-        Ok(Some(context))
+        Ok(())
     }
 }
 

@@ -81,10 +81,28 @@ impl Store {
             .map(|&id| Ok((id, self.drafts_count(&[id])?)))
             .collect::<Result<Vec<(i64, u64)>, StoreError>>()?;
         let drafts = drafts_by_account.iter().map(|(_, n)| n).sum();
-        let (inbox, values) = sparse_inbox_condition(self, &ids)?.unwrap_or_else(|| {
+        Ok(SidebarCounts {
+            accounts: self.account_inbox_counts(accounts, &ids)?,
+            folders: self.folder_counts(&ids)?,
+            unified: UnifiedCounts {
+                starred_unread: self.starred_unread(&ids)?,
+                drafts,
+                drafts_by_account,
+                snoozed: self.snoozed(&ids)?,
+            },
+            saved: self.saved_counts(&ids, saved, utc_offset)?,
+        })
+    }
+
+    fn account_inbox_counts(
+        &self,
+        accounts: &[i64],
+        ids: &str,
+    ) -> Result<Vec<AccountCounts>, StoreError> {
+        let (inbox, values) = sparse_inbox_condition(self, ids)?.unwrap_or_else(|| {
             (
                 format!("t.account_id IN (SELECT value FROM json_each(?)) AND {IN_INBOX}"),
-                vec![Value::Text(ids.clone())],
+                vec![Value::Text(ids.to_owned())],
             )
         });
         let sql = format!(
@@ -97,7 +115,7 @@ impl Store {
                 Ok((r.get(0)?, (count(r.get(1)?), count(r.get(2)?))))
             })?
             .collect::<Result<_, _>>()?;
-        let accounts = accounts
+        Ok(accounts
             .iter()
             .map(|&account_id| {
                 let (threads, unread) = found.get(&account_id).copied().unwrap_or((0, 0));
@@ -107,18 +125,7 @@ impl Store {
                     unread,
                 }
             })
-            .collect();
-        Ok(SidebarCounts {
-            accounts,
-            folders: self.folder_counts(&ids)?,
-            unified: UnifiedCounts {
-                starred_unread: self.starred_unread(&ids)?,
-                drafts,
-                drafts_by_account,
-                snoozed: self.snoozed(&ids)?,
-            },
-            saved: self.saved_counts(&ids, saved, utc_offset)?,
-        })
+            .collect())
     }
 
     /// Threads a snooze holds in these accounts (`snoozes::HELD`).
