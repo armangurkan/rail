@@ -37,6 +37,9 @@ All notable changes to Rail are recorded here. The format follows
 
 ### Fixed
 
+- **HTML email pictures in Zellij.** When a Kitty window hosts Zellij, Rail draws
+  pictures with colored half blocks so they stay visible as you scroll. Running Rail
+  directly in Kitty retains full image detail. [Reading pictures](docs/reading.md#remote-pictures)
 - **CI checks the minimum Rust version again.** `rust-toolchain.toml` outranked the toolchain the
   `msrv` job installed, so the job had been checking with the latest stable Rust instead of the
   minimum. The job is now just `msrv`, so raising the minimum no longer renames a required check.
@@ -44,6 +47,9 @@ All notable changes to Rail are recorded here. The format follows
 ### Upgrading
 
 - Building Rail from source now requires Rust 1.100.0 or newer.
+- Opening an existing profile upgrades its local mail database from schema 12 to 21.
+  This also applies when split inboxes are off. If you plan to try the branch and
+  return to an older Rail, stop the daemon and back up the profile before upgrading.
 
 ## [0.10.3] - 2026-11-11
 
