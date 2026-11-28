@@ -144,7 +144,6 @@ pub(crate) fn for_one_message(mut error: ProviderError) -> ProviderError {
 }
 
 /// A denial specific to a message request. It leaves the message's existence unknown.
-#[cfg(test)]
 pub(crate) fn is_message_refused(error: &ProviderError) -> bool {
     matches!(error, ProviderError::Permanent { message, .. } if message == MESSAGE_REFUSED)
 }

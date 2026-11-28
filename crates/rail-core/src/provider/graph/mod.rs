@@ -222,6 +222,10 @@ impl super::Provider for GraphProvider {
         cursor::GraphCursor::decode(cursor).is_ok_and(|c| c.walked_all())
     }
 
+    fn confirm_sweep(&self, cursor: &SyncCursor) -> Result<Option<SyncCursor>, ProviderError> {
+        cursor::GraphCursor::decode(cursor)?.confirmation()
+    }
+
     async fn changes(&self, cursor: &SyncCursor) -> Result<ChangeSet, ProviderError> {
         self.delta(cursor).await
     }

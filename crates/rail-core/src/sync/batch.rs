@@ -75,6 +75,8 @@ pub struct Batch {
     pub bodies: Vec<(RemoteId, Body)>,
     /// Search hits already stored: their `searched_at` becomes now.
     pub searched: Vec<RemoteId>,
+    /// Start of a fresh folder inventory whose delta pages will mark the messages seen.
+    pub begin_delta_inventory: Option<i64>,
     pub sweep: Option<Sweep>,
     pub prune: Option<Prune>,
     pub state: StateUpdate,

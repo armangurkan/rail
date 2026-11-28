@@ -29,12 +29,18 @@ All notable changes to Rail are recorded here. The format follows
 
 ### Fixed
 
+- **Microsoft 365 actions can recover from stale local copies.** When Outlook reports that a
+  message left a folder and refuses the lookup, Rail checks the synced folders again. A moved
+  message keeps its cached body. A complete listing can clear a missing copy that was still
+  appearing in search or receiving the thread's star action.
 - **CI checks the minimum Rust version again.** `rust-toolchain.toml` outranked the toolchain the
   `msrv` job installed, so the job had been checking with the latest stable Rust instead of the
   minimum. The job is now just `msrv`, so raising the minimum no longer renames a required check.
 
 ### Upgrading
 
+- Microsoft 365 accounts with `history_days = 0` reread their folders once on the first
+  sync from an older bookmark. Accounts with a history window reuse their existing links.
 - Building Rail from source needs Rust 1.90 or newer (was 1.89). It already did in practice:
   `quantette`, which inline pictures use since 0.10.0, requires 1.90, and the unchecked job
   hid that. The release binaries are unaffected.
