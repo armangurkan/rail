@@ -1,22 +1,22 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
-use crate::daemon::{Connector, ServeConfig, Server};
+use crate::daemon::splits_tests::TestDaemon;
+use crate::daemon::{DaemonClient, DaemonContext};
 use crate::ops::op;
 use crate::ops::splits::{
     SplitApplyState, SplitEnableRequest, SplitFeatureState, SplitListRequest, SplitPauseReason,
     SplitStatusNotice,
 };
 use crate::paths::Paths;
+use crate::splits::service::SplitService;
 use crate::splits::{ConfigRevision, CredentialRef};
 use crate::store::Store;
 use crate::test_support::daemon_context;
 
-#[tokio::test]
-async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::all_in(dir.path());
+const LIMIT: Duration = Duration::from_secs(5);
+
+fn write_config(paths: &Paths) -> ConfigRevision {
     crate::paths::create_private_dir(&paths.config_dir).unwrap();
     let reference = CredentialRef::new();
     FileJevKeyStore::new(&paths.data_dir)
@@ -29,12 +29,13 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
          setup_version=1\nconsent_version=1\ncredential_backend='file'\ncredential_ref='{reference}'\n"
     );
     std::fs::write(paths.config_file(), &config).unwrap();
-    let revision = ConfigRevision::from_bytes(config.as_bytes());
-    let (ctx, _) = daemon_context(&paths);
-    let runtime = ctx.splits.clone();
-    runtime.reconcile(&ctx).await.unwrap();
-    let limit = Duration::from_secs(5);
-    let service = tokio::time::timeout(limit, async {
+    ConfigRevision::from_bytes(config.as_bytes())
+}
+
+async fn ready_service(ctx: &DaemonContext) -> SplitService {
+    let runtime = &ctx.splits;
+    runtime.reconcile(ctx).await.unwrap();
+    tokio::time::timeout(LIMIT, async {
         loop {
             if let Some(active) = runtime.running.lock().await.as_ref()
                 && active.ready
@@ -45,9 +46,10 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
         }
     })
     .await
-    .unwrap();
+    .unwrap()
+}
 
-    let store = Store::open(&paths.db_file()).unwrap();
+async fn fail_budget_admission(store: &Store, service: &SplitService) {
     store
         .conn()
         .execute_batch("ALTER TABLE split_budget RENAME TO hidden_budget")
@@ -61,17 +63,13 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
         .conn()
         .execute_batch("ALTER TABLE hidden_budget RENAME TO split_budget")
         .unwrap();
-    let saved = runtime.repair_current(&ctx, &revision).await.unwrap();
+}
 
-    let server = Server::bind(ctx, ServeConfig::default()).await.unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(server.run_until(async {
-        let _ = stopped.await;
-    }));
-    let client = Connector::new(paths, Arc::new(|| Ok(())))
-        .connect()
-        .await
-        .unwrap();
+async fn assert_paused(
+    client: &DaemonClient,
+    service: &SplitService,
+    saved: SplitApplyState,
+) -> ConfigRevision {
     let mut notices = client.notifications();
     let paused = client
         .call::<op::SplitList>(&SplitListRequest::default())
@@ -84,7 +82,7 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
     );
     assert_eq!(saved, SplitApplyState::SavedPendingReconcile);
     service.wake().await.unwrap();
-    tokio::time::timeout(limit, async {
+    tokio::time::timeout(LIMIT, async {
         loop {
             let notice = notices.recv().await.unwrap();
             if notice.method == op::names::SPLIT_STATUS {
@@ -97,11 +95,14 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
     })
     .await
     .unwrap();
+    paused.revision
+}
 
+async fn restore_admission(client: &DaemonClient, revision: ConfigRevision) {
     let disabled = client
         .call::<op::SplitEnable>(&SplitEnableRequest {
             enabled: false,
-            expected_revision: paused.revision,
+            expected_revision: revision,
         })
         .await
         .unwrap();
@@ -112,7 +113,7 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
         })
         .await
         .unwrap();
-    tokio::time::timeout(limit, async {
+    tokio::time::timeout(LIMIT, async {
         loop {
             let listed = client
                 .call::<op::SplitList>(&SplitListRequest::default())
@@ -127,10 +128,21 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
     })
     .await
     .unwrap();
-    stop.send(()).unwrap();
-    tokio::time::timeout(limit, task)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+}
+
+#[tokio::test]
+async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let revision = write_config(&paths);
+    let (ctx, _) = daemon_context(&paths);
+    let service = ready_service(&ctx).await;
+    let store = Store::open(&paths.db_file()).unwrap();
+    fail_budget_admission(&store, &service).await;
+    let saved = ctx.splits.repair_current(&ctx, &revision).await.unwrap();
+    let daemon = TestDaemon::start(ctx).await;
+    let client = daemon.connect().await;
+    let paused_revision = assert_paused(&client, &service, saved).await;
+    restore_admission(&client, paused_revision).await;
+    daemon.stop().await;
 }

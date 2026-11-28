@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::splits_runtime::SplitRuntime;
 use crate::splits::{ConfigRevision, RuleDecision, ThreadRef};
 
 fn thread_refs(reader: &Store) -> Vec<ThreadRef> {
@@ -84,30 +85,13 @@ fn reviewed(preview: SplitTeachBulkReadResponse) -> SplitTeachBulkApplyRequest {
     }
 }
 
-#[tokio::test]
-async fn bulk_teach_socket_applies_mixed_examples_atomically_and_undoes_them_together() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::all_in(dir.path());
-    let (split_id, provider) = fixture(&paths);
-    let (client, stop, task, runtime) = start_held(&paths, &provider).await;
-    let listed = super::super::teach::published(&client).await;
-    let reader = Store::open_reader(&paths.db_file()).unwrap();
-    let threads = thread_refs(&reader);
-    assert_eq!(threads.len(), 2);
-    let read = SplitTeachBulkReadRequest {
-        threads: threads.clone(),
-        split_id,
-        expected_revision: listed.revision,
-    };
-    reject_invalid_selections(&client, &read).await;
-    let preview = client.call::<op::SplitTeachBulkRead>(&read).await.unwrap();
-    assert!(
-        preview
-            .rows
-            .iter()
-            .map(|row| &row.thread)
-            .eq(threads.iter())
-    );
+async fn apply_review(
+    client: &DaemonClient,
+    reader: &Store,
+    read: &SplitTeachBulkReadRequest,
+) -> SplitTeachBulkUndoRequest {
+    let preview = client.call::<op::SplitTeachBulkRead>(read).await.unwrap();
+    assert!(preview.rows.iter().map(|row| &row.thread).eq(&read.threads));
     let apply = reviewed(preview);
     let mut changed = apply.clone();
     changed.items[1].review_token = ConfigRevision::from_bytes(b"changed since review");
@@ -117,27 +101,30 @@ async fn bulk_teach_socket_applies_mixed_examples_atomically_and_undoes_them_tog
             .await
             .is_err()
     );
-    assert_eq!(example_counts(&reader), (0, 0));
+    assert_eq!(example_counts(reader), (0, 0));
     let saved = client
         .call::<op::SplitTeachBulkApply>(&apply)
         .await
         .unwrap();
     assert_eq!(saved.selected_outcomes.len(), 2);
-    assert_eq!(example_counts(&reader), (2, 1));
+    assert_eq!(example_counts(reader), (2, 1));
     assert!(
         client
             .call::<op::SplitTeachBulkApply>(&apply)
             .await
             .is_err()
     );
-    let undo = SplitTeachBulkUndoRequest {
-        threads,
-        split_id,
+    SplitTeachBulkUndoRequest {
+        threads: read.threads.clone(),
+        split_id: read.split_id,
         undo_token: saved.undo_token,
         expected_revision: apply.expected_revision,
         expected_rules_revision: saved.rules_revision,
         expected_epoch: apply.expected_epoch,
-    };
+    }
+}
+
+async fn undo_review(client: &DaemonClient, reader: &Store, undo: &SplitTeachBulkUndoRequest) {
     let mut partial = undo.clone();
     partial.threads.pop();
     assert!(
@@ -146,10 +133,17 @@ async fn bulk_teach_socket_applies_mixed_examples_atomically_and_undoes_them_tog
             .await
             .is_err()
     );
-    assert_eq!(example_counts(&reader), (2, 1));
-    client.call::<op::SplitTeachBulkUndo>(&undo).await.unwrap();
-    assert_eq!(example_counts(&reader), (0, 0));
-    assert!(client.call::<op::SplitTeachBulkUndo>(&undo).await.is_err());
+    assert_eq!(example_counts(reader), (2, 1));
+    client.call::<op::SplitTeachBulkUndo>(undo).await.unwrap();
+    assert_eq!(example_counts(reader), (0, 0));
+    assert!(client.call::<op::SplitTeachBulkUndo>(undo).await.is_err());
+}
+
+async fn fence_completed_read(
+    client: &DaemonClient,
+    runtime: &SplitRuntime,
+    read: SplitTeachBulkReadRequest,
+) {
     // A completed read may not expose subjects after an account was fenced.
     let gate = &runtime.before_bulk_read_return;
     gate.armed.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -165,9 +159,27 @@ async fn bulk_teach_socket_applies_mixed_examples_atomically_and_undoes_them_tog
     gate.armed.store(false, std::sync::atomic::Ordering::SeqCst);
     gate.release.notify_one();
     assert!(pending.await.unwrap().is_err());
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .unwrap()
-        .unwrap();
+}
+
+#[tokio::test]
+async fn bulk_teach_socket_applies_mixed_examples_atomically_and_undoes_them_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (split_id, provider) = fixture(&paths);
+    let daemon = start_held(&paths, &provider).await;
+    let client = daemon.connect().await;
+    let listed = super::super::teach::published(&client).await;
+    let reader = Store::open_reader(&paths.db_file()).unwrap();
+    let threads = thread_refs(&reader);
+    assert_eq!(threads.len(), 2);
+    let read = SplitTeachBulkReadRequest {
+        threads,
+        split_id,
+        expected_revision: listed.revision,
+    };
+    reject_invalid_selections(&client, &read).await;
+    let undo = apply_review(&client, &reader, &read).await;
+    undo_review(&client, &reader, &undo).await;
+    fence_completed_read(&client, &daemon.runtime, read).await;
+    daemon.stop().await;
 }

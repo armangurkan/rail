@@ -1,12 +1,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::TestDaemon;
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
-use crate::daemon::{Connector, DaemonClient, ServeConfig, Server};
+use crate::daemon::DaemonClient;
 use crate::ops::{op, splits::*};
 use crate::paths::Paths;
 use crate::splits::{
-    CredentialRef, EvaluationRequest, SplitId, ValidatedBatch,
+    ConfigRevision, CredentialRef, EvaluationRequest, SplitId, ValidatedBatch,
     jev::JevError,
     service::{SplitEvaluator, SystemClock},
 };
@@ -59,68 +60,40 @@ fn fixture(paths: &Paths) -> (SplitId, crate::provider::mock::MockProvider) {
     (split, provider)
 }
 
-async fn start_held(
-    paths: &Paths,
-    provider: &crate::provider::mock::MockProvider,
-) -> (
-    DaemonClient,
-    tokio::sync::oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-    Arc<crate::daemon::splits_runtime::SplitRuntime>,
-) {
+async fn start_held(paths: &Paths, provider: &crate::provider::mock::MockProvider) -> TestDaemon {
     let (ctx, _) = daemon_context(paths);
     let verifier = ctx.split_verifier.clone();
     let ctx = ctx
         .with_provider_factory(mock_factory(provider))
         .with_split_dependencies(Arc::new(HeldEvaluator), Arc::new(SystemClock), verifier);
-    let runtime = ctx.splits.clone();
-    let server = Server::bind(ctx, ServeConfig::default()).await.unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let task = tokio::spawn(async move {
-        server
-            .run_until(async {
-                let _ = stopped.await;
-            })
-            .await
-            .unwrap();
-    });
-    let client = Connector::new(paths.clone(), Arc::new(|| Ok(())))
-        .connect()
-        .await
-        .unwrap();
-    (client, stop, task, runtime)
+    TestDaemon::start(ctx).await
 }
 
-#[tokio::test]
-async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_replay() {
-    let dir = tempfile::tempdir().unwrap();
-    let paths = Paths::all_in(dir.path());
-    let (split, provider) = fixture(&paths);
-    let (client, stop, task, _) = start_held(&paths, &provider).await;
-    let listed = super::teach::published(&client).await;
-    let reader = Store::open_reader(&paths.db_file()).unwrap();
-    let selected = |name: &str| {
-        let id = reader
-            .conn()
-            .query_row("SELECT id FROM threads WHERE remote_id=?1", [name], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        SplitTeachReadRequest {
-            thread: splits::thread_ref(reader.conn(), id).unwrap().unwrap(),
-            expected_revision: listed.revision.clone(),
-        }
-    };
-    let read = client
-        .call::<op::SplitTeachRead>(&selected("example"))
-        .await
+fn selected(reader: &Store, revision: &ConfigRevision, name: &str) -> SplitTeachReadRequest {
+    let id = reader
+        .conn()
+        .query_row("SELECT id FROM threads WHERE remote_id=?1", [name], |r| {
+            r.get(0)
+        })
         .unwrap();
+    SplitTeachReadRequest {
+        thread: splits::thread_ref(reader.conn(), id).unwrap().unwrap(),
+        expected_revision: revision.clone(),
+    }
+}
+
+async fn reject_practice_suggestion(
+    client: &DaemonClient,
+    split: SplitId,
+    example: &SplitTeachReadRequest,
+) {
+    let read = client.call::<op::SplitTeachRead>(example).await.unwrap();
     let proposal = read.proposals[&split].clone();
     assert_eq!(proposal.source, SplitTeachProposalSource::Practice);
     let req = SplitTeachFeedbackRequest {
         thread: read.thread,
         split_id: split,
-        expected_revision: listed.revision.clone(),
+        expected_revision: example.expected_revision.clone(),
         expected_rules_revision: read.rules.rules_revision,
         expected_epoch: read.epoch,
         proposal,
@@ -129,10 +102,16 @@ async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_rep
     let saved = client.call::<op::SplitTeachFeedback>(&req).await.unwrap();
     assert!(saved.selected_outcomes[0].requested_effect_applied);
     assert!(client.call::<op::SplitTeachFeedback>(&req).await.is_err());
-    let next = selected("arrival");
+}
+
+async fn assert_learned_suggestion(
+    client: &DaemonClient,
+    split: SplitId,
+    next: &SplitTeachReadRequest,
+) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let read = client.call::<op::SplitTeachRead>(&next).await.unwrap();
+            let read = client.call::<op::SplitTeachRead>(next).await.unwrap();
             if read.proposals[&split].model_version > 0 {
                 assert_eq!(
                     read.proposals[&split].source,
@@ -146,6 +125,9 @@ async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_rep
     })
     .await
     .expect("a background reward snapshot publishes with the provider held");
+}
+
+async fn assert_training_device(client: &DaemonClient) {
     let job = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let info = client
@@ -168,11 +150,23 @@ async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_rep
         "cpu" => assert!(job.fallback_reason.is_some() && job.device_name.is_none()),
         other => panic!("unexpected training backend {other}"),
     }
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .unwrap()
-        .unwrap();
+}
+
+#[tokio::test]
+async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (split, provider) = fixture(&paths);
+    let daemon = start_held(&paths, &provider).await;
+    let client = daemon.connect().await;
+    let listed = super::teach::published(&client).await;
+    let reader = Store::open_reader(&paths.db_file()).unwrap();
+    let example = selected(&reader, &listed.revision, "example");
+    reject_practice_suggestion(&client, split, &example).await;
+    let arrival = selected(&reader, &listed.revision, "arrival");
+    assert_learned_suggestion(&client, split, &arrival).await;
+    assert_training_device(&client).await;
+    daemon.stop().await;
 }
 
 #[path = "split_reward_bulk_tests.rs"]
