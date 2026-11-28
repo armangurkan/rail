@@ -102,6 +102,21 @@ pub struct SplitService {
 }
 
 impl SplitService {
+    pub(super) fn new(
+        commands: mpsc::Sender<Command>,
+        status: watch::Receiver<SplitServiceStatus>,
+        training: watch::Receiver<TrainingProgress>,
+    ) -> Self {
+        Self {
+            commands,
+            status,
+            training,
+            epoch: Arc::new(AtomicU64::new(0)),
+            #[cfg(test)]
+            admission: Arc::default(),
+        }
+    }
+
     pub(crate) fn subscribe_training(&self) -> watch::Receiver<TrainingProgress> {
         self.training.clone()
     }

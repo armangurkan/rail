@@ -17,14 +17,7 @@ impl Scope {
         {
             return None;
         }
-        // Identifiers, quantities and addresses are intentionally absent from
-        // stored words. An almost identical template cannot establish a split
-        // predicate about one of those values.
-        if criterion
-            .split_whitespace()
-            .any(|word| text::locator(word) || word.chars().any(char::is_numeric))
-            || criterion.contains(['<', '>', '=', '$', '€', '£', '¥'])
-        {
+        if contains_unstored_value(criterion) {
             return None;
         }
         let namespace = text::namespace(owner);
@@ -39,41 +32,12 @@ impl Scope {
         let mut words = words.as_slice();
         while let Some((&word, rest)) = words.split_first() {
             words = rest;
-            // A placement phrase describes the user's destination. Keep
-            // "queue" and "watch" as subject matter everywhere else.
-            if matches!(word, "in" | "into" | "for" | "to")
-                && let ["my" | "our", tail @ ..] = rest
-                && let Some(after) = match tail {
-                    [
-                        "folder" | "inbox" | "list" | "mailbox" | "queue",
-                        after @ ..,
-                    ]
-                    | ["watch", "folder" | "list", after @ ..] => Some(after),
-                    _ => None,
-                }
-            {
+            if let Some(after) = after_destination(word, rest) {
                 destination = true;
                 words = after;
                 continue;
             }
-            if matches!(
-                word,
-                "incident"
-                    | "incidents"
-                    | "operational"
-                    | "operations"
-                    | "ops"
-                    | "alert"
-                    | "alerts"
-                    | "outage"
-                    | "outages"
-                    | "disruption"
-                    | "disruptions"
-                    | "failure"
-                    | "failures"
-                    | "paging"
-                    | "oncall"
-            ) {
+            if operational_word(word) {
                 operational = true;
             } else if !text::stop_word(word) && !general_word(word) {
                 let term = text::term(&namespace, word);
@@ -100,6 +64,52 @@ impl Scope {
     pub(super) fn has_subjects(&self) -> bool {
         self.anchors.values().all(|present| *present)
     }
+}
+
+// Identifiers, quantities and addresses are intentionally absent from stored words.
+// An almost identical template cannot establish a predicate about one of those values.
+fn contains_unstored_value(criterion: &str) -> bool {
+    criterion
+        .split_whitespace()
+        .any(|word| text::locator(word) || word.chars().any(char::is_numeric))
+        || criterion.contains(['<', '>', '=', '$', '€', '£', '¥'])
+}
+
+// A placement phrase describes the user's destination. Elsewhere queue and watch are subjects.
+fn after_destination<'a>(word: &str, rest: &'a [&'a str]) -> Option<&'a [&'a str]> {
+    if !matches!(word, "in" | "into" | "for" | "to") {
+        return None;
+    }
+    match rest {
+        [
+            "my" | "our",
+            "folder" | "inbox" | "list" | "mailbox" | "queue",
+            after @ ..,
+        ]
+        | ["my" | "our", "watch", "folder" | "list", after @ ..] => Some(after),
+        _ => None,
+    }
+}
+
+fn operational_word(word: &str) -> bool {
+    matches!(
+        word,
+        "incident"
+            | "incidents"
+            | "operational"
+            | "operations"
+            | "ops"
+            | "alert"
+            | "alerts"
+            | "outage"
+            | "outages"
+            | "disruption"
+            | "disruptions"
+            | "failure"
+            | "failures"
+            | "paging"
+            | "oncall"
+    )
 }
 
 fn general_word(word: &str) -> bool {
@@ -131,7 +141,14 @@ fn general_word(word: &str) -> bool {
             | "only"
             | "want"
             | "wants"
-            | "belong"
+    ) || filing_word(word)
+        || general_incident_word(word)
+}
+
+fn filing_word(word: &str) -> bool {
+    matches!(
+        word,
+        "belong"
             | "belongs"
             | "categorize"
             | "categorise"
@@ -159,7 +176,13 @@ fn general_word(word: &str) -> bool {
             | "require"
             | "requiring"
             | "requirement"
-            | "action"
+    )
+}
+
+fn general_incident_word(word: &str) -> bool {
+    matches!(
+        word,
+        "action"
             | "actionable"
             | "attention"
             | "respond"

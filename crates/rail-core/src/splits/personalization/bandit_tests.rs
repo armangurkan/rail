@@ -37,30 +37,16 @@ fn trained(events: &[BanditFeedback]) -> BanditModel {
 
 #[test]
 fn only_human_feedback_on_the_displayed_arm_changes_the_policy() {
+    use HumanReward::{Accept, Reverse};
+    use RuleDecision::{Exclude, Include};
     let drill = observed(1, DRILL, MailEvidence::Drill);
     let next_drill = observed(2, OTHER_DRILL, MailEvidence::Drill);
     let outage = observed(3, INCIDENT, MailEvidence::ActiveIncident);
     for (shown, reward, expected) in [
-        (
-            RuleDecision::Include,
-            HumanReward::Reverse,
-            RuleDecision::Exclude,
-        ),
-        (
-            RuleDecision::Exclude,
-            HumanReward::Reverse,
-            RuleDecision::Include,
-        ),
-        (
-            RuleDecision::Include,
-            HumanReward::Accept,
-            RuleDecision::Include,
-        ),
-        (
-            RuleDecision::Exclude,
-            HumanReward::Accept,
-            RuleDecision::Exclude,
-        ),
+        (Include, Reverse, Exclude),
+        (Exclude, Reverse, Include),
+        (Include, Accept, Include),
+        (Exclude, Accept, Exclude),
     ] {
         let event = feedback(drill.clone(), shown, reward);
         let policy = trained(std::slice::from_ref(&event));
@@ -81,24 +67,7 @@ fn only_human_feedback_on_the_displayed_arm_changes_the_policy() {
             Some((expected, 0))
         );
         let frozen = policy.encode();
-        let payload = &frozen[13..];
-        let (include, exclude) = payload.split_at(payload.len() / 2);
-        let (trained_arm, untouched_arm) = if shown == RuleDecision::Include {
-            (include, exclude)
-        } else {
-            (exclude, include)
-        };
-        assert!(untouched_arm.iter().all(|value| *value == 0));
-        assert!(
-            trained_arm
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .any(|counts| match reward {
-                    HumanReward::Accept => *counts == [1, 0],
-                    HumanReward::Reverse => *counts == [0, 1],
-                })
-        );
+        assert_arm_counters(&frozen, shown, reward);
         let restored = BanditModel::decode(&frozen).unwrap();
         assert_eq!(restored.encode(), frozen);
         assert_eq!(
@@ -106,6 +75,27 @@ fn only_human_feedback_on_the_displayed_arm_changes_the_policy() {
             Some((expected, 0))
         );
     }
+}
+
+fn assert_arm_counters(frozen: &[u8], shown: RuleDecision, reward: HumanReward) {
+    let payload = &frozen[13..];
+    let (include, exclude) = payload.split_at(payload.len() / 2);
+    let (trained_arm, untouched_arm) = if shown == RuleDecision::Include {
+        (include, exclude)
+    } else {
+        (exclude, include)
+    };
+    assert!(untouched_arm.iter().all(|value| *value == 0));
+    assert!(
+        trained_arm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|counts| match reward {
+                HumanReward::Accept => *counts == [1, 0],
+                HumanReward::Reverse => *counts == [0, 1],
+            })
+    );
 }
 
 #[test]
@@ -268,6 +258,10 @@ fn denials_missing_context_and_contradictory_provider_facts_defer() {
     let mut partial = mail(3, SENDER, LESSON.0, LESSON.1);
     partial.completeness = InputCompleteness::partial([PartialReason::BodyTruncated]);
     assert!(extract_with_evidence(&partial, MailEvidence::ActiveIncident).is_none());
+}
+
+#[test]
+fn quoted_history_and_feedback_without_evidence_cannot_train_the_policy() {
     assert!(
         extract_with_evidence(
             &mail(

@@ -77,6 +77,13 @@ fn native_compute_requires_capability_and_positive_hardware_identity() {
         info.backend = wgpu::Backend::Gl;
         assert!(!supports_training(&info, compute, &limits));
     }
+}
+
+#[test]
+fn software_renderers_are_ineligible_even_with_gpu_identifiers() {
+    use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+    let compute = wgpu::DownlevelFlags::COMPUTE_SHADERS;
+    let limits = required_limits();
     for kind in [Other, VirtualGpu, IntegratedGpu, DiscreteGpu] {
         let mut info = adapter(kind);
         info.vendor = 0x8086;

@@ -254,13 +254,7 @@ fn decode_response(
     let object = value
         .as_object()
         .ok_or(JevError::new(JevErrorKind::InvalidResponse))?;
-    let model = object
-        .get("model")
-        .and_then(Value::as_str)
-        .ok_or(JevError::new(JevErrorKind::InvalidResponse))?;
-    if model != request.model {
-        return Err(JevError::new(JevErrorKind::ModelMismatch));
-    }
+    validate_response_model(object, &request.model)?;
     let raw_answers = object
         .get("answers")
         .and_then(Value::as_object)
@@ -288,10 +282,18 @@ fn decode_response(
         .map_err(|_| JevError::new(JevErrorKind::InvalidResponse))?;
     Ok(ValidatedBatch {
         mail_evidence: evidence,
-        model: model.into(),
+        model: request.model.clone(),
         answers,
         usage,
     })
+}
+
+fn validate_response_model(object: &Map<String, Value>, expected: &str) -> Result<(), JevError> {
+    match object.get("model").and_then(Value::as_str) {
+        None => invalid_response(),
+        Some(model) if model != expected => Err(JevError::new(JevErrorKind::ModelMismatch)),
+        Some(_) => Ok(()),
+    }
 }
 
 fn probability(answer: &Value) -> Result<f64, JevError> {

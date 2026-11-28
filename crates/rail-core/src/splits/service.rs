@@ -1,35 +1,34 @@
 //! One daemon-owned scheduler. All mutation crosses the existing writer; HTTP futures
 //! belong to this actor and are dropped before a close/shutdown acknowledgement.
 
+use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{FutureExt, StreamExt};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use super::input::evaluation_request;
 use super::jev::JevError;
-use super::{ClaimedEvaluation, PreparedInput, SplitSnapshot, ValidatedBatch};
+use super::{ClaimedEvaluation, SplitSnapshot, ValidatedBatch};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::{SplitPauseReason, SplitServiceStatus};
 use crate::store::splits::{
-    self as repository, DispatchPause, DispatchStatus, FailureKind, ReconcileProgress,
-    RequestReservation, RuntimeState, SplitWrite, SplitWriteOutcome,
+    self as repository, DispatchPause, DispatchStatus, ReconcileProgress, RuntimeState, SplitWrite,
+    SplitWriteOutcome,
 };
 use crate::sync::writer::WriterHandle;
 
+mod dispatch;
 #[path = "reward_worker.rs"]
 mod reward_worker;
 #[path = "service_support.rs"]
 mod support;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
-    Command, ReconcileStart, activation_pause, empty_status, failure_kind, obsolete,
-    pending_definitions, read, retry_at, stopped, superseded, unexpected,
+    Command, ReconcileStart, activation_pause, empty_status, read, stopped, superseded, unexpected,
 };
 pub use support::{
     ReconcileWork, ServiceClock, SplitEvaluator, SplitService, SplitServiceTask, SystemClock,
@@ -52,17 +51,7 @@ pub fn spawn_service(
     let (training_tx, training) = watch::channel(TrainingProgress::default());
     let (reward_wake, reward_task) =
         reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), training_tx);
-    let epoch = Arc::new(AtomicU64::new(0));
-    #[cfg(test)]
-    let admission = Arc::new(support::AdmissionLatch::default());
-    let service = SplitService {
-        commands,
-        status: observer,
-        training,
-        epoch: epoch.clone(),
-        #[cfg(test)]
-        admission: admission.clone(),
-    };
+    let service = SplitService::new(commands, observer, training);
     let actor = Actor {
         db,
         writer,
@@ -71,7 +60,7 @@ pub fn spawn_service(
         clock,
         commands: receive,
         status,
-        epoch,
+        epoch: service.epoch.clone(),
         permit_epoch: None,
         storage_failed: false,
         snapshot: None,
@@ -85,7 +74,7 @@ pub fn spawn_service(
         undo_wake: None,
         cycle_requested: false,
         #[cfg(test)]
-        admission,
+        admission: service.admission.clone(),
     };
     let task = tokio::spawn(actor.run());
     (
@@ -137,15 +126,7 @@ impl Actor {
     async fn run(mut self) {
         self.refresh_undo_wake().await;
         loop {
-            if self
-                .undo_wake
-                .is_some_and(|deadline| deadline <= self.clock.now())
-            {
-                match self.write(SplitWrite::ExpireBulkTeachUndo).await {
-                    Ok(_) => self.refresh_undo_wake().await,
-                    Err(error) => self.defer_undo_wake(&error),
-                }
-            }
+            self.expire_due_undo().await;
             if let Ok(command) = self.commands.try_recv() {
                 if self.command(command).await {
                     break;
@@ -392,6 +373,18 @@ impl Actor {
             .send_modify(|status| status.pause_reason = Some(SplitPauseReason::StorageFailed));
     }
 
+    async fn expire_due_undo(&mut self) {
+        if self
+            .undo_wake
+            .is_some_and(|deadline| deadline <= self.clock.now())
+        {
+            match self.write(SplitWrite::ExpireBulkTeachUndo).await {
+                Ok(_) => self.refresh_undo_wake().await,
+                Err(error) => self.defer_undo_wake(&error),
+            }
+        }
+    }
+
     // The singleton is independent of provider dispatch and costs one indexed lookup.
     async fn refresh_undo_wake(&mut self) {
         match read(self.db.clone(), repository::bulk_undo_deadline).await {
@@ -461,259 +454,8 @@ impl Actor {
             })
     }
 
-    async fn fill_slots(&mut self, state: &DispatchStatus) -> Result<(), OpError> {
-        let Some(snapshot) = self.snapshot.clone() else {
-            return Ok(());
-        };
-        let mut accounts = snapshot.consented_accounts.clone();
-        accounts.sort_unstable();
-        accounts.dedup();
-        if accounts.is_empty() {
-            return Ok(());
-        }
-        let visits = accounts.len().saturating_mul(CONCURRENCY).min(ACCOUNT_PAGE);
-        for _ in 0..visits {
-            if self.attempts.len() >= CONCURRENCY || !self.allowed(state) {
-                break;
-            }
-            self.account_cursor %= accounts.len();
-            let account = accounts[self.account_cursor];
-            self.account_cursor = (self.account_cursor + 1) % accounts.len();
-            let now = self.clock.now();
-            let candidates = read(self.db.clone(), move |conn| {
-                repository::due_threads_for_account(conn, account, now, CONCURRENCY + 1)
-            })
-            .await?;
-            let Some(thread) = candidates
-                .into_iter()
-                .find(|thread| !self.active.contains(&thread.thread_id))
-            else {
-                continue;
-            };
-            if !self.prepare_attempt(thread, &snapshot, state).await? {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    async fn prepare_attempt(
-        &mut self,
-        thread: super::ThreadRef,
-        snapshot: &SplitSnapshot,
-        state: &DispatchStatus,
-    ) -> Result<bool, OpError> {
-        let Some(input) = self.prepare_input(thread, state.runtime.generation).await? else {
-            return Ok(true);
-        };
-        let pending =
-            pending_definitions(self.db.clone(), input.thread.thread_id, snapshot.clone()).await?;
-        if pending.is_empty() {
-            return Ok(true);
-        }
-        let request = match evaluation_request(&input.canonical, &pending, &snapshot.model) {
-            Ok(request) => request,
-            Err(_) => {
-                self.preparation_failed(
-                    input.thread,
-                    input.expected_dirty_revision,
-                    state.runtime.generation,
-                )
-                .await?;
-                return Ok(true);
-            }
-        };
-        match self
-            .write(SplitWrite::Claim {
-                input: Box::new(input),
-                request: Box::new(request),
-            })
-            .await
-        {
-            Ok(SplitWriteOutcome::Claimed(Some(claim))) => self.admit(*claim, &state.utc_day).await,
-            Ok(SplitWriteOutcome::Claimed(None)) => Ok(true),
-            Err(error) if obsolete(&error) => Ok(true),
-            Err(error) => Err(error),
-            Ok(_) => Err(unexpected()),
-        }
-    }
-
-    async fn prepare_input(
-        &mut self,
-        thread: super::ThreadRef,
-        generation: super::RuntimeGeneration,
-    ) -> Result<Option<PreparedInput>, OpError> {
-        let raw = match read(self.db.clone(), move |conn| {
-            repository::raw_conversation(conn, &thread)
-        })
-        .await
-        {
-            Ok(raw) => raw,
-            Err(error) if obsolete(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let canonical = match super::canonical_input(&raw) {
-            Ok(input) => input,
-            Err(_) => {
-                self.preparation_failed(raw.thread, raw.dirty_revision, generation)
-                    .await?;
-                return Ok(None);
-            }
-        };
-        let input = PreparedInput {
-            thread: raw.thread,
-            expected_dirty_revision: raw.dirty_revision,
-            canonical,
-            anchor: raw.anchor,
-        };
-        match self
-            .write(SplitWrite::Prepare {
-                input: Box::new(input.clone()),
-            })
-            .await
-        {
-            Ok(SplitWriteOutcome::Prepared(true)) => Ok(Some(input)),
-            Ok(SplitWriteOutcome::Prepared(false)) => Ok(None),
-            Err(error) if obsolete(&error) => Ok(None),
-            Err(error) => Err(error),
-            Ok(_) => Err(unexpected()),
-        }
-    }
-
-    async fn preparation_failed(
-        &mut self,
-        thread: super::ThreadRef,
-        dirty_revision: i64,
-        generation: super::RuntimeGeneration,
-    ) -> Result<(), OpError> {
-        self.write(SplitWrite::PreparationFailed {
-            thread,
-            dirty_revision,
-            generation,
-        })
-        .await
-        .map(|_| ())
-    }
-
     async fn write(&mut self, command: SplitWrite) -> Result<SplitWriteOutcome, OpError> {
         self.writer.split_at(command, self.clock.now()).await
-    }
-
-    async fn admit(&mut self, claim: ClaimedEvaluation, utc_day: &str) -> Result<bool, OpError> {
-        let reserved = match self
-            .write(SplitWrite::ReserveRequest {
-                lease: claim.lease.clone(),
-                utc_day: utc_day.into(),
-            })
-            .await
-        {
-            Ok(reserved) => reserved,
-            Err(error) if obsolete(&error) => return Ok(true),
-            Err(error) => return Err(error),
-        };
-        match reserved {
-            SplitWriteOutcome::Reservation(
-                RequestReservation::BudgetPaused { .. }
-                | RequestReservation::ProviderDeferred { .. },
-            ) => {
-                return Ok(false);
-            }
-            SplitWriteOutcome::Reservation(RequestReservation::Reserved(_)) => {}
-            _ => return Err(unexpected()),
-        }
-        self.start(claim).await
-    }
-
-    async fn start(&mut self, claim: ClaimedEvaluation) -> Result<bool, OpError> {
-        #[cfg(test)]
-        self.admission.wait().await;
-        let lease = claim.lease.clone();
-        let now = self.clock.now();
-        let current = read(self.db.clone(), move |conn| {
-            repository::lease_is_current(conn, &lease, now)
-        })
-        .await?;
-        let Some(epoch) = self.permit_epoch else {
-            return Ok(false);
-        };
-        if !current || epoch != self.epoch.load(Ordering::SeqCst) {
-            return Ok(false);
-        }
-        let Some(key) = self.key.clone() else {
-            return Ok(false);
-        };
-        let evaluator = self.evaluator.clone();
-        let gate = self.epoch.clone();
-        self.active.insert(claim.lease.thread.thread_id);
-        let attempt = async move {
-            let result = if gate.load(Ordering::SeqCst) == epoch {
-                Some(evaluator.evaluate(&claim.request, &key).await)
-            } else {
-                None
-            };
-            (claim, result)
-        }
-        .boxed();
-        self.first_poll(attempt).await?;
-        Ok(true)
-    }
-
-    async fn first_poll(
-        &mut self,
-        mut attempt: BoxFuture<'static, AttemptResult>,
-    ) -> Result<(), OpError> {
-        // Do not yield between admission and this poll to prepare another conversation.
-        match attempt.as_mut().now_or_never() {
-            Some(result) => self.completed(result).await,
-            None => {
-                self.attempts.push(attempt);
-                Ok(())
-            }
-        }
-    }
-
-    async fn drain_ready(&mut self) -> Result<(), OpError> {
-        for _ in 0..CONCURRENCY {
-            match self.attempts.next().now_or_never() {
-                Some(Some(result)) => self.completed(result).await?,
-                Some(None) | None => break,
-            }
-        }
-        Ok(())
-    }
-
-    async fn completed(&mut self, (claim, result): AttemptResult) -> Result<(), OpError> {
-        self.active.remove(&claim.lease.thread.thread_id);
-        let Some(result) = result else {
-            return Ok(());
-        };
-        let now = self.clock.now();
-        let (command, global) = match result {
-            Ok(batch) => (
-                SplitWrite::Complete {
-                    lease: claim.lease,
-                    batch,
-                },
-                false,
-            ),
-            Err(error) => {
-                let kind = failure_kind(error.kind);
-                let retry_at = retry_at(self.clock.as_ref(), claim.attempt, error, now);
-                (
-                    SplitWrite::Fail {
-                        lease: claim.lease,
-                        kind,
-                        retry_at,
-                    },
-                    matches!(kind, FailureKind::AuthFailed | FailureKind::ModelMismatch),
-                )
-            }
-        };
-        let applied = self.write(command).await?;
-        if global && matches!(applied, SplitWriteOutcome::Applied(true)) {
-            self.cancel_attempts();
-        }
-        Ok(())
     }
 
     async fn publish_status(&mut self) -> Result<(), OpError> {

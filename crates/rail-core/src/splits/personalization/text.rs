@@ -3,6 +3,8 @@ use crate::splits::{MailEvidence, input::MAX_BODY_BYTES};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
+mod phrases;
+
 pub(super) const ACTIVE_INCIDENT: u8 = 1;
 const PUBLICATION: u8 = 1 << 1;
 const PROMOTION: u8 = 1 << 2;
@@ -64,21 +66,7 @@ pub(super) fn extract(
         words: BTreeSet::new(),
         cues: Cues::default(),
     };
-    for line in body.lines() {
-        let line = line.trim();
-        let lower = line.to_lowercase();
-        if line == "--"
-            || lower.starts_with("-----original message-----")
-            || lower.starts_with("begin forwarded message")
-            || lower.contains("---------- forwarded message")
-            || (lower.starts_with("on ") && lower.ends_with("wrote:"))
-        {
-            break;
-        }
-        if !line.starts_with('>') {
-            features.read_line(&lower);
-        }
-    }
+    features.read_body(body);
     if features.words.len() < 2 {
         return None;
     }
@@ -95,45 +83,7 @@ pub(super) fn extract(
     let context = features
         .cues
         .context(corroborating_body, evidence.is_some());
-    let local = match local_fact(context) {
-        MailEvidence::ActiveIncident => MailEvidence::ActiveIncident,
-        MailEvidence::Drill if features.cues.corroborated_drill() => MailEvidence::Drill,
-        _ => MailEvidence::Unknown,
-    };
-    let capture = match evidence {
-        Some(MailEvidence::Unknown) => local,
-        other => other.unwrap_or_default(),
-    };
-    if features.words.len() < MIN_WORDS
-        || evidence.is_some_and(|fact| {
-            let kind = if fact == MailEvidence::Unknown {
-                local_fact(context)
-            } else {
-                fact
-            };
-            let denied = features.cues.denied_categories;
-            (denied != 0 && (kind == MailEvidence::Unknown || denied & category_bit(kind) != 0))
-                || !agrees_with_fact(context, fact)
-        })
-    {
-        return None;
-    }
-    let header_terms = if evidence.is_some() { 2 } else { 1 };
-    Some(Features {
-        format: if evidence.is_some() {
-            super::FORMAT_V3
-        } else {
-            super::FORMAT_V2
-        },
-        context,
-        evidence: capture,
-        account_tag: evidence.map(|_| account_tag(owner)),
-        words: features
-            .words
-            .into_iter()
-            .take(MAX_TERMS - header_terms)
-            .collect(),
-    })
+    features.finish(owner, context, evidence)
 }
 
 pub(super) fn namespace(owner: &str) -> Sha256 {
@@ -206,6 +156,66 @@ fn denied_category<'a>(words: impl Iterator<Item = &'a str>) -> u8 {
 }
 
 impl Collector {
+    fn read_body(&mut self, body: &str) {
+        for line in body.lines() {
+            let line = line.trim();
+            let lower = line.to_lowercase();
+            if line == "--"
+                || lower.starts_with("-----original message-----")
+                || lower.starts_with("begin forwarded message")
+                || lower.contains("---------- forwarded message")
+                || (lower.starts_with("on ") && lower.ends_with("wrote:"))
+            {
+                break;
+            }
+            if !line.starts_with('>') {
+                self.read_line(&lower);
+            }
+        }
+    }
+
+    fn finish(self, owner: &str, context: u8, evidence: Option<MailEvidence>) -> Option<Features> {
+        let local = match local_fact(context) {
+            MailEvidence::ActiveIncident => MailEvidence::ActiveIncident,
+            MailEvidence::Drill if self.cues.corroborated_drill() => MailEvidence::Drill,
+            _ => MailEvidence::Unknown,
+        };
+        let capture = match evidence {
+            Some(MailEvidence::Unknown) => local,
+            other => other.unwrap_or_default(),
+        };
+        if self.words.len() < MIN_WORDS
+            || evidence.is_some_and(|fact| {
+                let kind = if fact == MailEvidence::Unknown {
+                    local_fact(context)
+                } else {
+                    fact
+                };
+                let denied = self.cues.denied_categories;
+                (denied != 0 && (kind == MailEvidence::Unknown || denied & category_bit(kind) != 0))
+                    || !agrees_with_fact(context, fact)
+            })
+        {
+            return None;
+        }
+        let header_terms = if evidence.is_some() { 2 } else { 1 };
+        Some(Features {
+            format: if evidence.is_some() {
+                super::FORMAT_V3
+            } else {
+                super::FORMAT_V2
+            },
+            context,
+            evidence: capture,
+            account_tag: evidence.map(|_| account_tag(owner)),
+            words: self
+                .words
+                .into_iter()
+                .take(MAX_TERMS - header_terms)
+                .collect(),
+        })
+    }
+
     fn read_line(&mut self, line: &str) {
         let mut words = line
             .split_whitespace()
@@ -233,42 +243,7 @@ impl Collector {
             {
                 self.cues.denied_categories |= denied_category(words.clone());
             }
-            let blocked_impact = word == "no"
-                && matches!(
-                    next,
-                    "requests"
-                        | "transactions"
-                        | "orders"
-                        | "jobs"
-                        | "shipments"
-                        | "messages"
-                        | "customers"
-                        | "users"
-                )
-                && {
-                    let mut following = words.clone().skip(1);
-                    matches!(
-                        (following.next(), following.next()),
-                        (
-                            Some("can"),
-                            Some(
-                                "complete"
-                                    | "finish"
-                                    | "leave"
-                                    | "reach"
-                                    | "connect"
-                                    | "access"
-                                    | "ship"
-                                    | "run"
-                                    | "proceed"
-                                    | "arrive"
-                                    | "start"
-                                    | "send"
-                            )
-                        )
-                    )
-                };
-            if blocked_impact {
+            if word == "no" && phrases::blocked_impact(words.clone()) {
                 self.cues.impact = true;
                 self.cues.symptom = true;
                 self.cues.current = true;
@@ -344,7 +319,13 @@ pub(super) fn stop_word(word: &str) -> bool {
             | "than"
             | "also"
             | "about"
-            | "please"
+    ) || mail_boilerplate(word)
+}
+
+fn mail_boilerplate(word: &str) -> bool {
+    matches!(
+        word,
+        "please"
             | "thanks"
             | "thank"
             | "hello"
@@ -393,199 +374,16 @@ impl Cues {
             "tabletop" | "sandbox" => EXERCISE_SETTING,
             _ => 0,
         };
-        let modifier = match word {
-            "newsletter" | "digest" | "roundup" | "webinar" | "recap" | "postmortem"
-            | "retrospective" | "workshop" | "tutorial" | "handbook" | "article" | "guide"
-            | "playbook" | "highlights" | "documentation" | "course" | "lesson" | "lessons"
-            | "conference" | "summary" | "glossary" | "training" => PUBLICATION,
-            "how" if matches!(previous, "see" | "learn" | "explore") || next == "to" => PUBLICATION,
-            "last" if matches!(next, "week" | "month" | "year" | "quarter") => PUBLICATION,
-            "offer" | "offers" | "coupon" | "discount" | "promotion" | "sale" => PROMOTION,
-            "resolved" | "restored" | "recovered" | "healthy" | "cancelled" | "canceled"
-            | "voided" | "withdrawn" | "cleared" | "fixed" | "succeeded" | "successful" => RESOLVED,
-            "drill" | "simulation" | "simulated" | "exercise" | "demo" | "sample"
-            | "hypothetical" | "mock" | "fictional" | "demonstration" => SIMULATION,
-            "test" if matches!(next, "alert" | "incident" | "notification" | "only") => SIMULATION,
-            "if" | "when" | "would" | "planned" | "upcoming" | "scheduled" | "potential"
-            | "preventing" | "prevention" => PROSPECTIVE,
-            "no" | "never" | "without" | "void" | "unpaid" | "denied" => NEGATION,
-            "not" if !matches!(next, "responding" | "available" | "reachable" | "working") => {
-                NEGATION
-            }
-            "0" | "zero" if matches!(next, "incidents" | "errors" | "outages" | "failures") => {
-                NEGATION
-            }
-            other if other.ends_with("n't") || other.ends_with("n’t") => NEGATION,
-            _ => 0,
-        };
+        let modifier = phrases::modifier(previous, word, next);
         self.changed_state |= modifier == RESOLVED && word != "healthy";
         self.publication_content |= modifier == PUBLICATION && word != "training";
         self.modifiers |= modifier;
-        let symptom = matches!(
-            word,
-            "outage"
-                | "down"
-                | "offline"
-                | "unavailable"
-                | "unreachable"
-                | "unresponsive"
-                | "unhealthy"
-                | "overloaded"
-                | "blocked"
-                | "rejecting"
-                | "refused"
-                | "firing"
-                | "5xx"
-                | "failing"
-                | "failed"
-                | "failures"
-                | "failure"
-                | "error"
-                | "errors"
-                | "erroring"
-                | "timeouts"
-                | "timeout"
-                | "degraded"
-                | "degradation"
-                | "disruption"
-                | "saturated"
-                | "stalled"
-                | "stopped"
-                | "exceeded"
-                | "breached"
-                | "broken"
-                | "crashing"
-        ) || (word == "out" && matches!(previous, "timed" | "timing"))
-            || (previous == "not"
-                && matches!(word, "responding" | "available" | "reachable" | "working"))
-            || (matches!(previous, "http" | "status" | "returning")
-                && word.len() == 3
-                && word.starts_with('5')
-                && word.bytes().all(|b| b.is_ascii_digit()));
+        let symptom = phrases::symptom(previous, word);
         self.symptom |= symptom;
-        // A topical noun such as "outage" supplies a symptom but says nothing
-        // about whether one is happening. Look for present state or a live page.
-        self.current |= (symptom
-            && matches!(
-                previous,
-                "is" | "are"
-                    | "has"
-                    | "have"
-                    | "remains"
-                    | "currently"
-                    | "still"
-                    | "went"
-                    | "http"
-                    | "returning"
-            ))
-            || matches!(
-                word,
-                "now"
-                    | "currently"
-                    | "ongoing"
-                    | "immediately"
-                    | "urgently"
-                    | "firing"
-                    | "paged"
-                    | "paging"
-                    | "p1"
-                    | "sev1"
-                    | "sev2"
-                    | "cannot"
-            )
-            || (word == "out" && matches!(previous, "timed" | "timing"))
-            || (matches!(previous, "is" | "are")
-                && (matches!(
-                    word,
-                    "investigating"
-                        | "mitigating"
-                        | "restoring"
-                        | "triaging"
-                        | "repairing"
-                        | "responding"
-                        | "escalating"
-                ) || (matches!(
-                    word,
-                    "receiving"
-                        | "experiencing"
-                        | "reporting"
-                        | "seeing"
-                        | "encountering"
-                        | "returning"
-                        | "observing"
-                ) && matches!(
-                    next,
-                    "errors"
-                        | "timeouts"
-                        | "failures"
-                        | "elevated"
-                        | "degraded"
-                        | "intermittent"
-                        | "disruption"
-                        | "latency"
-                ))));
-        self.system |= matches!(
-            word,
-            "production"
-                | "prod"
-                | "system"
-                | "systems"
-                | "service"
-                | "services"
-                | "endpoint"
-                | "api"
-                | "database"
-                | "cluster"
-                | "server"
-                | "servers"
-                | "gateway"
-                | "pipeline"
-                | "deployment"
-                | "queue"
-                | "checkout"
-                | "platform"
-                | "worker"
-                | "workers"
-                | "host"
-                | "replica"
-                | "backlog"
-        );
-        self.impact |= matches!(
-            word,
-            "user"
-                | "customer"
-                | "users"
-                | "customers"
-                | "requests"
-                | "traffic"
-                | "transactions"
-                | "jobs"
-                | "replication"
-                | "latency"
-        );
-        self.response |= matches!(
-            word,
-            "incident"
-                | "alert"
-                | "alarm"
-                | "page"
-                | "paging"
-                | "pager"
-                | "urgent"
-                | "urgently"
-                | "critical"
-                | "triage"
-                | "investigate"
-                | "escalation"
-                | "escalated"
-                | "intervention"
-                | "intervene"
-                | "paged"
-                | "sev"
-                | "p1"
-                | "sev1"
-                | "sev2"
-        ) || (previous == "on" && word == "call");
+        self.current |= phrases::current(previous, word, next, symptom);
+        self.system |= phrases::system(word);
+        self.impact |= phrases::impact(word);
+        self.response |= phrases::response(previous, word);
     }
 
     fn context(&self, corroborating_body: bool, capture_reward_context: bool) -> u8 {

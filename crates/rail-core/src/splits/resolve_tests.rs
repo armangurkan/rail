@@ -21,6 +21,28 @@ struct FixtureInput {
     remove_from_unsorted: bool,
 }
 
+impl FixtureInput {
+    fn resolve(&self) -> SplitResolution {
+        resolve_split(&ResolveInput {
+            eligible: self.eligible,
+            split_enabled: self.split_enabled,
+            conversation: self.conversation,
+            sender: self.sender,
+            domain: self.domain,
+            filter_matches: self.filter_matches,
+            probability: self.probability,
+            error: self.error,
+            completeness: if self.complete {
+                InputCompleteness::Complete
+            } else {
+                InputCompleteness::partial([PartialReason::BodyMissing])
+            },
+            lower: self.lower,
+            upper: self.upper,
+        })
+    }
+}
+
 fn base() -> ResolveInput {
     ResolveInput {
         eligible: true,
@@ -48,23 +70,7 @@ fn split_d01_routing_fixtures() {
         let mut input = fixture["defaults"].as_object().unwrap().clone();
         input.extend(case["input"].as_object().unwrap().clone());
         let input: FixtureInput = serde_json::from_value(Value::Object(input)).unwrap();
-        let resolved = resolve_split(&ResolveInput {
-            eligible: input.eligible,
-            split_enabled: input.split_enabled,
-            conversation: input.conversation,
-            sender: input.sender,
-            domain: input.domain,
-            filter_matches: input.filter_matches,
-            probability: input.probability,
-            error: input.error,
-            completeness: if input.complete {
-                InputCompleteness::Complete
-            } else {
-                InputCompleteness::partial([PartialReason::BodyMissing])
-            },
-            lower: input.lower,
-            upper: input.upper,
-        });
+        let resolved = input.resolve();
         assert_eq!(
             serde_json::to_value(resolved.kind).unwrap(),
             case["expected"]["kind"],
@@ -154,18 +160,7 @@ fn split_d03_d04_every_manual_scope_permutation_defeats_probability_and_filter()
     for conversation in choices {
         for sender in choices {
             for domain in choices {
-                // Independent oracle: fill least-specific first, then overwrite with each
-                // more-specific user decision. Never consult the production resolver.
-                let mut expected = None;
-                for (decision, source) in [
-                    (domain, ResolutionSource::Domain),
-                    (sender, ResolutionSource::Sender),
-                    (conversation, ResolutionSource::Conversation),
-                ] {
-                    if let Some(decision) = decision {
-                        expected = Some((decision, source));
-                    }
-                }
+                let expected = expected_manual_decision(domain, sender, conversation);
                 for probability in [0.0, 0.3, 0.5, 0.7, 1.0] {
                     for filter_matches in [false, true] {
                         let result = resolve_split(&ResolveInput {
@@ -178,13 +173,12 @@ fn split_d03_d04_every_manual_scope_permutation_defeats_probability_and_filter()
                             ..base()
                         });
                         if let Some((decision, source)) = expected {
+                            let kind = match decision {
+                                RuleDecision::Include => ResolutionKind::Included,
+                                RuleDecision::Exclude => ResolutionKind::Excluded,
+                            };
                             assert_eq!(
-                                result.kind,
-                                if decision == RuleDecision::Include {
-                                    ResolutionKind::Included
-                                } else {
-                                    ResolutionKind::Excluded
-                                },
+                                result.kind, kind,
                                 "D03/D04 {conversation:?} {sender:?} {domain:?}"
                             );
                             assert_eq!(result.source, source);
@@ -205,6 +199,25 @@ fn split_d03_d04_every_manual_scope_permutation_defeats_probability_and_filter()
             }
         }
     }
+}
+
+// Build the test oracle in increasing specificity, so later manual rules win.
+fn expected_manual_decision(
+    domain: Option<RuleDecision>,
+    sender: Option<RuleDecision>,
+    conversation: Option<RuleDecision>,
+) -> Option<(RuleDecision, ResolutionSource)> {
+    let mut expected = None;
+    for (decision, source) in [
+        (domain, ResolutionSource::Domain),
+        (sender, ResolutionSource::Sender),
+        (conversation, ResolutionSource::Conversation),
+    ] {
+        if let Some(decision) = decision {
+            expected = Some((decision, source));
+        }
+    }
+    expected
 }
 
 #[test]

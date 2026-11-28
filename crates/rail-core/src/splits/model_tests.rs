@@ -72,10 +72,8 @@ fn thread() -> ThreadRef {
     }
 }
 
-#[test]
-fn split_content_boundaries_have_redacted_debug() {
-    let text = "private-content-marker";
-    let raw = RawConversation {
+fn private_conversation(text: &str) -> RawConversation {
+    RawConversation {
         thread: thread(),
         dirty_revision: 1,
         owner: text.into(),
@@ -94,18 +92,10 @@ fn split_content_boundaries_have_redacted_debug() {
             body_fetched: true,
             is_draft: false,
         }],
-    };
-    let canonical = CanonicalInput {
-        hash: InputHash::from_bytes(b"input"),
-        state: json!({"body_text":text}),
-        completeness: InputCompleteness::Complete,
-    };
-    let prepared = PreparedInput {
-        thread: thread(),
-        expected_dirty_revision: 1,
-        canonical: canonical.clone(),
-        anchor: raw.anchor.clone(),
-    };
+    }
+}
+
+fn private_claim(text: &str, canonical: &CanonicalInput) -> ClaimedEvaluation {
     let request = EvaluationRequest {
         collect_mail_evidence: false,
         model: "jev-1.14.0".into(),
@@ -132,12 +122,32 @@ fn split_content_boundaries_have_redacted_debug() {
         question_template_version: 1,
         question_hashes: BTreeMap::new(),
     };
-    let claimed = ClaimedEvaluation {
-        lease: lease.clone(),
-        request: request.clone(),
+    ClaimedEvaluation {
+        lease,
+        request,
         lease_until: 45,
         attempt: 0,
+    }
+}
+
+#[test]
+fn split_content_boundaries_have_redacted_debug() {
+    let text = "private-content-marker";
+    let raw = private_conversation(text);
+    let canonical = CanonicalInput {
+        hash: InputHash::from_bytes(b"input"),
+        state: json!({"body_text":text}),
+        completeness: InputCompleteness::Complete,
     };
+    let prepared = PreparedInput {
+        thread: thread(),
+        expected_dirty_revision: 1,
+        canonical: canonical.clone(),
+        anchor: raw.anchor.clone(),
+    };
+    let claimed = private_claim(text, &canonical);
+    let request = &claimed.request;
+    let lease = &claimed.lease;
     let outputs = [
         format!("{:?}", raw.thread),
         format!("{:?}", raw.messages[0]),

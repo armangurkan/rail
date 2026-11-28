@@ -39,7 +39,18 @@ fn hardware_identity(info: &wgpu::AdapterInfo) -> bool {
     }
     let description =
         format!("{} {} {}", info.name, info.driver, info.driver_info).to_ascii_lowercase();
-    if [
+    if software_renderer(info, &description) {
+        return false;
+    }
+    match info.device_type {
+        IntegratedGpu | DiscreteGpu => true,
+        VirtualGpu | Other => virtual_hardware(info, &description),
+        Cpu => false,
+    }
+}
+
+fn software_renderer(info: &wgpu::AdapterInfo, description: &str) -> bool {
+    [
         "llvmpipe",
         "lavapipe",
         "softpipe",
@@ -61,47 +72,41 @@ fn hardware_identity(info: &wgpu::AdapterInfo) -> bool {
             (info.vendor, info.device),
             (0x1414, 0x008c) | (0x1ae0, 0xc0de)
         )
-    {
-        return false;
-    }
-    match info.device_type {
-        IntegratedGpu | DiscreteGpu => true,
-        VirtualGpu | Other => {
-            // Native GPU PCI IDs exposed by passthrough or a mediated device.
-            // These vendors correspond to wgpu-hal's GPU adapter database.
-            let gpu_pci_id = info.device != 0
-                && matches!(
-                    info.vendor,
-                    0x1002 | 0x106b | 0x13b5 | 0x14e4 | 0x1010 | 0x8086 | 0x10de | 0x5143
-                );
-            // A virtual driver may expose its own PCI ID and identify the
-            // host accelerator by model instead (for example Venus on RADV).
-            let virtual_driver = ["venus", "virtio", "virgl", "paravirtual", "gpu-p"]
-                .iter()
-                .any(|marker| description.contains(marker));
-            let name = info.name.to_ascii_lowercase();
-            let host_model = [
-                "nvidia",
-                "radeon",
-                "intel(r) graphics",
-                "intel(r) uhd",
-                "intel(r) iris",
-                "intel arc",
-                "intel(r) arc",
-                "intel hd",
-                "iris xe",
-                "apple m",
-                "adreno",
-                "mali",
-                "powervr",
-                "videocore",
-            ]
-            .iter()
-            .any(|marker| name.contains(marker));
-            gpu_pci_id || (virtual_driver && host_model)
-        }
-        Cpu => false,
-    }
+}
+
+fn virtual_hardware(info: &wgpu::AdapterInfo, description: &str) -> bool {
+    // Native GPU PCI IDs exposed by passthrough or a mediated device.
+    // These vendors correspond to wgpu-hal's GPU adapter database.
+    let gpu_pci_id = info.device != 0
+        && matches!(
+            info.vendor,
+            0x1002 | 0x106b | 0x13b5 | 0x14e4 | 0x1010 | 0x8086 | 0x10de | 0x5143
+        );
+    // A virtual driver may expose its own PCI ID and identify the
+    // host accelerator by model instead (for example Venus on RADV).
+    let virtual_driver = ["venus", "virtio", "virgl", "paravirtual", "gpu-p"]
+        .iter()
+        .any(|marker| description.contains(marker));
+    let name = info.name.to_ascii_lowercase();
+    let host_model = [
+        "nvidia",
+        "radeon",
+        "intel(r) graphics",
+        "intel(r) uhd",
+        "intel(r) iris",
+        "intel arc",
+        "intel(r) arc",
+        "intel hd",
+        "iris xe",
+        "apple m",
+        "adreno",
+        "mali",
+        "powervr",
+        "videocore",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker));
+    gpu_pci_id || (virtual_driver && host_model)
 }
 
 fn supports_training(
@@ -142,44 +147,19 @@ pub(super) struct LocalGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
+    buffers: TrainingBuffers,
+    failed: Arc<AtomicBool>,
+}
+
+struct TrainingBuffers {
     group: wgpu::BindGroup,
     input: wgpu::Buffer,
     output: wgpu::Buffer,
     readback: wgpu::Buffer,
-    failed: Arc<AtomicBool>,
 }
 
-impl LocalGpu {
-    pub(super) fn open(adapter: wgpu::Adapter) -> Option<Self> {
-        let info = adapter.get_info();
-        let backend = native_backend(info.backend)?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Rail local reward training"),
-            required_limits: required_limits(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))
-        .ok()?;
-        let failed = Arc::new(AtomicBool::new(false));
-        let error = Arc::clone(&failed);
-        device.on_uncaptured_error(Arc::new(move |_| error.store(true, Ordering::Release)));
-        let lost = Arc::clone(&failed);
-        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Rail integer reward counters"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("accumulate.wgsl").into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Rail reward accumulation"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("accumulate"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        if failed.load(Ordering::Acquire) {
-            return None;
-        }
+impl TrainingBuffers {
+    fn new(device: &wgpu::Device, pipeline: &wgpu::ComputePipeline) -> Self {
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -218,6 +198,47 @@ impl LocalGpu {
                 },
             ],
         });
+        Self {
+            group,
+            input,
+            output,
+            readback,
+        }
+    }
+}
+
+impl LocalGpu {
+    pub(super) fn open(adapter: wgpu::Adapter) -> Option<Self> {
+        let info = adapter.get_info();
+        let backend = native_backend(info.backend)?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Rail local reward training"),
+            required_limits: required_limits(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        }))
+        .ok()?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let error = Arc::clone(&failed);
+        device.on_uncaptured_error(Arc::new(move |_| error.store(true, Ordering::Release)));
+        let lost = Arc::clone(&failed);
+        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Rail integer reward counters"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("accumulate.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Rail reward accumulation"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("accumulate"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if failed.load(Ordering::Acquire) {
+            return None;
+        }
+        let buffers = TrainingBuffers::new(&device, &pipeline);
         if failed.load(Ordering::Acquire) {
             return None;
         }
@@ -227,10 +248,7 @@ impl LocalGpu {
             device,
             queue,
             pipeline,
-            group,
-            input,
-            output,
-            readback,
+            buffers,
             failed,
         })
     }
@@ -247,19 +265,26 @@ impl LocalGpu {
         if self.failed.load(Ordering::Acquire) {
             return None;
         }
-        self.queue.write_buffer(&self.input, 0, &batch.bytes);
+        self.queue
+            .write_buffer(&self.buffers.input, 0, &batch.bytes);
         let mut commands = self.device.create_command_encoder(&Default::default());
-        commands.clear_buffer(&self.output, 0, None);
+        commands.clear_buffer(&self.buffers.output, 0, None);
         {
             let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_bind_group(0, &self.buffers.group, &[]);
             pass.dispatch_workgroups((COUNTERS as u32).div_ceil(WORKGROUP), 1, 1);
         }
-        commands.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, OUTPUT_BYTES as u64);
+        commands.copy_buffer_to_buffer(
+            &self.buffers.output,
+            0,
+            &self.buffers.readback,
+            0,
+            OUTPUT_BYTES as u64,
+        );
         self.queue.submit([commands.finish()]);
         let (send, receive) = mpsc::sync_channel(1);
-        let slice = self.readback.slice(..);
+        let slice = self.buffers.readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = send.send(result);
         });
@@ -271,7 +296,7 @@ impl LocalGpu {
             .ok()?;
         receive.try_recv().ok()?.ok()?;
         let model = batch.model_from_counters(&slice.get_mapped_range().ok()?);
-        self.readback.unmap();
+        self.buffers.readback.unmap();
         if self.failed.load(Ordering::Acquire) {
             None
         } else {

@@ -20,6 +20,54 @@ fn trainer_reports_work_only_for_nonempty_eligible_human_feedback() {
     assert_eq!(report.fallback_reason, Some("no_feedback"));
 }
 
+fn mixed_feedback(real: &BanditFeedback, foreign: &BanditFeedback) -> [BanditFeedback; 8] {
+    use HumanReward::{Accept, Reverse};
+    use RuleDecision::{Exclude, Include};
+    let unrelated = observed(
+        4,
+        (
+            "Delivery arrival",
+            "A box of ceramic bowls arrived at reception this morning.",
+        ),
+        MailEvidence::Unknown,
+    );
+    [
+        feedback(features(9, SENDER, LESSON), Include, Accept),
+        real.clone(),
+        feedback(observed(2, DRILL, MailEvidence::Drill), Include, Reverse),
+        feedback(
+            observed(3, OTHER_DRILL, MailEvidence::Drill),
+            Exclude,
+            Accept,
+        ),
+        feedback(real.features.clone(), Include, Reverse),
+        feedback(real.features.clone(), Exclude, Reverse),
+        feedback(unrelated, Include, Reverse),
+        foreign.clone(),
+    ]
+}
+
+fn assert_training_backend(report: &TrainingReport) {
+    if std::env::var_os("RAIL_TEST_REQUIRE_GPU").is_some() {
+        assert!(
+            matches!(report.backend, "metal" | "vulkan" | "dx12"),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .device_name
+                .as_ref()
+                .is_some_and(|name| !name.is_empty())
+        );
+        assert_eq!(report.fallback_reason, None);
+    }
+    if std::env::var_os("RAIL_TEST_REQUIRE_NO_GPU").is_some() {
+        assert_eq!(report.backend, "cpu", "{report:?}");
+        assert_eq!(report.fallback_reason, Some("no_hardware"), "{report:?}");
+        assert!(report.device_name.is_none());
+    }
+}
+
 #[test]
 fn automatic_training_matches_every_cpu_counter_across_replays() {
     let real = feedback(
@@ -27,60 +75,14 @@ fn automatic_training_matches_every_cpu_counter_across_replays() {
         RuleDecision::Include,
         HumanReward::Accept,
     );
-    let reverse = feedback(
-        observed(2, DRILL, MailEvidence::Drill),
-        RuleDecision::Include,
-        HumanReward::Reverse,
-    );
-    let exclude = feedback(
-        observed(3, OTHER_DRILL, MailEvidence::Drill),
-        RuleDecision::Exclude,
-        HumanReward::Accept,
-    );
-    let conflict = feedback(
-        real.features.clone(),
-        RuleDecision::Include,
-        HumanReward::Reverse,
-    );
-    let excluded_reversal = feedback(
-        real.features.clone(),
-        RuleDecision::Exclude,
-        HumanReward::Reverse,
-    );
-    let unknown = feedback(
-        observed(
-            4,
-            (
-                "Delivery arrival",
-                "A box of ceramic bowls arrived at reception this morning.",
-            ),
-            MailEvidence::Unknown,
-        ),
-        RuleDecision::Include,
-        HumanReward::Reverse,
-    );
     let foreign = extract_with_evidence(
         &mail_for("other@example.test", 5, SENDER, LESSON.0, LESSON.1),
         MailEvidence::ActiveIncident,
     )
     .unwrap();
     let foreign = feedback(foreign, RuleDecision::Exclude, HumanReward::Accept);
-    let legacy = feedback(
-        features(9, SENDER, LESSON),
-        RuleDecision::Include,
-        HumanReward::Accept,
-    );
+    let mixed = mixed_feedback(&real, &foreign);
     let mut trainer = BanditTrainer::new();
-    let mixed = [
-        legacy,
-        real.clone(),
-        reverse,
-        exclude,
-        conflict,
-        excluded_reversal,
-        unknown,
-        foreign.clone(),
-    ];
     let full: Vec<_> = mixed
         .iter()
         .cycle()
@@ -98,24 +100,7 @@ fn automatic_training_matches_every_cpu_counter_across_replays() {
         let (model, report) = trainer.fit(events);
         assert_eq!(model.encode(), trained(events).encode());
         assert_eq!(model.update_count(), accepted);
-        if std::env::var_os("RAIL_TEST_REQUIRE_GPU").is_some() {
-            assert!(
-                matches!(report.backend, "metal" | "vulkan" | "dx12"),
-                "{report:?}"
-            );
-            assert!(
-                report
-                    .device_name
-                    .as_ref()
-                    .is_some_and(|name| !name.is_empty())
-            );
-            assert_eq!(report.fallback_reason, None);
-        }
-        if std::env::var_os("RAIL_TEST_REQUIRE_NO_GPU").is_some() {
-            assert_eq!(report.backend, "cpu", "{report:?}");
-            assert_eq!(report.fallback_reason, Some("no_hardware"), "{report:?}");
-            assert!(report.device_name.is_none());
-        }
+        assert_training_backend(&report);
         eprintln!(
             "training backend={} device={:?} fallback={:?} supplied={} accepted={} model_bytes={}",
             report.backend,

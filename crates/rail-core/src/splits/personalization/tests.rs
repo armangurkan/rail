@@ -212,8 +212,7 @@ fn mention_of_operational_vocabulary_needs_evidence_of_a_current_incident() {
     }
 }
 
-#[test]
-fn a_named_subject_in_the_criterion_constrains_transfer_across_operational_alerts() {
+fn checkout_incident_examples() -> [Features; 4] {
     let lesson = features(
         1,
         SENDER,
@@ -246,6 +245,12 @@ fn a_named_subject_in_the_criterion_constrains_transfer_across_operational_alert
             "Customers cannot place orders. The on-call engineer has been paged. Restore service now.",
         ),
     );
+    [lesson, warehouse, checkout, near_copy]
+}
+
+#[test]
+fn a_named_subject_in_the_criterion_constrains_transfer_across_operational_alerts() {
+    let [lesson, warehouse, checkout, near_copy] = checkout_incident_examples();
     for label in [RuleDecision::Include, RuleDecision::Exclude] {
         let examples = [(label, lesson.clone())];
         assert_eq!(
