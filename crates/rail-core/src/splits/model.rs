@@ -514,6 +514,9 @@ pub struct Question {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluationRequest {
+    /// Internal dispatch hint. The transport adds the typed question only if it fits.
+    #[serde(skip)]
+    pub(crate) collect_mail_evidence: bool,
     pub state: serde_json::Value,
     pub questions: BTreeMap<String, Question>,
 }
@@ -531,6 +534,13 @@ pub struct LeaseToken {
     /// Local metadata captured when the store verifies the compiled questions.
     pub question_template_version: u32,
     pub question_hashes: BTreeMap<SplitId, QuestionHash>,
+}
+
+impl LeaseToken {
+    /// Bind the verified question wording to the durable reservation.
+    pub(crate) fn storage_id(&self) -> String {
+        format!("v{}:{}", self.question_template_version, self.lease_id)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
