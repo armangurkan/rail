@@ -425,3 +425,54 @@ fn a_message_in_sent_from_an_alias_is_built_as_the_accounts_own() {
     assert_eq!(state["messages"][1]["direction"], "sent");
     assert_eq!(state["messages"][1]["from"], "alias@example.test");
 }
+
+#[test]
+fn an_alias_reply_in_sent_is_never_the_routing_anchor() {
+    let (conn, _) = fixture();
+    // The user opened the thread from an alias; message 1 from sender@example.test came after.
+    add_message(
+        &conn,
+        300,
+        1_600_000_000,
+        1_600_000_000_000,
+        "alias@reader-alias.test",
+    );
+    conn.execute(
+        "INSERT INTO folders(id,account_id,remote_id,name,kind) VALUES (10,1,'SENT','Sent','sent')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message_folders(message_id,folder_id) VALUES (300,10)",
+        [],
+    )
+    .unwrap();
+    let stored: (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT anchor_sender,anchor_domain FROM split_thread_state WHERE thread_id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        stored,
+        (None, None),
+        "precondition: no anchor is stored yet"
+    );
+    let thread = thread_ref(&conn, 1).unwrap().unwrap();
+    let expected = Some(RoutingSender {
+        address: "sender@example.test".into(),
+        domain: "example.test".into(),
+    });
+    let found = find_anchor(&conn, &thread).unwrap();
+    assert_eq!(
+        found.as_ref().map(|a| (&a.address, &a.domain)),
+        expected.as_ref().map(|a| (&a.address, &a.domain)),
+        "the account's own alias reply in Sent is not the other party"
+    );
+    let snapshot = raw_conversation(&conn, &thread).unwrap().anchor;
+    assert_eq!(
+        snapshot.map(|a| (a.address, a.domain)),
+        expected.map(|a| (a.address, a.domain))
+    );
+}

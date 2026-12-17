@@ -16,6 +16,7 @@ const EFFECTIVE_TIMESTAMP: &str = "CASE
 
 // `Store::newest_sender`'s rule for the account's own mail: a message in its Sent or Drafts,
 // whatever its From (an alias reply). Reads the `messages` row of the enclosing statement.
+// The snapshot and `find_anchor` both use it.
 const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
     JOIN folders f ON f.id=mf.folder_id
     WHERE mf.message_id=messages.id AND f.kind IN ('sent','drafts'))";
@@ -202,9 +203,12 @@ pub(super) fn find_anchor(
     let owner = normalize_sender(&thread.account_address)
         .map_err(|_| SplitStoreError::InvalidInput)?
         .address;
+    // The other party: never the account's own mail, by its Sent or Drafts folder (an alias
+    // reply) or by its From (checked below).
     let sql = format!(
         "SELECT from_json FROM messages WHERE thread_id=?1 AND account_id=?2
-        AND is_draft=0 AND ({EFFECTIVE_TIMESTAMP}) IS NOT NULL ORDER BY {EFFECTIVE_TIMESTAMP},id"
+        AND is_draft=0 AND NOT {SENT_BY_ACCOUNT}
+        AND ({EFFECTIVE_TIMESTAMP}) IS NOT NULL ORDER BY {EFFECTIVE_TIMESTAMP},id"
     );
     let mut statement = conn.prepare_cached(&sql)?;
     let mut rows = statement.query(params![thread.thread_id, thread.account_id])?;
