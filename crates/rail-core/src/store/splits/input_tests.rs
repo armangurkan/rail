@@ -476,3 +476,78 @@ fn an_alias_reply_in_sent_is_never_the_routing_anchor() {
         expected.map(|a| (a.address, a.domain))
     );
 }
+
+/// Files message `id` of account 1 in a folder of `kind`, creating that folder once.
+fn file_in(conn: &Connection, id: i64, kind: &str) {
+    conn.execute(
+        "INSERT OR IGNORE INTO folders(account_id,remote_id,name,kind) VALUES (1,?1,?1,?1)",
+        [kind],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message_folders(message_id,folder_id)
+         SELECT ?1,id FROM folders WHERE account_id=1 AND remote_id=?2",
+        params![id, kind],
+    )
+    .unwrap();
+}
+
+fn stored_anchor(conn: &Connection) -> (Option<String>, Option<String>) {
+    conn.query_row(
+        "SELECT anchor_sender,anchor_domain FROM split_thread_state WHERE thread_id=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_thread_with_only_the_accounts_own_mail_has_no_routing_anchor() {
+    let (conn, _) = fixture();
+    // Message 1 becomes the user's own note, still in the Inbox; the rest is an alias reply.
+    conn.execute(
+        r#"UPDATE messages SET from_json='[{"address":"owner1@example.test"}]' WHERE id=1"#,
+        [],
+    )
+    .unwrap();
+    add_message(
+        &conn,
+        300,
+        1_600_000_000,
+        1_600_000_000_000,
+        "alias@reader-alias.test",
+    );
+    file_in(&conn, 300, "sent");
+    assert_eq!(stored_anchor(&conn), (None, None), "precondition");
+    let thread = thread_ref(&conn, 1).unwrap().unwrap();
+    let found = find_anchor(&conn, &thread).unwrap();
+    assert_eq!(
+        found.map(|a| (a.address, a.domain)),
+        None,
+        "with no other party the thread has no anchor, never the user's alias"
+    );
+    let snapshot = raw_conversation(&conn, &thread).unwrap().anchor;
+    assert_eq!(snapshot.map(|a| (a.address, a.domain)), None);
+}
+
+#[test]
+fn an_alias_message_in_drafts_is_never_the_routing_anchor() {
+    let (conn, _) = fixture();
+    // Filed in Drafts only (not Sent) and not flagged as a draft; message 1 comes after it.
+    add_message(
+        &conn,
+        300,
+        1_600_000_000,
+        1_600_000_000_000,
+        "alias@reader-alias.test",
+    );
+    file_in(&conn, 300, "drafts");
+    assert_eq!(stored_anchor(&conn), (None, None), "precondition");
+    let thread = thread_ref(&conn, 1).unwrap().unwrap();
+    let found = find_anchor(&conn, &thread).unwrap();
+    assert_eq!(
+        found.map(|a| (a.address, a.domain)),
+        Some(("sender@example.test".into(), "example.test".into())),
+        "a message in the account's Drafts is its own mail, as in Sent"
+    );
+}
