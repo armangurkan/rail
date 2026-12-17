@@ -468,6 +468,11 @@ pub struct RawMessage {
     pub body_text: Option<String>,
     pub body_fetched: bool,
     pub is_draft: bool,
+    /// The provider files this message in the account's Sent or Drafts (Gmail's `SENT` and
+    /// `DRAFT` labels, Outlook's Sent Items and Drafts): the account wrote it, even from an
+    /// alias whose From is not the account's address. This is the folder half of the rule
+    /// `Store::newest_sender` uses; the input compiler checks the From half itself.
+    pub sent_by_account: bool,
 }
 
 impl RawMessage {

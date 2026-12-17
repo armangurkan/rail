@@ -331,8 +331,8 @@ fn add_message(conn: &Connection, id: i64, date: i64, internal: i64, sender: &st
 
 fn full_snapshot(conn: &Connection, bounded: &RawConversation) -> RawConversation {
     let mut full = bounded.clone();
-    full.messages=conn.prepare("SELECT id,remote_id,from_json,to_json,cc_json,subject,date,internal_date,
-        snippet,body_text,body_fetched_at IS NOT NULL,NULL FROM messages WHERE thread_id=1 AND account_id=1 AND is_draft=0")
+    full.messages=conn.prepare(&format!("SELECT id,remote_id,from_json,to_json,cc_json,subject,date,internal_date,
+        snippet,body_text,body_fetched_at IS NOT NULL,NULL,{SENT_BY_ACCOUNT} FROM messages WHERE thread_id=1 AND account_id=1 AND is_draft=0"))
         .unwrap().query_map([],raw_message).unwrap().collect::<Result<_,_>>().unwrap();
     full
 }
@@ -387,4 +387,41 @@ fn split_raw_negative_milliseconds_and_invalid_dates_preserve_order_and_anchor()
         actual.state["messages"][1]["sent_at"],
         "1970-01-01T00:00:00Z"
     );
+}
+
+#[test]
+fn a_message_in_sent_from_an_alias_is_built_as_the_accounts_own() {
+    let (conn, _) = fixture();
+    add_message(
+        &conn,
+        200,
+        1_700_000_100,
+        1_700_000_100_000,
+        "alias@example.test",
+    );
+    conn.execute(
+        "INSERT INTO folders(id,account_id,remote_id,name,kind) VALUES (10,1,'SENT','Sent','sent')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message_folders(message_id,folder_id) VALUES (200,10)",
+        [],
+    )
+    .unwrap();
+    let raw = raw_conversation(&conn, &thread_ref(&conn, 1).unwrap().unwrap()).unwrap();
+    let own: Vec<_> = raw
+        .messages
+        .iter()
+        .map(|message| (message.local_id, message.sent_by_account))
+        .collect();
+    assert_eq!(
+        own,
+        [(1, false), (200, true)],
+        "the reply filed in Sent is the account's own even though its From is an alias"
+    );
+    let state = canonical_input(&raw).unwrap().state;
+    assert_eq!(state["messages"][0]["direction"], "received");
+    assert_eq!(state["messages"][1]["direction"], "sent");
+    assert_eq!(state["messages"][1]["from"], "alias@example.test");
 }

@@ -23,6 +23,7 @@ fn unreadable_cached_body_cannot_remove_a_positive_prediction_from_unsorted() {
         body_text: Some(rail_core::sync::UNREADABLE_BODY.into()),
         body_fetched: true,
         is_draft: false,
+        sent_by_account: false,
     };
     let missing = message.readable_body().unwrap_err();
     assert_eq!(missing, PartialReason::BodyMissing);

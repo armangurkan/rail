@@ -60,6 +60,7 @@ fn message(id: i64) -> RawMessage {
         body_text: Some("body".into()),
         body_fetched: true,
         is_draft: false,
+        sent_by_account: false,
     }
 }
 
@@ -229,6 +230,42 @@ fn split_j04_input_selects_newest_24_and_keeps_sent_replies() {
             .windows(10)
             .any(|w| w == b"subject-30")
     );
+}
+
+#[test]
+fn a_reply_the_account_sent_from_an_alias_is_sent() {
+    let reply = RawMessage {
+        from_raw: "Reader Alias <alias@example.test>".into(),
+        to_raw: "Billing <billing@example.test>".into(),
+        sent_by_account: true,
+        ..message(2)
+    };
+    let input = canonical_input(&conversation(vec![message(1), reply])).unwrap();
+    let messages = input.state["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["direction"], "received");
+    assert_eq!(
+        messages[1]["direction"], "sent",
+        "the account filed this reply as its own, so its alias From does not make it received"
+    );
+    assert_eq!(messages[1]["from"], "alias@example.test");
+    let keys = |message: &Value| -> BTreeSet<String> {
+        message.as_object().unwrap().keys().cloned().collect()
+    };
+    let documented: BTreeSet<String> = [
+        "body_text",
+        "cc",
+        "direction",
+        "from",
+        "position",
+        "sent_at",
+        "snippet",
+        "subject",
+        "to",
+    ]
+    .map(String::from)
+    .into();
+    assert_eq!(keys(&messages[1]), documented);
+    assert_eq!(keys(&messages[0]), documented);
 }
 
 #[test]

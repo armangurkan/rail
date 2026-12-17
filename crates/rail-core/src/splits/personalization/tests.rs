@@ -46,6 +46,7 @@ fn mail_for(owner: &str, id: i64, sender: &str, subject: &str, body: &str) -> Ca
             body_text: Some(body.into()),
             body_fetched: true,
             is_draft: false,
+            sent_by_account: false,
         }],
     })
     .unwrap()
@@ -53,6 +54,51 @@ fn mail_for(owner: &str, id: i64, sender: &str, subject: &str, body: &str) -> Ca
 
 fn features(id: i64, sender: &str, text: (&str, &str)) -> Features {
     extract(&mail(id, sender, text.0, text.1)).unwrap()
+}
+
+/// A complete message from the user's alias, which the account did or did not file as its own.
+fn alias_message(sent_by_account: bool) -> CanonicalInput {
+    let owner = "reader@example.test";
+    canonical_input(&RawConversation {
+        thread: ThreadRef {
+            account_id: 1,
+            account_address: owner.into(),
+            thread_id: 9,
+            remote_thread_id: "thread-9".into(),
+            incarnation: Uuid::from_u128(9),
+        },
+        dirty_revision: 1,
+        owner: owner.into(),
+        anchor: None,
+        messages: vec![RawMessage {
+            remote_id: "message-9".into(),
+            local_id: 9,
+            from_raw: "Reader Alias <alias@example.test>".into(),
+            to_raw: SENDER.into(),
+            cc_raw: String::new(),
+            subject: LESSON.0.into(),
+            date: Some(1_700_000_009),
+            internal_date: 1_700_000_009_000,
+            snippet: None,
+            body_text: Some(LESSON.1.into()),
+            body_fetched: true,
+            is_draft: false,
+            sent_by_account,
+        }],
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_reply_the_account_sent_from_an_alias_is_not_received_evidence() {
+    assert!(
+        extract(&alias_message(false)).is_some(),
+        "control: the same complete text from another address is received evidence"
+    );
+    assert!(
+        extract(&alias_message(true)).is_none(),
+        "outgoing mail cannot train or vote, whatever its From address"
+    );
 }
 
 #[test]

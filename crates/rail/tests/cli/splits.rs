@@ -360,6 +360,7 @@ fn raw_message(index: i64) -> RawMessage {
         body_text: Some(format!("synthetic body {index}")),
         body_fetched: true,
         is_draft: false,
+        sent_by_account: false,
     }
 }
 

@@ -317,7 +317,8 @@ fn compile_message(message: &RawMessage, timestamp: i64, owner: &str) -> Evidenc
             None
         }
     };
-    let direction = if sender.as_deref() == Some(owner) {
+    // A reply from an alias is the account's own too: the store saw it in Sent or Drafts.
+    let direction = if message.sent_by_account || sender.as_deref() == Some(owner) {
         "sent"
     } else {
         "received"

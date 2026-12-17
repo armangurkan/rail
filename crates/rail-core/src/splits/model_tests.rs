@@ -91,6 +91,7 @@ fn private_conversation(text: &str) -> RawConversation {
             body_text: Some(text.into()),
             body_fetched: true,
             is_draft: false,
+            sent_by_account: false,
         }],
     }
 }

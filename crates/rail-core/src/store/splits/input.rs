@@ -14,6 +14,12 @@ const EFFECTIVE_TIMESTAMP: &str = "CASE
     WHEN (internal_date/1000-(internal_date%1000<0)) BETWEEN -62135596800 AND 253402300799
       THEN internal_date/1000-(internal_date%1000<0) END";
 
+// `Store::newest_sender`'s rule for the account's own mail: a message in its Sent or Drafts,
+// whatever its From (an alias reply). Reads the `messages` row of the enclosing statement.
+const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
+    JOIN folders f ON f.id=mf.folder_id
+    WHERE mf.message_id=messages.id AND f.kind IN ('sent','drafts'))";
+
 /// A consistent, bounded classification read, independent of reader display truncation.
 /// Internal dates remain milliseconds; provider dates are Unix seconds.
 pub fn raw_conversation(conn: &Connection, thread: &ThreadRef) -> StoreResult<RawConversation> {
@@ -61,7 +67,7 @@ pub(super) fn checked_raw_snapshot(
         body_fetched_at IS NOT NULL AND
           EXISTS (SELECT 1 FROM split_verified_bodies WHERE message_id=messages.id),
         CASE WHEN octet_length(body_text) > {head_bytes}+{tail_bytes}
-             THEN substr(CAST(body_text AS BLOB),-{tail_bytes}) END
+             THEN substr(CAST(body_text AS BLOB),-{tail_bytes}) END,{SENT_BY_ACCOUNT}
         FROM messages WHERE id IN (SELECT id FROM newest UNION ALL SELECT id FROM invalid)
         ORDER BY {EFFECTIVE_TIMESTAMP},id");
     let mut statement = conn.prepare(&sql)?;
@@ -98,6 +104,7 @@ fn raw_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
         body_text: if usable { body } else { None },
         body_fetched: usable,
         is_draft: false,
+        sent_by_account: row.get(12)?,
     })
 }
 
