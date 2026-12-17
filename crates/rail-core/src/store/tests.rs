@@ -32,6 +32,11 @@ fn fresh_file_store_is_migrated_and_wal() {
     assert_eq!(fk, 1);
 }
 
+/// Rail sets SQLite's compile flags only when it compiles SQLite itself (the bundled build,
+/// `cfg(rail_bundled_sqlite)` from `build.rs`), so only that build must have the option. A build
+/// with `LIBSQLITE3_SYS_USE_PKG_CONFIG` links the system SQLite instead (the Nix package does);
+/// that library's options belong to whoever built it, so Rail does not assert this one there.
+/// The test still runs in such a build and checks that it is the linked one by the same rule.
 #[test]
 fn bundled_sqlite_allocates_without_a_process_wide_statistics_lock() {
     let store = Store::open_in_memory().unwrap();
@@ -45,12 +50,21 @@ fn bundled_sqlite_allocates_without_a_process_wide_statistics_lock() {
         )
         .unwrap();
 
-    assert!(
-        without_statistics,
-        "SQLite must be built with SQLITE_DEFAULT_MEMSTATUS=0 (.cargo/config.toml sets \
-         LIBSQLITE3_FLAGS); with memory statistics every SQLite allocation takes one \
-         process-wide mutex"
-    );
+    if cfg!(rail_bundled_sqlite) {
+        assert!(
+            without_statistics,
+            "SQLite must be built with SQLITE_DEFAULT_MEMSTATUS=0 (.cargo/config.toml sets \
+             LIBSQLITE3_FLAGS); with memory statistics every SQLite allocation takes one \
+             process-wide mutex"
+        );
+    } else {
+        let linked = option_env!("LIBSQLITE3_SYS_USE_PKG_CONFIG").is_some_and(|value| value != "0");
+        assert!(
+            linked,
+            "build.rs left out cfg(rail_bundled_sqlite), but this build compiled SQLite from \
+             source (LIBSQLITE3_SYS_USE_PKG_CONFIG is unset or 0), so the option goes unchecked"
+        );
+    }
 }
 
 #[test]

@@ -3,6 +3,8 @@
 # Rail never reads those statistics, and SQLite lists this option among its
 # recommended compile-time options: https://www.sqlite.org/compile.html
 # The store test `bundled_sqlite_allocates_without_a_process_wide_statistics_lock`
-# fails if a build leaves the statistics on.
+# fails if a bundled build leaves the statistics on. With LIBSQLITE3_SYS_USE_PKG_CONFIG
+# set, libsqlite3-sys links the system SQLite instead (the Nix package does), this flag
+# does not reach it, and the test does not assert the option (see rail-core's build.rs).
 [env]
 LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
