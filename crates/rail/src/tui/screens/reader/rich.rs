@@ -41,6 +41,11 @@ pub struct RichBody {
     /// For each table row, the column of a wider row it is nested in (`Styled::enclosing`),
     /// with the paint of the cell directly holding it (`Styled::holder_paint`).
     pub enclosing: Vec<Enclosing>,
+    /// The addresses this scan's `[n]` markers stand for (`Styled::links`), kept only when they
+    /// may differ from the stored list: `None` when the scan numbered no link, or when
+    /// `Reader::rich_read` found the runs read exactly as the stored text (then the stored text
+    /// and list are one scan's, `RichBody::keeping_stored_links`).
+    pub links: Option<Vec<String>>,
 }
 
 /// Sizes only: the runs are mail text, which must never reach a log.
@@ -52,6 +57,7 @@ impl fmt::Debug for RichBody {
             .field("pictures", &self.pictures.len())
             .field("hidden_text_at_eof", &self.hidden_text_at_eof)
             .field("enclosing", &self.enclosing.len())
+            .field("links", &self.links.as_ref().map(Vec::len))
             .finish()
     }
 }
@@ -87,6 +93,7 @@ pub fn from_html(html: &str) -> RichBody {
         pictures,
         hidden_text_at_eof: styled.hidden_text_at_eof,
         enclosing,
+        links: (!styled.links.is_empty()).then_some(styled.links),
     }
 }
 
@@ -113,6 +120,29 @@ impl RichBody {
         }
         self
     }
+
+    /// The body without its own link list when its runs read exactly as `stored`, the message's
+    /// stored text: that text and the stored list came from one scan, so the reader resolves
+    /// markers against the stored list. When they differ, a Rail whose scanner read the HTML
+    /// another way stored them, and the markers drawn here keep this scan's own list.
+    pub(super) fn keeping_stored_links(mut self, stored: &str) -> Self {
+        if reads_as(&self.runs, stored) {
+            self.links = None;
+        }
+        self
+    }
+}
+
+/// Whether `runs` joined are exactly `text`.
+fn reads_as(runs: &[Run], text: &str) -> bool {
+    let mut rest = text;
+    for run in runs {
+        let Some(after) = rest.strip_prefix(run.text.as_str()) else {
+            return false;
+        };
+        rest = after;
+    }
+    rest.is_empty()
 }
 
 /// One line of the body: its stretches, unescaped.

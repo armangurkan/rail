@@ -250,7 +250,7 @@ impl Reader {
                 LineKind::Body { message } | LineKind::Quote { message, .. } => message,
                 _ => continue,
             };
-            let Some(links) = self.detail.messages.get(message).map(|m| &m.links) else {
+            let Some(links) = self.message_links(message) else {
                 continue;
             };
             for marker in markers(line.text(), links.len()) {

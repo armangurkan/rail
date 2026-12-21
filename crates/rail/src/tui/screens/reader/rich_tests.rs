@@ -281,6 +281,7 @@ fn outside_text_is_escaped() {
         pictures: Vec::new(),
         hidden_text_at_eof: false,
         enclosing: Vec::new(),
+        links: None,
     };
     let out = built(&body, &HashSet::new(), 80);
     assert_eq!(

@@ -133,6 +133,10 @@ All notable changes to Rail are recorded here. The format follows
   also when the message has its own text. Its text stays out of the message body. A forward
   of such a message now carries the part along as `attachment`. Mail fetched before this change
   keeps its stored attachment list until Rail fetches its body again.
+- **Links in HTML mail that an older Rail stored.** In rich mode, a link marker such as `[1]`
+  opens the link it is drawn on, by a click in the terminal or with `g x`, also when Rail now
+  reads the mail's HTML differently from when it stored it (for example a link inside an
+  `iframe`). The plain view keeps the numbers stored with its text.
 
 ### Upgrading
 
