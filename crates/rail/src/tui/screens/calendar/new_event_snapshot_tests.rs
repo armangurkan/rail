@@ -2,6 +2,7 @@
 //! error alone, the question `Esc` asks before discarding, and the calendar picker.
 
 use crossterm::event::KeyCode;
+use rail_core::daemon::MAX_FRAME_BYTES;
 
 use super::fixtures::{WIDE, calendar};
 use super::new_event_tests::{Flow, flow, work};
@@ -55,5 +56,17 @@ async fn new_event_box_snapshots() {
         two.press(KeyCode::Char('n')).await;
         let shown = drawn(&two, width, height);
         insta::assert_snapshot!(format!("calendar_pick_{width}x{height}"), shown);
+    }
+}
+
+/// A file longer than a request can carry: the `New event` box shows only why, in two rows,
+/// and offers `e` and `Esc`.
+#[tokio::test]
+async fn new_event_box_too_long_snapshots() {
+    for (width, height) in SIZES {
+        let text = format!("{EXAMPLE}{}", " ".repeat(MAX_FRAME_BYTES));
+        let flow = reviewed(&text, &[]).await;
+        let shown = drawn(&flow, width, height);
+        insta::assert_snapshot!(format!("event_review_too_long_{width}x{height}"), shown);
     }
 }

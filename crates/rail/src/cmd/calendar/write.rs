@@ -19,11 +19,12 @@ use super::queue::token_of;
 use super::read::{SUMMARY_CHARS, stored_id, summary_text};
 use super::rsvp::queued_sentence;
 use super::write_flow::{Daemon, NOTHING_SAVED, Purpose, Save, Session, on_terminal, scope_of};
-use super::write_review::{read_capped, too_long};
+use super::write_review::read_capped;
 use crate::cmd::account::{escaped, report};
 use crate::cmd::confirm::require_terminal;
 use crate::cmd::text::escape_field;
 use crate::tui::event_file::changes::{draft, reopen};
+use crate::tui::event_file::disk::too_long;
 use crate::tui::event_file::template::{NEW_EVENT_MINUTES, default_start, template};
 use crate::tui::event_file::{FileContext, FileError, FileMode, render};
 

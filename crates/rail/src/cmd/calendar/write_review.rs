@@ -17,6 +17,7 @@ use super::write_flow::{Daemon, Opened, Purpose, Save, Session};
 use crate::cmd::account::escaped;
 use crate::cmd::text::escape_field;
 use crate::tui::event_file::changes::{changes, draft};
+use crate::tui::event_file::disk::too_long;
 use crate::tui::event_file::summary::{
     ReviewRow, create_note, create_rows, update_notes, update_rows,
 };
@@ -149,12 +150,6 @@ pub(super) fn read_capped(source: impl Read) -> io::Result<Option<String>> {
     }
     let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
     String::from_utf8(bytes).map(Some).map_err(invalid)
-}
-
-/// What Rail says of an event file longer than `read_capped` reads.
-pub(super) fn too_long() -> String {
-    let kib = MAX_FRAME_BYTES / 1024;
-    format!("the event file is longer than {kib} KiB")
 }
 
 /// The text saved is the text first written, line ends and trailing newlines aside.

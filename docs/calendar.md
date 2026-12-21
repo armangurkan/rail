@@ -652,7 +652,10 @@ Repeat: no
 - **When the editor exits:** with status 0, the review box opens, unless the file is as Rail wrote
   it: then the key bar says `Nothing written, so no event was added.` With any other status, Rail
   asks `Keep what you wrote?`: yes reviews the text, no discards it. An editor that cannot start
-  (`cannot run …`) adds nothing, and the key bar and `:errors` say why.
+  (`cannot run …`) adds nothing, and the key bar and `:errors` say why. A file saved longer than
+  1024 KiB, or one that is not a regular file, is not read: the box says why
+  (`Could not read the event file back: the event file is longer than 1024 KiB`), `e` opens the
+  file again and `Esc` discards it.
 
 The review box, `New event`, shows the calendar and each header you filled in, with the
 description as a count of its lines, then `Saving emails an invitation to 2 guests.` when the

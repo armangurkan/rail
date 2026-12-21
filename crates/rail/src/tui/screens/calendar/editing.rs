@@ -2,9 +2,12 @@
 //! the review box over the screen; `save` sends what it saves. The file is deleted at every end.
 //! The file's text, the draft, the changes and the path never reach a log or a `Debug`.
 
+use std::path::Path;
 use std::{fmt, io};
 
 use crossterm::event::KeyEvent;
+use rail_core::daemon::MAX_FRAME_BYTES;
+use rail_core::guarded::{GuardedReadError, read_capped};
 use rail_core::ops::{
     CalendarInfo, EventChanges, EventDetail, EventDraft, RowToken, WriteScope, calendar_label,
     meeting_refusal,
@@ -16,7 +19,7 @@ use super::edit::Next;
 use super::notes::EditorFor;
 use crate::tui::app::Effect;
 use crate::tui::event_file::changes::draft;
-use crate::tui::event_file::disk::EventFile;
+use crate::tui::event_file::disk::{EventFile, too_long};
 use crate::tui::event_file::summary::{create_note, create_rows};
 use crate::tui::event_file::{FileContext, FileError, UNCHANGED};
 use crate::tui::modals::{Command, Confirm, EventReview, Modal, ReviewKey};
@@ -25,6 +28,8 @@ use crate::tui::text::escape;
 
 pub(super) const KEEP_TITLE: &str = "Keep what you wrote?";
 const KEEP_LINE: &str = "Yes reviews the text; no discards it.";
+/// Why a file that is not a regular file is not read, after `Could not read the event file back: `.
+const NOT_REGULAR: &str = "the event file is not a regular file";
 const NOTHING_WRITTEN: &str = "Nothing written, so no event was added.";
 
 /// The write flow: the calendars the picker offered, the stage, how many requests were sent,
@@ -176,6 +181,23 @@ fn untouched(text: &str, template: &str) -> bool {
     plain(text) == plain(template)
 }
 
+/// The event file at `path` read back through `read_capped`, as a note is: only a regular file
+/// is opened, so nothing swapped in can block the screen, and no more than a byte past what a
+/// request can carry is read. Each refusal is an error `unread` shows in the box.
+fn read_back(path: &Path) -> io::Result<String> {
+    let bytes = match read_capped(path, MAX_FRAME_BYTES as u64) {
+        Ok(bytes) => bytes,
+        Err(GuardedReadError::TooLarge) => {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, too_long()));
+        }
+        Err(GuardedReadError::NotRegular) => {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, NOT_REGULAR));
+        }
+        Err(GuardedReadError::Io(error)) => return Err(error),
+    };
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 /// A file error as the box shows it: `Line 3: …`, or the words alone.
 pub(super) fn file_message(error: FileError) -> String {
     match error.line {
@@ -251,9 +273,10 @@ impl CalendarScreen {
     }
 
     /// The saved file read back: a change goes to its own review; a new event's untouched
-    /// file says so, else its review box opens.
+    /// file says so, else its review box opens. A file longer than a request can carry, or one
+    /// that is not a regular file, is refused before any review.
     fn review_file(&mut self, opened: Box<Opened>) -> Vec<Effect> {
-        let text = match std::fs::read_to_string(opened.file.path()) {
+        let text = match read_back(opened.file.path()) {
             Ok(text) => text,
             Err(error) => return self.unread(opened, &error),
         };
