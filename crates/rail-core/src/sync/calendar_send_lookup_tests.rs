@@ -9,6 +9,7 @@ use super::calendar_send_event_tests::{
 };
 use super::calendar_send_tests::{HOUR, PRIMARY, Rig, Watch};
 use super::calendar_tests::NOW;
+use super::manager::retry_delay;
 use crate::calendar::change::{CREATE_GONE, NOT_RESENT, TAKEN_UNSEEN};
 use crate::calendar::event::{EventDraft, Repeat, RepeatEnd, RepeatEvery};
 use crate::config::AccountKind;
@@ -353,6 +354,45 @@ async fn a_gone_create_fails_in_doubt_with_the_gone_words_and_its_retry_sends_no
     assert_failed_in_doubt(&first, CREATE_GONE);
     assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
     assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gone_create_retried_after_its_lookup_turns_absent_posts_nothing() {
+    let rig = Rig::new();
+    let id = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    retry(&rig, id);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
+}
+
+/// A failed lookup on the retry overwrites the row's error; the absence after it still posts
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_gone_create_whose_retry_meets_a_failed_lookup_then_absence_posts_nothing() {
+    let rig = Rig::new();
+    let id = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    retry(&rig, id);
+    rig.h
+        .mock
+        .fail_created(ProviderError::transient("Google Calendar is unavailable"));
+    send_due(&rig, AccountKind::Gmail).await;
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    tokio::time::sleep(retry_delay(1)).await;
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
 }
 
 #[tokio::test(start_paused = true)]

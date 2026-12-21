@@ -11,6 +11,7 @@ use super::calendar_outbox_claim_tests::{answer, claimed_id, column, enqueue, wr
 use super::calendar_outbox_event_tests::{create, draft, half_hour, key, retitled, update};
 use super::calendar_tests::NOW;
 use super::outbox::{Failure, MAX_ATTEMPTS};
+use crate::calendar::change::CREATE_GONE;
 use crate::calendar::change::ChangeScope;
 
 /// Seven days, in seconds: past it a queued change expires.
@@ -408,4 +409,35 @@ fn debug_of_a_create_and_its_row_shows_the_key_and_the_doubt() {
     for said in [key_two.as_str(), key_one.as_str(), "in_doubt: true"] {
         assert!(shown.contains(said), "{said} in {shown}");
     }
+}
+
+/// A create that failed because the event it made was deleted or moved keeps `landed = 'gone'`
+/// through a retry, its claim and a restart: no later write turns it back to `'maybe'`.
+#[test]
+fn a_create_failed_gone_stays_gone_through_its_retry_and_a_restart() {
+    let (mut store, id) = queued_create();
+    claimed(&mut store, id, NOW);
+
+    fail(
+        &mut store,
+        id,
+        Failure::Permanent(CREATE_GONE.into()),
+        true,
+        SETTLED,
+    );
+
+    assert_eq!(landed(&store, id).as_deref(), Some("gone"));
+    assert!(store.calendar_create_gone(id).unwrap());
+    let again = CalendarOutboxWrite::Retry {
+        id,
+        client_token: "t1".into(),
+    };
+    write(&mut store, again, SETTLED);
+    claimed(&mut store, id, SETTLED);
+    write(
+        &mut store,
+        CalendarOutboxWrite::Recover { account_id: 1 },
+        SETTLED + MINUTE,
+    );
+    assert_eq!(landed(&store, id).as_deref(), Some("gone"));
 }

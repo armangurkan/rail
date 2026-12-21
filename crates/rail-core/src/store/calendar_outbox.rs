@@ -21,6 +21,7 @@ pub use super::calendar_outbox_row::{
 };
 use super::invitations::record_answer;
 use super::outbox::{Failure, MAX_ATTEMPTS, json};
+use crate::calendar::change::CREATE_GONE;
 use crate::ops::{AnsweredBy, RowToken};
 
 /// Seconds in a day: `MAX_WRITE_AGE` is set, and named to the user, in days.
@@ -57,7 +58,9 @@ pub enum CalendarOutboxWrite {
     /// none, even when the answer then failed: a row still sending and naming no event takes it.
     /// In the next two writes, `doubt` says the try ended without Rail learning whether the
     /// provider made a new event: a create row is then marked in doubt (`landed`), at the
-    /// write's time. Nothing marks any other kind, and nothing clears the mark.
+    /// write's time. Nothing marks any other kind, and nothing clears the mark. A create that
+    /// fails with `CREATE_GONE` is marked `landed = 'gone'`, which no later write turns back to
+    /// `'maybe'`.
     Sent { id: i64, found: Option<String> },
     Fail {
         id: i64,
@@ -167,9 +170,10 @@ pub(crate) fn enqueue(
 
 /// The columns an `UPDATE` sets to mark a new event in doubt, from parameter `?{n}`: the
 /// settle's time when its try left the event in doubt, else NULL. A create row takes
-/// `landed = 'maybe'` and that time; any other row, or a NULL, keeps both columns.
+/// `landed = 'maybe'` and that time, unless it is `'gone'` (`to_failed`); any other row, a
+/// `'gone'` one, or a NULL keeps both columns.
 fn doubt_columns(n: usize) -> String {
-    let marked = format!("?{n} IS NOT NULL AND kind = 'create'");
+    let marked = format!("?{n} IS NOT NULL AND kind = 'create' AND landed IS NOT 'gone'");
     format!(
         "landed = CASE WHEN {marked} THEN 'maybe' ELSE landed END,
          doubt_at = CASE WHEN {marked} THEN ?{n} ELSE doubt_at END"
@@ -386,6 +390,14 @@ fn to_failed(
         ),
         params![row.id, attempts, error, doubt_at],
     )?;
+    // A new event an earlier try made and the provider showed deleted or moved since:
+    // every later try looks again and sends nothing (`calendar_create_gone`).
+    if row.kind == CalendarOutboxKind::Create && error == CREATE_GONE {
+        tx.execute(
+            "UPDATE calendar_outbox SET landed = 'gone' WHERE id = ?1",
+            [row.id],
+        )?;
+    }
     let others_kept = i64::try_from(MAX_FAILED_WRITES.saturating_sub(1)).unwrap_or(i64::MAX);
     tx.execute(
         "DELETE FROM calendar_outbox WHERE id IN (
