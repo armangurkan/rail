@@ -473,6 +473,23 @@ fn the_calendar_docs_carry_the_occurrence_refusal_and_the_organizer_rule() {
     }
 }
 
+/// The guide says what `an_occurrence_without_its_series_or_its_start_is_mailed` pins: with only
+/// other occurrences of the meeting listed, the answer and its note are emailed.
+#[test]
+fn the_calendar_docs_say_an_occurrence_google_calendar_does_not_hold_is_emailed() {
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/calendar.md"
+    ))
+    .expect("docs/calendar.md at the workspace root");
+    let emailed = "When Google Calendar holds other occurrences of the meeting but neither the repeating meeting itself nor that occurrence, Rail emails your answer, with your note, to the organizer, as when the meeting is not there.";
+    let unwrapped = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        unwrapped.contains(emailed),
+        "docs/calendar.md lacks `{emailed}`"
+    );
+}
+
 #[tokio::test]
 async fn a_meeting_organized_by_another_or_by_nobody_is_not_answered_and_the_answer_is_mailed() {
     let unorganized = with(timed_event("e1"), json!({"organizer": {}}));

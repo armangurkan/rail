@@ -1027,8 +1027,12 @@ it sends it, because the meeting may have reached the calendar in the meantime.
     its organizer is the one the invitation names; otherwise it emails the answer to that
     organizer. An invitation to a repeating meeting
     answers the whole series, and an invitation to one occurrence answers that occurrence. When
-    Rail cannot find that occurrence, the answer fails with
+    Google Calendar holds the repeating meeting but not that occurrence, or the invitation names
+    the occurrence by a date or in a time zone Rail does not know, the answer fails with
     `Rail could not find this occurrence in Google Calendar; answer it from the calendar.`
+    When Google Calendar holds other occurrences of the meeting but neither the repeating meeting
+    itself nor that occurrence, Rail emails your answer, with your note, to the organizer, as
+    when the meeting is not there.
   - When the meeting is not there, Rail emails your answer, with your note, to the organizer from
     the account, in the invitation's thread. Gmail keeps the email in Sent, like any mail you send.
     The meeting is not put on your calendar, in Rail or in Google Calendar: the email only tells
