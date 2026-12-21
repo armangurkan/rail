@@ -17,6 +17,7 @@ use rail_core::paths::Paths;
 use super::invitations::{differs, differs_note, start_words};
 use super::read::{SUMMARY_CHARS, local_zone, summary_text};
 use super::rsvp::answered_line;
+use super::write_flow::Daemon;
 use crate::cmd::account::report;
 use crate::cmd::pending::client;
 use crate::cmd::text::escape_field;
@@ -51,22 +52,34 @@ pub async fn rsvp(
     check_scope(series)?;
     let (zone, _) = local_zone()?;
     let client = client(paths).await?;
+    for line in answered_on(&client, message, answer, note, &zone).await? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `rsvp m<id>` on `daemon`: read the invitation in `message`, queue `answer` bound to what
+/// the read returned, and the lines to print.
+async fn answered_on<D: Daemon>(
+    daemon: &D,
+    message: i64,
+    answer: Answer,
+    note: Option<String>,
+    zone: &TimeZone,
+) -> color_eyre::Result<Vec<String>> {
     let read = CalendarInvitationsRequest {
         account: None,
         message: Some(message),
     };
-    let reply = (client.call::<CalendarInvitations>(&read).await).map_err(report)?;
+    let reply = (daemon.call::<CalendarInvitations>(&read).await).map_err(report)?;
     let found = (reply.invitations.into_iter()).find(|invitation| invitation.message == message);
     let request = CalendarRespondRequest {
         target: invitation_target(message, found.as_ref()),
         ..invitation_request(message, answer, note, client_token())
     };
-    let outcome = (client.call::<CalendarRespond>(&request).await)
+    let outcome = (daemon.call::<CalendarRespond>(&request).await)
         .map_err(|error| refused(error, message))?;
-    for line in rsvp_lines(found.as_ref(), message, answer, &outcome, &zone) {
-        println!("{line}");
-    }
-    Ok(())
+    Ok(rsvp_lines(found.as_ref(), message, answer, &outcome, zone))
 }
 
 /// An invitation sets what it covers, so `--series` is refused before any request.
