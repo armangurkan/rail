@@ -85,10 +85,11 @@ impl StoredInvitation {
     }
 
     /// Whether one of `newer`, the newer requests, or the newer cancellations, in the same
-    /// account for the same UID and occurrence from the same organizer, each given by its
-    /// vouched domains, replaces this one: one whose organizer stands verified does, and any
-    /// does when this one's does not either. An email can copy the UID and organizer, so an
-    /// unverified one never replaces a verified one.
+    /// account for the same UID and occurrence from the same organizer (the cancellations also
+    /// those of the whole series with a higher sequence), each given by its vouched domains,
+    /// replaces this one: one whose organizer stands verified does, and any does when this
+    /// one's does not either. An email can copy the UID and organizer, so an unverified one
+    /// never replaces a verified one.
     fn replaced_by(&self, newer: &[Vec<String>]) -> bool {
         let organizer = self.organizer.as_deref();
         let verified = |vouched: &Vec<String>| !unverified(self.account_kind, organizer, vouched);

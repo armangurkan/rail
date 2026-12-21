@@ -340,8 +340,8 @@ async fn a_newer_verified_cancellation_of_the_whole_series_refuses_an_occurrence
     assert_eq!((came, queued), (refused, Vec::new()));
 }
 
-/// A cancellation of the whole series with a lower sequence came before the occurrence's
-/// request, so it leaves that request answerable.
+/// A cancellation of the whole series with a lower sequence than the occurrence's request
+/// leaves that request answerable, though it arrives after it.
 #[tokio::test]
 async fn an_older_cancellation_of_the_whole_series_leaves_an_occurrences_request_answerable() {
     let (came, queued, request) = answered_after_a_series_cancellation(2, 1, "1 = 1").await;
@@ -359,6 +359,94 @@ async fn an_unverified_cancellation_of_the_whole_series_leaves_a_verified_occurr
 
     assert!(matches!(came, Came::Queued(_)), "{came:?}");
     assert_eq!(queued, vec![Some(request)]);
+}
+
+/// What an answer came to: `Ok` when it was queued (whatever the row's id), else the outcome.
+fn queued_or(came: Came) -> Result<(), Came> {
+    match came {
+        Came::Queued(_) => Ok(()),
+        other => Err(other),
+    }
+}
+
+/// Only a higher sequence lets a cancellation of the whole series cover an occurrence: one of
+/// the same sequence leaves the occurrence's request answerable, though it arrives later.
+#[tokio::test]
+async fn a_whole_series_cancellation_of_the_same_sequence_leaves_an_occurrences_request_answerable()
+{
+    let (came, queued, request) = answered_after_a_series_cancellation(1, 1, "1 = 1").await;
+
+    assert_eq!((queued_or(came), queued), (Ok(()), vec![Some(request)]));
+}
+
+/// A verified cancellation that names another occurrence cancels only that one: with a higher
+/// sequence, it leaves both the series' request and this occurrence's request answerable.
+#[tokio::test]
+async fn a_cancellation_of_another_occurrence_leaves_the_series_and_this_occurrence_answerable() {
+    let (r, (work, requests)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2", "g3"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let series = Invite {
+            recurring: true,
+            ..REQUEST
+        };
+        let this = Invite {
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            ..series
+        };
+        let requests = [m.invite("g1", series), m.invite("g2", this)];
+        let other = Invite {
+            method: "cancel",
+            sequence: 1,
+            recurrence_id: Some(";VALUE=DATE:20251015"),
+            ..series
+        };
+        m.invite("g3", other);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, requests)
+    })
+    .await;
+
+    let mut outcomes = Vec::new();
+    for (n, message) in (1..).zip(requests) {
+        let request = answer(message, Answer::Accepted, &format!("tok-{n}"));
+        outcomes.push(queued_or(came(&r, &request).await));
+    }
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    let expected = (vec![Ok(()), Ok(())], requests.map(Some).to_vec());
+    assert_eq!((outcomes, queued), expected);
+}
+
+/// Only a cancellation of the whole series covers an occurrence: a verified newer request for
+/// the series, which names no occurrence, neither outdates nor refuses an occurrence's request.
+#[tokio::test]
+async fn a_newer_request_for_the_series_leaves_an_occurrences_request_answerable() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let one = Invite {
+            sequence: 1,
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            recurring: true,
+            ..REQUEST
+        };
+        let request = m.invite("g1", one);
+        let series = Invite {
+            sequence: 2,
+            recurring: true,
+            ..REQUEST
+        };
+        m.invite("g2", series);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    assert_eq!((queued_or(came), queued), (Ok(()), vec![Some(request)]));
 }
 
 /// The store gives a deleted message's number to the next message: an answer chosen from
