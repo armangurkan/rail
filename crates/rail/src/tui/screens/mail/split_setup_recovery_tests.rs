@@ -478,3 +478,50 @@ async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_rea
     assert_eq!(boundary.evaluations.load(Ordering::SeqCst), 0);
     f.stop().await;
 }
+
+/// One session through the real setters, from both startup flags false: setup completes,
+/// sorting is disabled and only the Jev key is deleted. The saved settings remain, so the
+/// cleanup entry stays.
+#[tokio::test]
+async fn split_cleanup_stays_offered_after_setup_disable_and_key_only_cleanup_in_one_session() {
+    let (mut f, _) = fixture().await;
+    assert!(!f.screen.ctx.split_setup_recorded && !f.screen.ctx.split_saved_data);
+    let opening = f.opening().await;
+    settle(&mut f.screen, opening).await;
+    review(&mut f).await;
+    let commit = activate(&mut f.screen, SetupFocus::Primary);
+    settle(&mut f.screen, commit).await;
+    let close = activate(&mut f.screen, SetupFocus::Read);
+    settle(&mut f.screen, close).await;
+    let disable = f.screen.split_action(Action::SplitToggle).unwrap();
+    settle(&mut f.screen, disable).await;
+    assert_eq!(feature_state(&f.screen), SplitFeatureState::Disabled);
+    assert!(matches!(
+        f.screen.modal,
+        Some(crate::tui::modals::Modal::SplitCleanup(_))
+    ));
+    assert!(press(&mut f.screen, KeyCode::Char('k')).is_empty());
+    let confirmed = press(&mut f.screen, KeyCode::Char('y'));
+    settle(&mut f.screen, confirmed).await;
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Selected split items deleted.")
+    );
+    let saved = config::load(&f.paths.config_file()).unwrap().split_inboxes;
+    assert!(saved.setup.is_none() && !saved.accounts.is_empty());
+    assert!(!f.screen.ctx.split_setup_recorded);
+    assert!(
+        f.screen
+            .split
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .definitions
+            .is_empty()
+    );
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "the saved settings remain after a key-only cleanup"
+    );
+    f.stop().await;
+}
