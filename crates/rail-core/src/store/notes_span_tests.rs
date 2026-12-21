@@ -325,3 +325,25 @@ fn a_note_whose_event_a_queued_deletion_hides_keeps_its_stored_row() {
         [(note, Some(standup), NoteStart::Timed(at(NOW)))]
     );
 }
+
+/// The note's own copy as the store holds it, read without `notes_in`: a pass that moves a timed
+/// event and keeps its title exactly still moves the copied start.
+#[test]
+fn a_move_that_keeps_the_title_moves_the_timed_start_the_note_stores() {
+    let (mut store, primary, standup) = store_with_standup();
+    note_on(&mut store, primary, "standup");
+    let note = note_id_of(&store, standup);
+    let copied = |store: &Store| -> (String, bool, Option<i64>, Option<String>) {
+        let sql = "SELECT summary, all_day, starts_at, start_date FROM event_notes WHERE id = ?1";
+        let read = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+        store.conn().query_row(sql, [note], read).unwrap()
+    };
+    let title = "Event standup".to_string();
+    let noted = (title.clone(), false, Some(NOW), None);
+    assert_eq!(copied(&store), noted, "the copy as the note was made");
+
+    let later = timed("standup", NOW + HOUR, NOW + HOUR + HALF_HOUR);
+    write_events(&mut store, primary, vec![later]);
+
+    assert_eq!(copied(&store), (title, false, Some(NOW + HOUR), None));
+}
