@@ -513,11 +513,11 @@ fn source_name(source: ResolutionSource) -> &'static str {
 /// Persist current resolutions inside the caller's transaction, without incrementing counters.
 /// The caller's command/savepoint owns rollback if any later write fails.
 pub(crate) fn reproject(tx: &Transaction<'_>, thread_ids: &[i64]) -> Result<()> {
-    let local_rules = super::input::has_local_rules(tx)?;
+    let pin_anchor = super::input::needs_local_anchor(tx)?;
     for id in thread_ids.iter().copied().collect::<BTreeSet<_>>() {
         if let Some(state) = thread_state(tx, id)? {
             let eligible = eligible_thread(tx, id)?;
-            project_thread(tx, state, &runtime(tx)?, eligible, local_rules)?;
+            project_thread(tx, state, &runtime(tx)?, eligible, pin_anchor)?;
         }
     }
     Ok(())
@@ -560,10 +560,10 @@ pub(crate) fn reproject_rebuilding(
                 IS NOT (excluded.definition_hash,excluded.input_hash,'excluded','none',NULL,0)")?
             .execute([ids_json(&ineligible)])?;
     }
-    let local_rules = !eligible.is_empty() && super::input::has_local_rules(tx)?;
+    let pin_anchor = !eligible.is_empty() && super::input::needs_local_anchor(tx)?;
     for &id in &eligible {
         let state = thread_state(tx, id)?.ok_or(SplitStoreError::NotFound)?;
-        project_thread(tx, state, &runtime, true, local_rules)?;
+        project_thread(tx, state, &runtime, true, pin_anchor)?;
     }
     Ok((eligible.into_iter().collect(), ineligible))
 }
@@ -573,9 +573,9 @@ fn project_thread(
     mut state: ThreadState,
     runtime: &RuntimeState,
     eligible: bool,
-    local_rules: bool,
+    pin_anchor: bool,
 ) -> Result<()> {
-    if eligible && local_rules {
+    if eligible && pin_anchor {
         super::input::capture_local_anchor(tx, state.id, &mut state.sender, &mut state.domain)?;
     }
     // Write the independent base decision. A signed, versioned local decision overlays

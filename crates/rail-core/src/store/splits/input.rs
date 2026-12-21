@@ -165,14 +165,21 @@ fn address_list(encoded: &str) -> String {
     }
 }
 
-pub(super) fn has_local_rules(conn: &Connection) -> StoreResult<bool> {
+/// Projection pins a routing anchor when something resolves locally by sender or domain:
+/// a filter-only split, or a sender or domain rule. New mail then meets those rules before
+/// any hosted request prepares it.
+pub(super) fn needs_local_anchor(conn: &Connection) -> StoreResult<bool> {
     Ok(conn
-        .prepare_cached("SELECT 1 FROM split_definitions WHERE enabled=1 AND question_hash=''")?
+        .prepare_cached(
+            "SELECT 1 FROM split_definitions WHERE enabled=1 AND question_hash=''
+             UNION ALL SELECT 1 FROM split_rules WHERE scope<>'conversation' AND decision<>'cleared'
+             LIMIT 1",
+        )?
         .exists([])?)
 }
 
-/// Local rules resolve without preparing semantic input. Pin the same first sender so that
-/// manual sender and domain overrides can take precedence in this projection transaction.
+/// Pin the same first sender that preparation would, so sender and domain overrides take
+/// precedence in this projection transaction.
 pub(super) fn capture_local_anchor(
     conn: &Connection,
     thread_id: i64,
