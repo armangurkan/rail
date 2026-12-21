@@ -65,15 +65,14 @@ pub(super) fn folder_threads(
     changed: &[String],
     ids: &mut BTreeSet<i64>,
 ) -> Result<(), StoreError> {
+    let remotes = json(&changed);
     let mut linked = tx.prepare_cached(
         "SELECT DISTINCT m.thread_id FROM folders f
          JOIN message_folders mf ON mf.folder_id = f.id JOIN messages m ON m.id = mf.message_id
-         WHERE f.account_id = ?1 AND f.remote_id = ?2",
+         WHERE f.account_id = ?1 AND f.remote_id IN (SELECT value FROM json_each(?2))",
     )?;
-    for remote in changed {
-        for id in linked.query_map(params![account, remote], |row| row.get::<_, i64>(0))? {
-            ids.insert(id?);
-        }
+    for id in linked.query_map(params![account, remotes], |row| row.get::<_, i64>(0))? {
+        ids.insert(id?);
     }
     let mut queued = tx.prepare_cached(
         "SELECT DISTINCT th.id FROM outbox o, json_each(o.thread_ids) t
@@ -82,7 +81,7 @@ pub(super) fn folder_threads(
            AND EXISTS (SELECT 1 FROM json_each(o.folder_remotes) f
                        WHERE f.value IN (SELECT value FROM json_each(?2)))",
     )?;
-    for id in queued.query_map(params![account, json(&changed)], |row| row.get::<_, i64>(0))? {
+    for id in queued.query_map(params![account, remotes], |row| row.get::<_, i64>(0))? {
         ids.insert(id?);
     }
     Ok(())

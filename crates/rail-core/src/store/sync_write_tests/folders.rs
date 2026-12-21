@@ -218,6 +218,25 @@ fn a_changed_folder_refreshes_only_the_threads_with_mail_in_it() {
 }
 
 #[test]
+fn changing_two_folders_at_once_refreshes_the_threads_of_both() {
+    let mut store = store();
+    let mut batch = folder_snapshot();
+    batch.upserts[0].folders = vec!["child".into()];
+    store.apply(&batch, NOW).unwrap();
+    assert_eq!(folders_of(&store, "m1"), ["child"]);
+    assert_eq!(folders_of(&store, "m2"), ["INBOX"]);
+    watch_rollups(&store);
+
+    batch.upserts.clear();
+    for folder in batch.folders.as_mut().unwrap() {
+        folder.name = format!("Renamed {}", folder.name);
+    }
+    store.apply(&batch, NOW).unwrap();
+
+    assert_eq!(rollup_visits(&store), ["t1", "t2"]);
+}
+
+#[test]
 fn a_folder_a_full_snapshot_drops_refreshes_the_threads_that_lose_it() {
     let mut store = store();
     let mut batch = folder_snapshot();
