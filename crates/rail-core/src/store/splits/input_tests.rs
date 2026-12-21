@@ -725,6 +725,49 @@ fn question_split_cleared_sender_rule_pins_no_anchor_on_new_mail() {
     );
 }
 
+#[test]
+fn question_split_sender_rule_files_new_mail_during_a_rebuild() {
+    use crate::splits::ConfigRevision;
+    use crate::store::splits::{
+        prepare, reconcile, route,
+        test_support::{prepared, request, seed, write},
+    };
+
+    let (mut conn, mut snapshot) = question_filter_fixture();
+    let destination = snapshot.definitions[1].id;
+    let input = prepared(&conn, 1);
+    assert!(write(&mut conn, |tx| prepare(tx, &input)));
+    let mut change = request(&conn, &snapshot, &[1]);
+    change.scope = SplitScope::Sender;
+    write(&mut conn, |tx| route(tx, &change, 1));
+    seed(&conn, 1, 3);
+    conn.execute(
+        "UPDATE messages SET subject='Lunch plans' WHERE thread_id=3",
+        [],
+    )
+    .unwrap();
+    let projected: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM split_memberships WHERE thread_id=3",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        projected, 0,
+        "precondition: only the rebuild projects thread 3"
+    );
+    // A new configuration revision starts a rebuild, which projects thread 3 through
+    // `view::reproject_rebuilding`.
+    snapshot.revision = ConfigRevision::from_bytes(b"question filters, rebuilt");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    assert_eq!(
+        membership(&conn, 3, destination),
+        ("included".to_string(), "sender".to_string()),
+        "the rebuild files new mail by the sender rule, not by the filter alone"
+    );
+}
+
 fn anchor_of(conn: &Connection, thread_id: i64) -> (Option<String>, Option<String>) {
     conn.query_row(
         "SELECT anchor_sender,anchor_domain FROM split_thread_state WHERE thread_id=?1",
