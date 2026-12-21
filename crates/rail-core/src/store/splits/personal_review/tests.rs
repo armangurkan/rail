@@ -121,3 +121,97 @@ fn existing_inbox_is_revisited_after_teaching_and_stale_pages_cannot_revive_undo
     );
     assert!(next_page(&db, generation).unwrap().is_none());
 }
+
+#[test]
+fn review_suspends_the_job_its_lesson_resolves() {
+    let (mut db, snapshot) = inbox_fixture();
+    assert_eq!(
+        db.execute(
+            "UPDATE split_jobs SET state='retry', next_attempt_at=CASE thread_id WHEN 3 THEN 10 ELSE 20 END WHERE thread_id IN (3,4)",
+            [],
+        )
+        .unwrap(),
+        2
+    );
+    let generation = runtime(&db).unwrap().generation;
+    teach_first_thread(&mut db, snapshot);
+    while let Some(page) = next_page(&db, generation).unwrap() {
+        write(&mut db, |tx| apply_page(tx, &page));
+    }
+    let suspended: bool = db
+        .query_row(
+            "SELECT suspended FROM split_jobs WHERE thread_id=3",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(suspended, "the review resolved thread 3 locally");
+    assert_eq!(
+        crate::store::splits::due_threads_for_account(&db, 1, 30, 10)
+            .unwrap()
+            .iter()
+            .map(|t| t.thread_id)
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+}
+
+#[test]
+fn review_resolved_jobs_never_fill_the_dispatch_candidates() {
+    let (mut db, snapshot) = inbox_fixture();
+    seed(&db, 1, 6);
+    seed(&db, 1, 7);
+    db.execute("UPDATE messages SET subject='Alert INC-' || id, body_text='Production checkout is unavailable. Customers cannot place orders. Page the on-call engineer.' WHERE thread_id IN (6,7)", []).unwrap();
+    crate::store::mark_split_fixture_bodies(&db).unwrap();
+    write(&mut db, |tx| mark_dirty(tx, &[6, 7], DirtyReason::Semantic));
+    assert_eq!(
+        db.execute(
+            "UPDATE split_jobs SET state='retry', next_attempt_at=CASE thread_id WHEN 3 THEN 10 WHEN 6 THEN 11 WHEN 7 THEN 12 ELSE 20 END WHERE thread_id IN (3,4,6,7)",
+            [],
+        )
+        .unwrap(),
+        4
+    );
+    let generation = runtime(&db).unwrap().generation;
+    teach_first_thread(&mut db, snapshot);
+    while let Some(page) = next_page(&db, generation).unwrap() {
+        write(&mut db, |tx| apply_page(tx, &page));
+    }
+    assert_eq!(
+        crate::store::splits::due_threads_for_account(&db, 1, 30, 3)
+            .unwrap()
+            .iter()
+            .map(|t| t.thread_id)
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
+}
+
+#[test]
+fn review_never_clears_a_suspension_on_a_pending_job() {
+    let (mut db, snapshot) = inbox_fixture();
+    let split = snapshot.definitions[0].id;
+    assert_eq!(
+        db.execute("UPDATE split_jobs SET suspended=1 WHERE thread_id=4", [])
+            .unwrap(),
+        1
+    );
+    let generation = runtime(&db).unwrap().generation;
+    teach_first_thread(&mut db, snapshot);
+    while let Some(page) = next_page(&db, generation).unwrap() {
+        write(&mut db, |tx| apply_page(tx, &page));
+    }
+    assert_ne!(
+        view::resolve_thread(&db, 4, &[]).unwrap()[&split].source,
+        ResolutionSource::Personal
+    );
+    assert!(
+        db.query_row(
+            "SELECT suspended FROM split_jobs WHERE thread_id=4",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap(),
+        "a background pass never clears a suspension"
+    );
+}

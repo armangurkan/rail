@@ -8,6 +8,7 @@ use crate::ops::daemon::SplitTrainingStatus;
 use crate::splits::PreparedInput;
 use crate::store::splits::{
     common::{bump_view, consented, current_input, snapshot_read},
+    schema::refresh_existing_job,
     thread_ref, view,
 };
 
@@ -339,6 +340,7 @@ pub(crate) fn apply_point(tx: &Transaction<'_>, point: &Point) -> StoreResult<bo
     if let Some(scores) = &point.scores
         && apply_scores(tx, scores)?
     {
+        refresh_existing_job(tx, point.id)?;
         bump_view(tx)?;
     }
     Ok(true)

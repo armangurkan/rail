@@ -315,6 +315,41 @@ pub(super) fn refresh_job_with_eligibility(
     if !eligible {
         return suspend_job(conn, id, false);
     }
+    if thread_pending(conn, id)? {
+        conn.prepare_cached(
+            "INSERT INTO split_jobs(thread_id,state) VALUES(?1,'queued')
+            ON CONFLICT(thread_id) DO UPDATE SET suspended=0",
+        )?
+        .execute([id])?;
+    } else {
+        suspend_job(conn, id, true)?;
+    }
+    Ok(())
+}
+
+/// After a background writer (Teach me review, reward recheck) changes a conversation's local
+/// decision, suspend its existing job if no question is left for the hosted model. A background
+/// writer never creates a job and never clears a suspension: new provider work starts only from
+/// mail, setup or the user.
+pub(super) fn refresh_existing_job(conn: &Connection, id: i64) -> StoreResult<()> {
+    if !conn
+        .prepare_cached("SELECT 1 FROM split_jobs WHERE thread_id=?1")?
+        .exists([id])?
+    {
+        return Ok(());
+    }
+    if !view::eligible_thread(conn, id)? {
+        return suspend_job(conn, id, false);
+    }
+    if !thread_pending(conn, id)? {
+        suspend_job(conn, id, true)?;
+    }
+    Ok(())
+}
+
+/// Whether an enabled question split still waits for a hosted answer for this conversation:
+/// no manual, filter or current local decision covers it.
+fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
     let pending_sql = "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_definitions d
         ON d.id=m.split_id WHERE m.thread_id=?1 AND d.enabled=1 AND d.question_hash<>'' AND m.source='none'
         AND m.kind IN ('pending','error') AND NOT EXISTS (
@@ -330,16 +365,7 @@ pub(super) fn refresh_job_with_eligibility(
     let pending: bool = conn
         .prepare_cached(pending_sql)?
         .query_row([id], |r| r.get(0))?;
-    if pending {
-        conn.prepare_cached(
-            "INSERT INTO split_jobs(thread_id,state) VALUES(?1,'queued')
-            ON CONFLICT(thread_id) DO UPDATE SET suspended=0",
-        )?
-        .execute([id])?;
-    } else {
-        suspend_job(conn, id, true)?;
-    }
-    Ok(())
+    Ok(pending)
 }
 
 fn suspend_job(conn: &Connection, id: i64, preserve_reserved: bool) -> StoreResult<()> {

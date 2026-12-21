@@ -140,6 +140,7 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
                 if let Some(scores) = scores {
                     reward::apply_scores(tx, scores)?;
                 }
+                super::schema::refresh_existing_job(tx, id)?;
                 filed |= before != view::resolve_thread(tx, id, &[])?;
             }
         }

@@ -416,3 +416,44 @@ fn stale_reader_admission_is_refused_and_ordinary_corrections_are_unsigned() {
     assert_eq!(feedback_count(&db), 0);
     assert!(reward::candidate(&db).unwrap().is_none());
 }
+
+#[test]
+fn reward_point_suspends_the_job_its_vote_resolves() {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    let req = offer(&db, &config, 1);
+    let admission = prepare_feedback(&db, &req).unwrap();
+    write(&mut db, |tx| rules::teach_feedback(tx, &req, &admission, 9));
+    let trained = reward::candidate(&db).unwrap().unwrap().train();
+    assert!(write(&mut db, |tx| reward::publish(tx, &trained)));
+    let thread = thread_ref(&db, 3).unwrap().unwrap();
+    let input = super::super::personal::bounded_input(&db, &thread)
+        .unwrap()
+        .unwrap();
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    write(&mut db, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    let refreshed = super::super::personal::bounded_input(&db, &thread)
+        .unwrap()
+        .unwrap();
+    assert!(write(&mut db, |tx| prepare(tx, &refreshed)));
+    let suspended = |db: &Connection| {
+        db.query_row(
+            "SELECT suspended FROM split_jobs WHERE thread_id=3",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(!suspended(&db), "thread 3 waits for a hosted answer");
+    let point = reward::pending_point(&db).unwrap().unwrap();
+    assert!(write(&mut db, |tx| reward::apply_point(tx, &point)));
+    assert_eq!(
+        teach_read(&db, &read_request(&db, &config, 3))
+            .unwrap()
+            .rules
+            .resolutions[&req.split_id]
+            .source,
+        ResolutionSource::Personal
+    );
+    assert!(suspended(&db), "the reward vote resolved thread 3 locally");
+}

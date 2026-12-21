@@ -2,8 +2,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::ops::splits::SplitPauseReason;
+use crate::ops::splits::{SplitTeachApplyRequest, SplitTeachReadRequest};
 use crate::splits::jev::JevErrorKind;
 use crate::splits::service_test_support::{Fixture, NOW};
+use crate::splits::{PreparedInput, ResolutionSource, RuleDecision, SplitId, canonical_input};
+use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
 
 #[tokio::test]
 async fn split_service_retries_are_finite_with_two_then_eight_second_backoff() {
@@ -274,4 +277,129 @@ async fn split_service_status_is_unchanged_across_ticks_while_both_slots_hold_du
     assert_eq!(fixture.evaluator.started.load(Ordering::SeqCst), 2);
     drop(held);
     fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn split_service_locally_resolved_retry_does_not_starve_the_next_job() {
+    let (mut fixture, split) = held_retries_in_one_account().await;
+    // Teach the similar thread 5; the background review then files A locally.
+    teach_similar_conversation(&fixture, split).await;
+    assert_eq!(fixture.evaluator.started.load(Ordering::SeqCst), 0);
+    fixture.clock.set(NOW + 30);
+    fixture.service.wake().await.unwrap();
+    assert_eq!(
+        fixture.evaluator.started.load(Ordering::SeqCst),
+        1,
+        "B is evaluated"
+    );
+    assert!(fixture.call().await.complete());
+    fixture.no_call().await;
+    assert_eq!(
+        fixture.evaluator.started.load(Ordering::SeqCst),
+        1,
+        "A is never sent"
+    );
+    fixture.shutdown().await;
+}
+
+/// Account 1 holds A (thread 1, prepared, an incident) due at NOW+2 and B (thread 3, a
+/// newsletter) due at NOW+3, both as retries, and thread 5, an incident like A. A provider
+/// cooldown until NOW+20 holds dispatch without a failed hosted call.
+async fn held_retries_in_one_account() -> (Fixture, SplitId) {
+    let mut fixture = Fixture::with_seed(5, 100, |conn| {
+        conn.execute_batch(
+            "UPDATE messages SET subject='Alert INC-' || id, body_text='Production checkout is unavailable. Customers cannot place orders. Page the on-call engineer.';
+             UPDATE messages SET subject='Community newsletter', body_text='Read our latest articles and attend our webinar.' WHERE thread_id=3;
+             DELETE FROM message_folders;",
+        )
+        .unwrap();
+    });
+    fixture.snapshot.definitions.truncate(1);
+    fixture.snapshot.definitions[0].question = "Is this an active operational incident?".into();
+    let split = fixture.snapshot.definitions[0].id;
+    fixture.enable().await; // nothing is in an Inbox yet, so nothing is dispatched
+    let sql = rusqlite::Connection::open(&fixture.db).unwrap();
+    sql.busy_timeout(Duration::from_secs(3)).unwrap();
+    sql.execute(
+        "UPDATE split_runtime SET provider_retry_after=?1",
+        [NOW + 20],
+    )
+    .unwrap();
+    sql.execute_batch(
+        "INSERT INTO message_folders(message_id,folder_id) VALUES (1,1),(3,1),(5,1);",
+    )
+    .unwrap();
+    let dirty = SplitWrite::MarkDirty {
+        threads: vec![1, 3, 5],
+        reason: DirtyReason::Semantic,
+    };
+    fixture.writer.split_at(dirty, NOW).await.unwrap();
+    // A (thread 1) had an earlier hosted attempt: its input is prepared and current.
+    prepare_conversation(&fixture, 1).await;
+    assert_eq!(
+        sql.execute(
+            "UPDATE split_jobs SET state='retry', next_attempt_at=CASE thread_id WHEN 1 THEN ?1 ELSE ?2 END WHERE thread_id IN (1,3)",
+            [NOW + 2, NOW + 3],
+        )
+        .unwrap(),
+        2
+    );
+    drop(sql);
+    (fixture, split)
+}
+
+async fn prepare_conversation(fixture: &Fixture, id: i64) {
+    let thread = fixture.read(|c| repository::thread_ref(c, id).unwrap().unwrap());
+    let raw = fixture.read(|c| repository::raw_conversation(c, &thread).unwrap());
+    let input = PreparedInput {
+        thread: raw.thread.clone(),
+        expected_dirty_revision: raw.dirty_revision,
+        canonical: canonical_input(&raw).unwrap(),
+        anchor: raw.anchor.clone(),
+    };
+    fixture
+        .writer
+        .split_at(
+            SplitWrite::Prepare {
+                input: Box::new(input),
+            },
+            NOW,
+        )
+        .await
+        .unwrap();
+}
+
+async fn teach_similar_conversation(fixture: &Fixture, split: SplitId) {
+    let read = fixture.read(|c| {
+        repository::teach_read(
+            c,
+            &SplitTeachReadRequest {
+                thread: repository::thread_ref(c, 5).unwrap().unwrap(),
+                expected_revision: fixture.snapshot.revision.clone(),
+            },
+        )
+        .unwrap()
+    });
+    let request = SplitTeachApplyRequest {
+        thread: read.thread.clone(),
+        split_id: split,
+        decision: RuleDecision::Include,
+        learn_similar: true,
+        forget_example: false,
+        expected_revision: fixture.snapshot.revision.clone(),
+        expected_rules_revision: read.rules.rules_revision,
+        expected_epoch: read.epoch,
+    };
+    fixture
+        .writer
+        .split_at(SplitWrite::TeachApply { request }, NOW)
+        .await
+        .unwrap();
+    fixture.service.wake().await.unwrap();
+    fixture
+        .until(|c| {
+            repository::view::resolve_thread(c, 1, &[]).unwrap()[&split].source
+                == ResolutionSource::Personal
+        })
+        .await;
 }
