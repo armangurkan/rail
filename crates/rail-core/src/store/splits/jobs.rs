@@ -667,6 +667,7 @@ fn apply_provider_failure(
 }
 
 /// Explicit retry resets attempts but never request accounting.
+/// It reports only jobs that can run now: a reset row that stays suspended is not queued work.
 pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> StoreResult<u64> {
     atomic(tx, || {
         let state = runtime(tx)?;
@@ -679,7 +680,7 @@ pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> Stor
                 return Err(SplitStoreError::Conflict);
             }
         }
-        let count=tx.execute("UPDATE split_jobs SET state='queued',attempts=0,next_attempt_at=0,error_code=NULL,
+        let reset=tx.execute("UPDATE split_jobs SET state='queued',attempts=0,next_attempt_at=0,error_code=NULL,
             lease_id=NULL,lease_until=NULL,request_reserved=0 WHERE (state<>'leased' OR lease_until<=?2)
             AND (?1 IS NULL OR thread_id=?1)",params![thread.map(|thread|thread.thread_id),now])?;
         let ids=tx.prepare("SELECT thread_id FROM split_jobs WHERE state='queued' AND (?1 IS NULL OR thread_id=?1)")?
@@ -690,9 +691,15 @@ pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> Stor
         for id in &ids {
             refresh_job(tx, *id)?;
         }
-        if count > 0 {
+        if reset > 0 {
             bump_view(tx)?;
         }
-        Ok(count as u64)
+        let runnable: i64 = tx.query_row(
+            "SELECT count(*) FROM split_jobs WHERE state='queued' AND suspended=0
+             AND (?1 IS NULL OR thread_id=?1)",
+            [thread.map(|thread| thread.thread_id)],
+            |r| r.get(0),
+        )?;
+        u64::try_from(runnable).map_err(|_| SplitStoreError::InvalidInput)
     })
 }

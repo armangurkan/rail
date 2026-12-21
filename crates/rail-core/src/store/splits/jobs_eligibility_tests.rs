@@ -404,3 +404,73 @@ fn assert_manual_dispatch_blocked(
     );
     tx.commit().unwrap();
 }
+
+fn job_state(conn: &Connection, thread: i64) -> (String, bool) {
+    conn.query_row(
+        "SELECT state,suspended FROM split_jobs WHERE thread_id=?1",
+        [thread],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+fn completed_fixture() -> (Connection, ClaimedEvaluation) {
+    let (mut conn, snapshot) = fixture();
+    let claimed = lease(&mut conn, &snapshot, 1, 10);
+    reserved(write(&mut conn, |tx| {
+        reserve_request(tx, &claimed.lease, "2026-11-13", 10)
+    }));
+    assert!(write(&mut conn, |tx| complete(
+        tx,
+        &claimed.lease,
+        &answers(&snapshot),
+        11
+    )));
+    assert_eq!(job_state(&conn, 1), ("queued".to_string(), true));
+    (conn, claimed)
+}
+
+#[test]
+fn split_retry_reports_zero_for_a_current_prediction() {
+    let (mut conn, claimed) = completed_fixture();
+
+    let queued = write(&mut conn, |tx| retry(tx, Some(&claimed.lease.thread), 12));
+
+    assert_eq!(queued, 0, "a current prediction queues no retry");
+    assert!(
+        !due_threads(&conn, 12, 10)
+            .unwrap()
+            .iter()
+            .any(|t| t.thread_id == 1)
+    );
+}
+
+#[test]
+fn split_retry_reports_zero_for_a_manual_override() {
+    let (mut conn, snapshot) = fixture();
+    let input = prepared(&conn, 1);
+    assert!(write(&mut conn, |tx| prepare(tx, &input)));
+    let change = request(&conn, &snapshot, &[1]);
+    write(&mut conn, |tx| route(tx, &change, 20));
+    assert_eq!(job_state(&conn, 1), ("queued".to_string(), true));
+    let t1 = thread_ref(&conn, 1).unwrap().unwrap();
+
+    let queued = write(&mut conn, |tx| retry(tx, Some(&t1), 21));
+
+    assert_eq!(queued, 0, "a manual override queues no retry");
+    assert!(
+        !due_threads(&conn, 21, 10)
+            .unwrap()
+            .iter()
+            .any(|t| t.thread_id == 1)
+    );
+}
+
+#[test]
+fn split_retry_count_matches_the_dispatchable_queue() {
+    let (mut conn, _) = completed_fixture();
+
+    let queued = write(&mut conn, |tx| retry(tx, None, 12));
+
+    assert_eq!(queued, due_threads(&conn, 12, 100).unwrap().len() as u64);
+}
