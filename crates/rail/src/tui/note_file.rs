@@ -274,3 +274,34 @@ fn discard(path: &Path) {
         tracing::warn!(kind = ?error.kind(), "could not remove a note file");
     }
 }
+
+/// `inherited` is the copy of the lock's file a child that another thread is starting holds
+/// until it runs its program: dropping the lock must end the lock for that copy too.
+#[cfg(all(unix, test))]
+#[test]
+fn dropping_the_lock_unlocks_even_while_a_descriptor_copy_is_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = "day-2026-12-02";
+    let held = lock(&tmp.path().join("notes"), &[key.to_string()])
+        .unwrap()
+        .unwrap();
+    let inherited = held.held[0].1.try_clone().unwrap();
+    let contender = File::options()
+        .read(true)
+        .write(true)
+        .open(
+            tmp.path()
+                .join(LOCKS_DIR)
+                .join(format!("{key}.{LOCK_EXTENSION}")),
+        )
+        .unwrap();
+    assert!(matches!(
+        contender.try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
+    drop(held);
+    contender
+        .try_lock()
+        .expect("the lock's owner ends it for every copy");
+    drop(inherited);
+}
