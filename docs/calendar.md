@@ -1197,7 +1197,12 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
   - An invitation sets what it answers, so `--series` is refused:
     `--series does not apply to an invitation: Rail answers what the invitation covers.` A
     cancelled or replaced invitation, or a message without one, exits 1 with the reason
-    (`This event was cancelled.`, `no invitation in message 4812`).
+    (`This event was cancelled.`, `no invitation in message 4812`). For Microsoft 365, Rail
+    learns that an invitation was replaced when it fetches the message, and only when the
+    account's calendar is on and Microsoft 365 answers. When Microsoft 365 marks it as replaced
+    later, or Rail could not learn it then, Rail finds it only when it sends the answer: `rsvp`
+    exits 0, and the queued answer then fails with
+    `A newer invitation for this event has arrived; answer that one.`
 
 ## Notes
 
