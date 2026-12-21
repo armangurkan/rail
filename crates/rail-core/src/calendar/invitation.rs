@@ -8,6 +8,10 @@ use jiff::civil::Date;
 use super::ics::MAX_SUMMARY_CHARS;
 use crate::provider::gmail::mime::valid_address;
 
+/// Why an answer to an invitation a newer one replaced is refused: by the daemon before it is
+/// queued, and by Microsoft 365's sender when Graph marks the message out of date.
+pub const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
+
 /// What an invitation asks of its guests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InviteMethod {

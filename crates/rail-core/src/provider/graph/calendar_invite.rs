@@ -7,6 +7,7 @@ use serde::Deserialize;
 use super::calendar::GraphCalendar;
 use super::graph_id;
 use crate::calendar::change::ChangeScope;
+use crate::calendar::invitation::OUTDATED;
 use crate::provider::ProviderError;
 use crate::provider::calendar::{
     EventTarget, InvitationOutcome, InvitationRequest, InvitationSent,
@@ -19,10 +20,14 @@ const BAD_ID: &str = "an id is not one Rail sends to Microsoft 365";
 /// Graph has no event for the invitation, and the invitation named none.
 const NOT_ON_CALENDAR: &str = "Microsoft 365 did not put this invitation on your calendar, so Rail cannot answer it. An administrator may have turned that off; answer it in Outlook.";
 
-/// An invitation's message with its event expanded: only the ids.
+/// An invitation's message with its event expanded: the ids, and whether Graph marks the
+/// message out of date.
 #[derive(Deserialize)]
 struct Invited {
     id: Option<String>,
+    /// Optional, so that a `null` reads as not given.
+    #[serde(rename = "isOutOfDate")]
+    is_out_of_date: Option<bool>,
     event: Option<InvitedEvent>,
 }
 
@@ -34,7 +39,7 @@ struct InvitedEvent {
 impl GraphCalendar {
     /// Answer `request`'s invitation through the event Graph holds for its message, else the
     /// event the invitation named when it was read. The event found is returned even when the
-    /// answer to it then fails.
+    /// answer to it then fails. A message Graph marks out of date is refused before any answer.
     pub(super) async fn invitation(&self, request: &InvitationRequest<'_>) -> InvitationOutcome {
         let found = match self.invited(request).await {
             Ok(found) => found,
@@ -70,7 +75,8 @@ impl GraphCalendar {
 
     /// The event of the invitation's message as Graph expands it; with none (the message gone,
     /// no event, an event id Rail does not send, or an answer for another message), the event
-    /// the invitation named. A message id Rail does not send is refused before any request.
+    /// the invitation named. A message id Rail does not send is refused before any request, and
+    /// a message Graph marks out of date is refused before any answer.
     async fn invited(&self, request: &InvitationRequest<'_>) -> Result<String, ProviderError> {
         let message = request.reply.message_remote.as_str();
         if !graph_id(message) {
@@ -80,6 +86,9 @@ impl GraphCalendar {
         let query = [("$expand", EXPAND_EVENT.to_string())];
         let expanded = match self.get::<Invited>(&path, &query, &[]).await {
             Ok(invited) if invited.id.as_deref() == Some(message) => {
+                if invited.is_out_of_date == Some(true) {
+                    return Err(ProviderError::permanent(OUTDATED));
+                }
                 invited.event.and_then(|event| event.id)
             }
             Ok(_) | Err(ProviderError::NotFound) => None,

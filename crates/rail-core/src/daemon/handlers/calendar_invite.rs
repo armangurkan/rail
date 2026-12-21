@@ -6,7 +6,7 @@
 use super::calendar_read::{chosen, open};
 use super::calendar_respond::{event_start, not_before};
 use crate::calendar::change::{CalendarChange, ChangeScope, InvitationReply};
-use crate::calendar::invitation::{InviteMethod, InviteStart};
+use crate::calendar::invitation::{InviteMethod, InviteStart, OUTDATED};
 use crate::config::{AccountConfig, AccountKind, Config};
 use crate::ops::{CalendarRespondRequest, EventSummary, OpError, new_message_id, respond_refusal};
 use crate::paths::Paths;
@@ -18,7 +18,6 @@ use crate::store::invitations::StoredInvitation;
 /// The refusal of `series` on an answer to an invitation.
 const SETS_ITS_OWN_SCOPE: &str = "An invitation sets its own scope; answer it without --series.";
 const CANCELLED: &str = "This event was cancelled.";
-const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
 
 /// What a front end names of the invitation it answers: the message by its store id,
 /// `series` as asked, and, to bind the answer to the message it chose, that message's

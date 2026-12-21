@@ -25,6 +25,8 @@ const NAMED: &str = "AAMkADnamed=";
 /// Rail's words for an id it does not send to Microsoft 365.
 const BAD_ID: &str = "an id is not one Rail sends to Microsoft 365";
 const NOT_ON_CALENDAR: &str = "Microsoft 365 did not put this invitation on your calendar, so Rail cannot answer it. An administrator may have turned that off; answer it in Outlook.";
+/// Rail's words for an invitation a newer one replaced.
+const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
 
 fn writer_at(server: &MockServer) -> GraphCalendar {
     let api = api_at(&format!("{}{ROOT}/", server.uri()));
@@ -141,6 +143,43 @@ async fn the_event_the_message_expands_to_is_answered() {
 }
 
 #[tokio::test]
+async fn an_invitation_graph_marks_out_of_date_is_refused_before_any_answer() {
+    for named in [None, Some(NAMED)] {
+        let server = MockServer::start().await;
+        let expanded = json!({"id": MESSAGE, "isOutOfDate": true, "event": {"id": EVENT}});
+        serve_message(&server, StatusCode::OK, expanded).await;
+        serve_answerable(&server, EVENT).await;
+        let reply = invitation(named);
+        let outcome = writer_at(&server)
+            .answer_invitation(&request(&reply, Answer::Accepted, false))
+            .await;
+        let refused = InvitationOutcome {
+            found: None,
+            result: Err(ProviderError::permanent(OUTDATED)),
+        };
+        assert_eq!(outcome, refused, "{named:?}");
+        assert_eq!(
+            requests(&server).await,
+            [format!("GET {ROOT}/me/messages/{MESSAGE}")],
+            "{named:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_graph_marks_current_is_answered() {
+    let server = MockServer::start().await;
+    let expanded = json!({"id": MESSAGE, "isOutOfDate": false, "event": {"id": EVENT}});
+    serve_message(&server, StatusCode::OK, expanded).await;
+    serve_answerable(&server, EVENT).await;
+    let reply = invitation(Some(NAMED));
+    let outcome = writer_at(&server)
+        .answer_invitation(&request(&reply, Answer::Accepted, false))
+        .await;
+    assert_eq!(outcome, through(EVENT));
+}
+
+#[tokio::test]
 async fn without_an_event_from_graph_the_one_the_invitation_named_is_answered() {
     let answers = [
         (StatusCode::OK, json!({"id": MESSAGE, "event": null})),
@@ -236,6 +275,23 @@ fn the_calendar_docs_carry_the_words_an_invitation_off_the_calendar_is_refused_w
     assert!(
         docs.contains(NOT_ON_CALENDAR),
         "docs/calendar.md lacks `{NOT_ON_CALENDAR}`"
+    );
+}
+
+#[test]
+fn the_calendar_docs_say_an_out_of_date_microsoft_365_invitation_fails_when_sent() {
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/calendar.md"
+    ))
+    .expect("docs/calendar.md at the workspace root");
+    let unwrapped = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = format!(
+        "An answer to an invitation Microsoft 365 marks as replaced by a newer one fails when Rail sends it, with `{OUTDATED}`"
+    );
+    assert!(
+        unwrapped.contains(&words),
+        "docs/calendar.md lacks `{words}`"
     );
 }
 
