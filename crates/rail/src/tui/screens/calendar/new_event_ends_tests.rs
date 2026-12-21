@@ -206,3 +206,45 @@ async fn an_event_file_replaced_by_a_directory_is_refused_in_the_box() {
     flow.press(KeyCode::Char('y')).await;
     assert_eq!(flow.fake.create_requests(), Requests::new());
 }
+
+/// One byte past what a request can carry is already too long: the box says why and nothing
+/// is sent.
+#[tokio::test]
+async fn a_file_one_byte_past_the_limit_is_refused_in_the_box() {
+    let mut flow = flow(vec![work(None)]).await;
+    let text = format!("{TYPED}{}", " ".repeat(MAX_FRAME_BYTES + 1 - TYPED.len()));
+    assert_eq!(text.len(), MAX_FRAME_BYTES + 1);
+    flow.editor_writes(text, 0);
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert!(shown.contains("the event file is longer than"), "{shown}");
+    assert!(shown.contains(ERROR_HINT), "{shown}");
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+}
+
+/// A directory in the file's place keeps the box open, not a key-bar error: `e` opens the same
+/// path again.
+#[tokio::test]
+async fn an_event_file_replaced_by_a_directory_keeps_the_box_for_e() {
+    let mut flow = flow(vec![work(None)]).await;
+    flow.editor.set(|path| {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        std::fs::create_dir(path).map_err(|e| e.to_string())?;
+        Ok(0)
+    });
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert_eq!(flow.notice(), None, "the box says why: {shown}");
+    assert!(shown.contains(ERROR_HINT), "{shown}");
+    assert!(!shown.contains("y save"), "{shown}");
+    let effects = flow.screen.update(Msg::Key(key(KeyCode::Char('e'))));
+    let [Effect::RunEditor { path, .. }] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(path, &file_of(&flow, 1));
+}
