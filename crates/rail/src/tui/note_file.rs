@@ -1,8 +1,11 @@
 //! The note file the editor has: `<dir>/<key>.txt`, owner-only, holding the note and nothing
 //! else, as a note may be Markdown. Its key names what is edited and is built only from a parsed
 //! day or id. A file a crash, or a text kept after a `Stale` answer, left behind opens again when
-//! it holds text the store lacks. Nothing here logs a path or the text, which is the user's own.
+//! it holds text the store lacks. One flow holds a note's files at a time: `lock` takes a lock file
+//! per key in the `note-locks` folder beside the notes folder. Nothing here logs a path or the
+//! text, which is the user's own.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +13,7 @@ use jiff::civil::Date;
 use rail_core::guarded::{GuardedReadError, read_capped};
 use rail_core::ops::notes::note_text;
 use rail_core::ops::{MAX_NOTE_BYTES, NOTE_TOO_LARGE};
+use rail_core::paths::create_private_dir;
 
 use crate::tui::event_file::disk;
 
@@ -23,6 +27,12 @@ const NOT_UTF8: &str = "The note is not UTF-8 text.";
 const NOT_REGULAR: &str = "The note file is not a regular file.";
 /// The extension `disk::write` gives the file, so an editor treats it as plain text.
 const EXTENSION: &str = "txt";
+/// The folder beside the notes folder that holds the notes' lock files.
+const LOCKS_DIR: &str = "note-locks";
+/// A lock file's extension: `<key>.lock`.
+const LOCK_EXTENSION: &str = "lock";
+/// Why a lock another flow holds was not taken.
+const LOCK_HELD: &str = "the note is open in another editor";
 
 /// What a note is for: a day, an event by its number, or an event note by its own id (`k5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,6 +186,86 @@ pub fn move_to(dir: &Path, from: &Path, key: &str, text: &str) -> io::Result<Pat
     let to = write(dir, key, text)?;
     remove(from)?;
     Ok(to)
+}
+
+/// The locks one editor flow holds on a note's files, one per key: an open, exclusively
+/// locked, empty file `<key>.lock` in the `note-locks` folder. Dropping it unlocks the files,
+/// then closes them; the process ending releases the locks too, so a crash leaves no lock. The
+/// files stay: removing one while another flow waits on it would let two flows hold the same key.
+/// No `Debug`: its keys name days and notes.
+pub struct NoteLock {
+    dir: PathBuf,
+    held: Vec<(String, File)>,
+}
+
+impl NoteLock {
+    /// Takes the lock of `key` too; one this flow holds already stays as it is.
+    ///
+    /// # Errors
+    /// Another flow holds it (`io::ErrorKind::WouldBlock`, in `LOCK_HELD`'s words), or its file
+    /// cannot be opened or locked.
+    pub fn take(&mut self, key: &str) -> io::Result<()> {
+        if self.held.iter().any(|(held, _)| held == key) {
+            return Ok(());
+        }
+        let file = locked(&self.dir, key)?;
+        self.held.push((key.to_string(), file));
+        Ok(())
+    }
+}
+
+/// Each lock is let go before its file closes. Closing alone is not enough: a child process
+/// another thread is starting holds a copy of every open file until it runs its program, and
+/// the lock lasts while any copy is open; an unlock ends it for all of them at once.
+impl Drop for NoteLock {
+    fn drop(&mut self) {
+        for (_, file) in &self.held {
+            if let Err(error) = file.unlock() {
+                tracing::warn!(kind = ?error.kind(), "could not unlock a note's lock file");
+            }
+        }
+    }
+}
+
+/// The locks of every one of `keys`, in their order, in the folder `note-locks` beside `notes`
+/// (made 0700 when missing); `Ok(None)` when another flow holds any of them, the ones taken
+/// before it released.
+///
+/// # Errors
+/// The folder cannot be made private, or a lock file cannot be opened or locked.
+pub fn lock(notes: &Path, keys: &[String]) -> io::Result<Option<NoteLock>> {
+    let dir = notes.with_file_name(LOCKS_DIR);
+    create_private_dir(&dir)?;
+    let mut lock = NoteLock {
+        dir,
+        held: Vec::new(),
+    };
+    for key in keys {
+        match lock.take(key) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(lock))
+}
+
+/// `<dir>/<key>.lock`, opened (made 0600 and empty when new, never cut) and locked
+/// exclusively; another holder is `WouldBlock` in `LOCK_HELD`'s words.
+fn locked(dir: &Path, key: &str) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(format!("{key}.{LOCK_EXTENSION}")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, LOCK_HELD)),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// `remove`, a failure logged by its kind alone: the file is then kept.

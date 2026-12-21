@@ -1264,6 +1264,14 @@ event Rail no longer has, cannot take the text, and Rail says which file holds i
 (`what you wrote is in …`); an existing note on an event that leaves Rail meanwhile is saved to
 that note, which is now kept.
 
+One editor has a note at a time. While `rail calendar note` or the calendar screen's `a` has a
+note in your editor, another `rail calendar note` for that note says
+`the note is open in another editor; finish there first` and exits 1, with no editor opened and
+the other's file left as it is. Rail holds the note with a lock on an empty file in the cache
+folder, such as `note-locks/day-2026-12-02.lock` (mode 0600, the folder 0700); the lock ends when
+the flow ends, a crash included, and the file stays. A lock file Rail cannot make says
+`could not lock the note file: …` and exits 1.
+
 - **`--file <path>`** sets the note from a file, and `--file -` from standard input, without
   asking, over whatever note is there, so a script can set notes. It needs no terminal. An empty
   text is refused before anything is sent:
@@ -1343,7 +1351,10 @@ the editor closes, unless another notice takes its place; a file Rail cannot rea
 not UTF-8) opens as it is, with no notice. A new event Rail has not sent yet
 says `This event is not sent yet, so it cannot have a note.` Choosing another event, moving to
 another day, hiding the screen, or a box open when the note arrives drops the read, and the editor
-does not open. An editor that cannot start says why, and the file stays.
+does not open. An editor that cannot start says why, and the file stays. While another
+`rail calendar note`, or `a` in another Rail, has the note in an editor, `a` says
+`The note is open in another editor; finish there first.` and opens nothing; a lock file Rail
+cannot make says `Could not lock the note file: …`.
 
 **Kept notes in the calendar screen.** With nothing chosen, `a` on a day that has kept notes
 first asks which note to write, in a box titled `Notes on Wed 8 Oct`. Its first row is the day's

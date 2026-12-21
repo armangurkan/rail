@@ -23,8 +23,8 @@ use crate::cmd::account::{error_text, escaped, report};
 use crate::cmd::confirm::ask_answered;
 use crate::cmd::pending::client;
 use crate::tui::editor;
-use crate::tui::note_file::{When, leftover, leftover_notice, move_to, note_keys, read_back};
-use crate::tui::note_file::{remove, write};
+use crate::tui::note_file::{NoteLock, When, leftover, leftover_notice, lock, move_to, note_keys};
+use crate::tui::note_file::{read_back, remove, write};
 
 /// The question after the editor exits with a failure.
 const SAVE_ANYWAY: &str = "Save the note anyway? [y/N] ";
@@ -34,6 +34,8 @@ const SAVE_OVER: &str = "Save yours over it? [y/N] ";
 const SAVE_AS_NEW: &str = "Save yours as a new note? [y/N] ";
 /// A removal that found the note changed since it was read.
 const NOT_REMOVED: &str = "the note changed while you were writing; nothing was removed";
+/// The refusal while another editor flow has the note.
+const NOTE_BUSY: &str = "the note is open in another editor; finish there first";
 
 /// What the editor flow works with; `removing`, which a signal reads, is up once a removal is sent.
 pub(super) struct NoteSession<'a, D> {
@@ -76,6 +78,7 @@ impl<D: Daemon> NoteSession<'_, D> {
     /// The note of `when` in the editor until it reads back, then saved, removed or left.
     pub(super) async fn edit(&mut self, when: When) -> color_eyre::Result<()> {
         let read = read(self.daemon, when).await.map_err(report)?;
+        let mut lock = self.locked(when, &read)?;
         let path = self.opened(when, &read)?;
         let written = self.written(&path)?;
         let note = read.note.as_ref();
@@ -102,7 +105,21 @@ impl<D: Daemon> NoteSession<'_, D> {
             base,
             note_id: note.and_then(|note| note.note_id),
         };
-        self.save(path, when, sent, &read.label).await
+        self.save(path, when, sent, &read.label, &mut lock).await
+    }
+
+    /// The locks of every file `when`'s note may be in, taken before any of them is looked at:
+    /// another flow holding one ends this one with `NOTE_BUSY`, and nothing is opened.
+    fn locked(&self, when: When, read: &Read) -> color_eyre::Result<NoteLock> {
+        let keys = note_keys(when, read.note.as_ref().and_then(|note| note.note_id));
+        match lock(&self.notes, &keys) {
+            Ok(Some(held)) => Ok(held),
+            Ok(None) => bail!(NOTE_BUSY),
+            Err(error) => bail!(
+                "could not lock the note file: {}",
+                escaped(&error.to_string())
+            ),
+        }
     }
 
     /// A leftover, with its notice, or else the note as read written new at the first key.
@@ -147,6 +164,7 @@ impl<D: Daemon> NoteSession<'_, D> {
         when: When,
         mut sent: Sent,
         label: &Label,
+        lock: &mut NoteLock,
     ) -> color_eyre::Result<()> {
         loop {
             let answer = self.send(&sent).await;
@@ -159,14 +177,15 @@ impl<D: Daemon> NoteSession<'_, D> {
                     base,
                     note_id,
                 } => {
-                    path = self.refile(path, &note_keys(when, note_id)[0], &sent.text)?;
+                    path = self.refile(lock, path, &note_keys(when, note_id)[0], &sent.text)?;
                     if !self.ask(summary, question)? {
                         bail!(KEPT);
                     }
                     (sent.base, sent.note_id) = (base, note_id);
                 }
                 Next::Resend(target) => {
-                    path = self.refile(path, &note_keys(when, sent.note_id)[0], &sent.text)?;
+                    let key = &note_keys(when, sent.note_id)[0];
+                    path = self.refile(lock, path, key, &sent.text)?;
                     sent.target = target;
                 }
                 Next::Kept(words) => bail!("{words}"),
@@ -178,10 +197,20 @@ impl<D: Daemon> NoteSession<'_, D> {
         }
     }
 
-    /// The file at `path`, holding `text`, moved to `key`; a move that fails is said on standard
-    /// error, and the file stays at `path`.
-    fn refile(&mut self, path: PathBuf, key: &str, text: &str) -> color_eyre::Result<PathBuf> {
-        match move_to(&self.notes, &path, key, text) {
+    /// The file at `path`, holding `text`, moved to `key` once this flow holds `key`'s lock too;
+    /// a move that fails, or a lock another flow holds, is said on standard error, and the file
+    /// stays at `path`.
+    fn refile(
+        &mut self,
+        lock: &mut NoteLock,
+        path: PathBuf,
+        key: &str,
+        text: &str,
+    ) -> color_eyre::Result<PathBuf> {
+        match lock
+            .take(key)
+            .and_then(|()| move_to(&self.notes, &path, key, text))
+        {
             Ok(moved) => Ok(moved),
             Err(error) => {
                 let at = escaped(&path.display().to_string());

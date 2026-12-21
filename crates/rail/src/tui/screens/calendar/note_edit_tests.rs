@@ -23,6 +23,7 @@ use super::fixtures::{Answers, Setup, all_day, at, event_note, note_body, rows};
 use super::new_event::UNREAD;
 use super::new_event_tests::{Flow, flow_with};
 use super::note_details_tests::{block, note_targets};
+use super::note_outcome_tests::friday;
 use super::note_save_tests::deliver as settled;
 use super::notes::Stage as NoteStage;
 use super::notes_tests::{noted, pass};
@@ -38,6 +39,8 @@ const READING: &str = "Reading the note…";
 const LEFTOVER: &str = "opened the text from your last editor session";
 const STORE_BUSY: &str = "the store is busy";
 const FRIDAY: &str = "2025-10-10";
+/// The notice while another flow has the note.
+const BUSY: &str = "The note is open in another editor; finish there first.";
 /// The event `budget_chosen` chooses.
 const BUDGET: i64 = 30;
 /// The event `J` chooses first on Friday.
@@ -576,4 +579,81 @@ async fn an_editor_exit_no_flow_waits_on_is_dropped() {
     }
     assert_eq!(flow.notice(), None);
     assert!(flow.screen.modal.is_none());
+}
+
+/// While one screen's editor has Friday's note, another screen's `a` on it is refused and
+/// leaves the file alone; the first then saves what it wrote.
+#[tokio::test]
+async fn a_on_a_note_another_editor_has_is_refused_and_the_first_saves_its_draft() {
+    let mut first = friday(true).await;
+    let read = held(&mut first, KeyCode::Char('a')).await;
+    let effects = deliver(&mut first.screen, read);
+    let path = editor_path(&effects).expect("the first editor opens");
+    fs::write(&path, "A draft\n").unwrap();
+    let mut second = friday(true).await;
+    second.screen.ctx.paths = first.screen.ctx.paths.clone();
+    let seen = second.editor_writes("B text", 0);
+
+    second.press(KeyCode::Char('a')).await;
+    settled(&mut first, Msg::Task(TaskResult::EditorDone(Ok(0)))).await;
+
+    assert!(
+        second.fake.note_sets().is_empty(),
+        "{:?}",
+        second.fake.note_sets()
+    );
+    assert_eq!(second.notice(), Some(BUSY));
+    assert!(seen.lock().unwrap().is_empty(), "the second editor ran");
+    let sets = first.fake.note_sets();
+    assert_eq!(sets.len(), 1, "{sets:?}");
+    assert_eq!(sets[0].text_len, "A draft".len());
+    assert_eq!(fs::read_dir(notes_dir(&first)).unwrap().count(), 0);
+}
+
+/// Friday's note locked by another flow: `a` says so and opens nothing; once the lock goes,
+/// `a` opens the editor.
+#[tokio::test]
+async fn a_on_a_note_another_rail_has_locked_is_refused_until_it_lets_go() {
+    let mut flow = friday(true).await;
+    let seen = flow.editor_writes("Mine", 0);
+    let keys = [format!("day-{FRIDAY}")];
+    let theirs = crate::tui::note_file::lock(&notes_dir(&flow), &keys)
+        .unwrap()
+        .unwrap();
+
+    flow.press(KeyCode::Char('a')).await;
+
+    assert_eq!(flow.notice(), Some(BUSY));
+    assert!(!flow.screen.status.notice_is_error());
+    assert!(seen.lock().unwrap().is_empty(), "the editor ran");
+    let files = fs::read_dir(notes_dir(&flow)).map_or(0, Iterator::count);
+    assert_eq!(files, 0);
+    drop(theirs);
+    flow.press(KeyCode::Char('a')).await;
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "the editor opens once the lock is free"
+    );
+}
+
+/// A plain file where the lock folder goes: `a` shows the error with the system's words and
+/// opens no editor.
+#[tokio::test]
+async fn a_lock_folder_that_cannot_be_made_says_so_and_opens_no_editor() {
+    let mut flow = friday(true).await;
+    let seen = flow.editor_writes("Mine", 0);
+    let notes = notes_dir(&flow);
+    fs::create_dir_all(notes.parent().unwrap()).unwrap();
+    fs::write(notes.with_file_name("note-locks"), "not a folder").unwrap();
+
+    flow.press(KeyCode::Char('a')).await;
+
+    let notice = flow.notice().unwrap_or_default();
+    assert!(
+        notice.starts_with("Could not lock the note file: "),
+        "{notice}"
+    );
+    assert!(flow.screen.status.notice_is_error());
+    assert!(seen.lock().unwrap().is_empty(), "the editor ran");
 }
