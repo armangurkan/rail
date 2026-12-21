@@ -1,6 +1,8 @@
 //! A note's copied start: its shape, and a pass that only moves its event. The edges of a span:
-//! which notes `notes_in` attaches to a readable event, which it lists by their copied start,
-//! and which it leaves out; and the order of its day notes.
+//! which notes `notes_in` attaches to a readable event, at the start where the read shows the
+//! event, which it lists as kept by their copied start, and which it leaves out. A queued move
+//! takes a note to where the read shows its event; a queued deletion, or a move out of the span,
+//! leaves its stored row. The order of a span's day notes.
 
 use jiff::civil::Date;
 use rusqlite::params;
@@ -51,7 +53,9 @@ fn note_on(store: &mut Store, calendar: i64, remote: &str) {
 }
 
 /// A pass that moves an event and keeps its title exactly still moves its note's copy: a timed
-/// event to a later hour, an all-day event to the next day.
+/// event to a later hour, an all-day event to the next day. The read gives the note of an event
+/// it shows the start where it shows the event, so the timed line has the event's new start from
+/// the read; the all-day note leaving today's span is what shows the copy itself moved.
 #[test]
 fn a_move_that_keeps_the_title_moves_the_copied_start() {
     let (mut store, primary, standup) = store_with_standup();

@@ -326,8 +326,8 @@ fn a_move_that_cannot_write_leaves_the_old_file() {
     assert_eq!(text(&from), "Mine.\n");
 }
 
-/// The in-process stand-in for "a crash leaves no lock": dropping the lock closes its files,
-/// as the process ending does.
+/// The in-process stand-in for "a crash leaves no lock": dropping the lock unlocks its files
+/// before it closes them, and the process ending releases the locks too.
 #[test]
 fn a_second_lock_on_a_held_key_is_refused_until_the_first_is_dropped() {
     let tmp = tempfile::tempdir().unwrap();
