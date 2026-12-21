@@ -261,6 +261,46 @@ fn an_answer_recorded_on_the_invitation_was_given_by_mail() {
     assert_eq!(read.answer, expected);
 }
 
+/// The stored event holds a later answer than the one recorded through the calendar.
+#[test]
+fn an_answer_recorded_through_the_calendar_yields_to_the_stored_events_later_one() {
+    let (store, account) = thread(Some(invitation_facts("Budget sync", START)));
+    stored_event(&store, account, "Budget sync", START, "declined");
+    store
+        .conn()
+        .execute(
+            "UPDATE invitations SET answer = 'accepted', answered_at = 5, answered_by = 'calendar'",
+            [],
+        )
+        .unwrap();
+    let read = view(&store, "m2").expect("the invitation is read");
+    let expected = InvitationAnswer::Answered {
+        answer: Answer::Declined,
+        by: AnsweredBy::Calendar,
+    };
+    assert_eq!(read.answer, expected);
+}
+
+/// A stored event that still waits for an answer says nothing of the one recorded.
+#[test]
+fn an_answer_recorded_through_the_calendar_stands_while_the_stored_event_waits() {
+    let (store, account) = thread(Some(invitation_facts("Budget sync", START)));
+    stored_event(&store, account, "Budget sync", START, "needs_action");
+    store
+        .conn()
+        .execute(
+            "UPDATE invitations SET answer = 'accepted', answered_at = 5, answered_by = 'calendar'",
+            [],
+        )
+        .unwrap();
+    let read = view(&store, "m2").expect("the invitation is read");
+    let expected = InvitationAnswer::Answered {
+        answer: Answer::Accepted,
+        by: AnsweredBy::Calendar,
+    };
+    assert_eq!(read.answer, expected);
+}
+
 #[test]
 fn an_answer_queued_from_the_message_shows_with_its_row() {
     let (mut store, account) = thread(Some(invitation_facts("Budget sync", START)));

@@ -83,10 +83,25 @@ const EARLIEST: &str = "COALESCE(starts_at, unixepoch(start_date))";
 /// Events that still take place before cancelled ones, so a cancelled occurrence stands for a
 /// series only when every stored occurrence was cancelled.
 const STANDING: &str = "status = 'cancelled'";
+/// The responses a hit's stored copy holds: the one event's own (`?2`), or, for a whole
+/// series (`?3`), every occurrence of the series that still takes place.
+const SHOWN_RESPONSES: &str = "SELECT DISTINCT my_response FROM events
+    WHERE calendar_id = ?1 AND status <> 'cancelled' AND (id = ?2 OR series_remote = ?3)";
 
 /// The event an invitation's key matches in one calendar: its id, its series, and whether
 /// it is the event itself rather than one of the series it heads.
 type Match = (i64, Option<String>, bool);
+
+/// What settles an invitation's answer when no live row does.
+enum Settled {
+    /// The answer recorded on the invitation, still standing, and how it was given.
+    Recorded(Answer, AnsweredBy),
+    /// The answer the stored event holds now, which replaced a different one recorded
+    /// through the calendar.
+    Shown(Answer),
+    /// No answer recorded.
+    Open,
+}
 
 impl Store {
     /// The stored event `invitation` is for, as a read shows it without the outbox rows in
@@ -198,8 +213,9 @@ impl Store {
     }
 
     /// What `invitation`'s answer is now: the newest row for its message, whatever its
-    /// state; else the answer recorded on it; else what its stored event `hit` holds; else
-    /// nothing Rail knows of.
+    /// state; else the answer recorded on it, unless it was given through the calendar and
+    /// the stored event now holds a different answer (see `settled`); else what its stored
+    /// event `hit` holds; else nothing Rail knows of.
     ///
     /// # Errors
     /// The store could not be read, or holds a value this build does not know.
@@ -222,19 +238,24 @@ impl Store {
             };
             return Ok(InvitationAnswer::Outbox { answer, write });
         }
-        if let Some((answer, by)) = invitation.answered {
-            return Ok(InvitationAnswer::Answered { answer, by });
-        }
-        Ok(hit.map_or(InvitationAnswer::NotRecorded, |hit| {
-            held(hit.event.my_response)
-        }))
+        Ok(match self.settled(invitation, hit)? {
+            Settled::Recorded(answer, by) => InvitationAnswer::Answered { answer, by },
+            Settled::Shown(answer) => InvitationAnswer::Answered {
+                answer,
+                by: AnsweredBy::Calendar,
+            },
+            Settled::Open => hit.map_or(InvitationAnswer::NotRecorded, |hit| {
+                held(hit.event.my_response)
+            }),
+        })
     }
 
     /// The answer `invitation` holds now, for telling whether an answer is already given,
     /// leaving out the outbox rows in `left_out`: the newest live row for its message or for
     /// its stored event `hit` (for a hit on a whole series, only a row for the whole series);
-    /// else the answer recorded on it; else, for a hit on one event, that event's response as
-    /// a read shows it. A failed row answers nothing.
+    /// else the answer recorded on it, unless it was given through the calendar and the
+    /// stored event now holds a different answer (see `settled`); else, for a hit on one
+    /// event, that event's response as a read shows it. A failed row answers nothing.
     ///
     /// # Errors
     /// The store could not be read, or holds a value this build does not know.
@@ -265,11 +286,57 @@ impl Store {
         if let Some((_, answer)) = newest {
             return Ok(Some(answer));
         }
-        if let Some((answer, _)) = invitation.answered {
-            return Ok(Some(answer));
+        match self.settled(invitation, hit)? {
+            Settled::Recorded(answer, _) | Settled::Shown(answer) => return Ok(Some(answer)),
+            Settled::Open => {}
         }
         let one_event = hit.filter(|hit| hit.scope == ChangeScope::One);
         Ok(one_event.and_then(|hit| answer_of(hit.event.my_response)))
+    }
+
+    /// What settles `invitation`'s answer when no live row does. An answer recorded by mail
+    /// stays: the calendar may never show it. One recorded through the calendar gives way only
+    /// to a stored copy that holds a different answer (accepted, tentative or declined). That
+    /// copy is what the last re-read found, after the answer was sent, so it holds a later
+    /// answer, given from the calendar or elsewhere, or the one the calendar kept. A copy that
+    /// holds no answer (needs action, none, organizer) leaves the record standing: a re-read
+    /// clears a sent row after `CLEAR_AFTER_REREADS` re-reads even when the copy never showed
+    /// its change, so such a copy says nothing about the answer sent.
+    fn settled(
+        &self,
+        invitation: &StoredInvitation,
+        hit: Option<&InvitationHit>,
+    ) -> Result<Settled, StoreError> {
+        let Some((answer, by)) = invitation.answered else {
+            return Ok(Settled::Open);
+        };
+        let recorded = Settled::Recorded(answer, by);
+        let Some(hit) = hit.filter(|_| by == AnsweredBy::Calendar) else {
+            return Ok(recorded);
+        };
+        match self.shown_response(hit)?.and_then(answer_of) {
+            Some(shown) if shown != answer => Ok(Settled::Shown(shown)),
+            _ => Ok(recorded),
+        }
+    }
+
+    /// The response the stored copy of `hit` holds, without the outbox drawn over it: a
+    /// one-event hit's own; for a whole series, the one response every occurrence that still
+    /// takes place holds, `None` when they differ or none does.
+    fn shown_response(&self, hit: &InvitationHit) -> Result<Option<Response>, StoreError> {
+        let series = (hit.scope == ChangeScope::Series)
+            .then_some(hit.event.series_remote.as_deref())
+            .flatten();
+        let mut stmt = self.conn.prepare(SHOWN_RESPONSES)?;
+        let responses = stmt
+            .query_map(params![hit.event.calendar_id, hit.event.id, series], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(match responses.as_slice() {
+            [one] => Response::parse(one),
+            _ => None,
+        })
     }
 }
 
