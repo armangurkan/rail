@@ -1,0 +1,219 @@
+//! `calendar.disable` against calendar changes in flight, through a real daemon over a store the
+//! test seeds before the daemon starts: a change planned while the calendar was on is queued
+//! before the flag goes off, so the disable drops it with the rest; a change planned after it
+//! is refused. `queue_gate` holds a change between its plan and its queue write. The offline
+//! provider has no calendar, so no calendar task runs and nothing sends the rows.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use jiff::Timestamp;
+
+use super::calendar_disable_tests::{disable, rows_of};
+use super::calendar_edit_tests::{create, create_request, delete, delete_request, organized};
+use super::calendar_read_tests::{WORK, account};
+use super::calendar_respond_tests::{DAY, answer_to, event_id, invitation, nine, respond};
+use crate::calendar::model::{Answer, CalendarWindow};
+use crate::config::load;
+use crate::daemon::context::SaveGate;
+use crate::daemon::{Connector, DaemonClient, ServeConfig};
+use crate::ops::{CalendarDisableResponse, ErrorCode, OpError, WriteScope};
+use crate::paths::Paths;
+use crate::provider::mock::calendar::own_calendar;
+use crate::store::Store;
+use crate::store::calendar::{CalendarOutcome, CalendarWrite};
+use crate::test_support::{daemon_context, start_daemon};
+
+/// How long a test lets the disable run before it lets the held change go: today the disable
+/// ends first, and with the gate it waits.
+const DISABLE_WAIT: Duration = Duration::from_secs(2);
+
+/// A daemon whose calendar changes stop at `gate` between their plan and their queue write.
+struct Gated {
+    _tmp: tempfile::TempDir,
+    paths: Paths,
+    client: DaemonClient,
+    _daemon: tokio::task::JoinHandle<Result<(), OpError>>,
+    gate: Arc<SaveGate>,
+    account_id: i64,
+    calendar_id: i64,
+    standup: i64,
+    budget: i64,
+}
+
+/// What `seed` stored: the ids of the account, its calendar, the stand-up and the budget sync.
+struct Seeded {
+    account_id: i64,
+    calendar_id: i64,
+    standup: i64,
+    budget: i64,
+}
+
+/// Store "work" with one calendar, `primary`, holding an invitation to the stand-up and the
+/// budget sync the account organizes, read over the week around the Monday.
+fn seed(paths: &Paths) -> Seeded {
+    let mut store = Store::open(&paths.db_file()).unwrap();
+    let work = load(&paths.config_file()).unwrap().accounts[0].clone();
+    let account_id = store.upsert_account(&work).unwrap();
+    let list = CalendarWrite::Calendars {
+        account_id,
+        calendars: vec![own_calendar("primary")],
+    };
+    let CalendarOutcome::Calendars(ids) = store.calendar_write(&list, nine()).unwrap() else {
+        panic!("a calendars write answers its ids");
+    };
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let window = CalendarWindow {
+        from: at(nine() - 7 * DAY),
+        to: at(nine() + 7 * DAY),
+    };
+    let events = CalendarWrite::Events {
+        calendar_id: ids[0],
+        window,
+        events: vec![invitation("standup"), organized("budget")],
+    };
+    store.calendar_write(&events, nine()).unwrap();
+    Seeded {
+        account_id,
+        calendar_id: ids[0],
+        standup: event_id(&store, "standup"),
+        budget: event_id(&store, "budget"),
+    }
+}
+
+/// A daemon over the account "work" with its calendar on and `seed`'s store, its queue gate
+/// armed.
+async fn gated() -> Gated {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(tmp.path());
+    std::fs::create_dir_all(&paths.config_dir).unwrap();
+    let config = format!(
+        "[general]\nsecrets = \"file\"\n{}",
+        account("work", WORK, true)
+    );
+    std::fs::write(paths.config_file(), config).unwrap();
+    let seeded = seed(&paths);
+    let (ctx, _urls) = daemon_context(&paths);
+    let gate = ctx.queue_gate.clone();
+    gate.armed.store(true, Ordering::SeqCst);
+    let daemon = start_daemon(ctx, ServeConfig::default()).await;
+    let client = Connector::new(paths.clone(), Arc::new(|| Ok(())))
+        .connect()
+        .await
+        .unwrap();
+    Gated {
+        _tmp: tmp,
+        paths,
+        client,
+        _daemon: daemon,
+        gate,
+        account_id: seeded.account_id,
+        calendar_id: seeded.calendar_id,
+        standup: seeded.standup,
+        budget: seeded.budget,
+    }
+}
+
+/// Run `change` until it reaches its queue write, start a disable, give the disable
+/// `DISABLE_WAIT`, then let the change go; the change's answer and the disable's.
+async fn planned_then_disabled<T: Send + 'static>(
+    h: &Gated,
+    change: impl Future<Output = T> + Send + 'static,
+) -> (T, CalendarDisableResponse) {
+    let change = tokio::spawn(change);
+    tokio::time::timeout(Duration::from_secs(5), h.gate.reached.notified())
+        .await
+        .expect("the change reached its queue write");
+    let client = h.client.clone();
+    let mut off = tokio::spawn(async move { disable(&client).await });
+    let early = tokio::time::timeout(DISABLE_WAIT, &mut off).await.ok();
+    h.gate.release.notify_one();
+    let changed = change.await.unwrap();
+    let answer = match early {
+        Some(done) => done.unwrap(),
+        None => off.await.unwrap(),
+    };
+    (changed, answer)
+}
+
+#[tokio::test]
+async fn a_create_planned_before_a_disable_is_dropped_with_it() {
+    let h = gated().await;
+    let client = h.client.clone();
+    let request = create_request(h.calendar_id, "t1");
+
+    let (created, answer) =
+        planned_then_disabled(&h, async move { create(&client, &request).await }).await;
+
+    assert_eq!(
+        rows_of(&h.paths, h.account_id),
+        0,
+        "a change planned before the disable is not left queued"
+    );
+    assert!(created.is_ok(), "{created:?}");
+    assert_eq!(
+        answer.dropped, 1,
+        "the disable drops the change it waited for"
+    );
+}
+
+#[tokio::test]
+async fn a_deletion_planned_before_a_disable_is_dropped_with_it() {
+    let h = gated().await;
+    let client = h.client.clone();
+    let request = delete_request(h.budget, WriteScope::One, "t1");
+
+    let (deleted, answer) =
+        planned_then_disabled(&h, async move { delete(&client, &request).await }).await;
+
+    assert_eq!(
+        rows_of(&h.paths, h.account_id),
+        0,
+        "a change planned before the disable is not left queued"
+    );
+    assert!(deleted.is_ok(), "{deleted:?}");
+    assert_eq!(
+        answer.dropped, 1,
+        "the disable drops the change it waited for"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_planned_before_a_disable_is_dropped_with_it() {
+    let h = gated().await;
+    let client = h.client.clone();
+    let request = answer_to(h.standup, Answer::Accepted);
+
+    let (answered, answer) =
+        planned_then_disabled(&h, async move { respond(&client, &request).await }).await;
+
+    assert_eq!(
+        rows_of(&h.paths, h.account_id),
+        0,
+        "a change planned before the disable is not left queued"
+    );
+    assert!(answered.is_ok(), "{answered:?}");
+    assert_eq!(
+        answer.dropped, 1,
+        "the disable drops the change it waited for"
+    );
+}
+
+#[tokio::test]
+async fn a_create_after_a_disable_is_refused_and_queues_nothing() {
+    let h = gated().await;
+    h.gate.armed.store(false, Ordering::SeqCst);
+
+    disable(&h.client).await;
+    let created = create(&h.client, &create_request(h.calendar_id, "t2")).await;
+
+    let refused = created.expect_err("a create after the disable is refused");
+    assert_eq!(refused.code, ErrorCode::NotFound, "{refused:?}");
+    assert_eq!(
+        rows_of(&h.paths, h.account_id),
+        0,
+        "a refused create queues nothing"
+    );
+}

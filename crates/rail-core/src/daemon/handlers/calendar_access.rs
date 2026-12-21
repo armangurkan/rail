@@ -190,14 +190,23 @@ fn save_enabled(
 /// Remove the key, stop the account's calendar sync, then delete its calendar rows. Reads
 /// show only enabled accounts, so a failure between the steps leaves nothing visible, and a
 /// second run finishes the job. The delete goes through the writer: whatever the stopped
-/// calendar task had queued there runs first, so none of it lands after the delete.
+/// calendar task had queued there runs first, so none of it lands after the delete. Changes
+/// planned while the calendar was on are queued before the flag goes off (`calendar_gate`),
+/// so the delete takes them too.
 pub(super) async fn disable(
     call: Call,
     request: CalendarDisableRequest,
 ) -> Result<CalendarDisableResponse, OpError> {
     let ctx = call.ctx.clone();
     let who = request.account;
-    let (name, address) = ctx.write_locked(move |ctx| turn_off(ctx, &who)).await?;
+    // Every change already planned is queued first, and none starts until the flag is off.
+    let gate = ctx.calendar_gate.clone().write_owned().await;
+    let (name, address) = ctx
+        .write_locked(move |ctx| {
+            let _gate = gate;
+            turn_off(ctx, &who)
+        })
+        .await?;
     ctx.sync.reconcile(&ctx).await;
     let writer = ctx.sync.writer(&ctx).await?;
     let db = ctx.paths.db_file();

@@ -55,12 +55,20 @@ pub struct DaemonContext {
     pub(crate) pending: PendingTable,
     /// Messages whose body `attachment.image` fetched again for a missing Content-ID.
     pub(crate) inline_refreshes: InlineRefreshes,
+    /// Held shared by `calendar.create`, `calendar.update`, `calendar.delete` and
+    /// `calendar.respond` from their plan to their queue write, and alone by
+    /// `calendar.disable` while it writes the calendar off: a change planned while the
+    /// calendar was on is queued before the flag goes, so the disable's forget deletes it.
+    pub(crate) calendar_gate: Arc<tokio::sync::RwLock<()>>,
     /// Tests hold a save at its start to prove a disconnect cannot stop it.
     #[cfg(any(test, feature = "test-gates"))]
     pub save_gate: Arc<SaveGate>,
     /// Tests hold begins after their loopback is bound to prove the cap holds under a burst.
     #[cfg(any(test, feature = "test-gates"))]
     pub begin_gate: Arc<BeginGate>,
+    /// Tests hold a calendar change between its plan and its queue write.
+    #[cfg(any(test, feature = "test-gates"))]
+    pub queue_gate: Arc<SaveGate>,
 }
 
 /// A test hook: when armed, every begin counts itself in `reached` and waits for `open`.
@@ -184,10 +192,13 @@ impl DaemonContext {
             config_lock: Mutex::new(()),
             pending: PendingTable::default(),
             inline_refreshes: InlineRefreshes::default(),
+            calendar_gate: Arc::new(tokio::sync::RwLock::new(())),
             #[cfg(any(test, feature = "test-gates"))]
             save_gate: Arc::new(SaveGate::default()),
             #[cfg(any(test, feature = "test-gates"))]
             begin_gate: Arc::new(BeginGate::default()),
+            #[cfg(any(test, feature = "test-gates"))]
+            queue_gate: Arc::new(SaveGate::default()),
         })
     }
 
