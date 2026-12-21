@@ -296,16 +296,18 @@ impl Store {
 
     /// What settles `invitation`'s answer when no live row does. An answer recorded by mail
     /// stays: the calendar may never show it. One recorded through the calendar stays while the
-    /// stored copy of its event holds the same answer or none (needs action, none, organizer);
-    /// for a whole series, the copy's answer is the one every occurrence that still takes place
-    /// holds (`shown_response`). A copy with no answer says nothing of the answer sent: a re-read
-    /// clears a sent row after `CLEAR_AFTER_REREADS` re-reads even when the copy never shows its
-    /// change. A copy that holds a different answer (accepted, tentative or declined) is the
-    /// confirmed answer and replaces the record. Once the sent row has cleared, that answer is a
-    /// later one, given from the calendar or elsewhere, or an older one the copy still holds
-    /// because the answer sent never showed in it: declined, then an acceptance the copy never
-    /// shows before `CLEAR_AFTER_REREADS` re-reads clear its row, settles as declined. A repeat
-    /// of the recorded answer is then not already given, and is sent again.
+    /// stored copy of its event holds the same answer or none (needs action, none, organizer).
+    /// For a whole series, the copy's answer is the one every occurrence that still takes place
+    /// holds (`shown_response`); the record also stays when those occurrences hold differing
+    /// responses (`shown_response` returns `None`). A copy with no answer says nothing of the
+    /// answer sent: a re-read clears a sent row after `CLEAR_AFTER_REREADS` re-reads even when
+    /// the copy never shows its change. A copy that holds a different answer (accepted,
+    /// tentative or declined) is the confirmed answer and replaces the record. Once the sent row
+    /// has cleared, that answer is a later one, given from the calendar or elsewhere, or an older
+    /// one the copy still holds because the answer sent never showed in it: declined, then an
+    /// acceptance the copy never shows before `CLEAR_AFTER_REREADS` re-reads clear its row,
+    /// settles as declined. A repeat of the recorded answer is then not already given, and is
+    /// sent again.
     fn settled(
         &self,
         invitation: &StoredInvitation,

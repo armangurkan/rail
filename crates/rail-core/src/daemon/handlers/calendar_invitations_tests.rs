@@ -188,12 +188,13 @@ async fn the_daemon_reads_the_list_at_the_real_clock() {
 }
 
 /// Each invitation the daemon lists carries its message's provider id, which `rsvp` binds its
-/// answer to.
+/// answer to; each UID differs from that id, so no other field passes for it.
 #[tokio::test]
 async fn each_listed_invitation_carries_its_messages_provider_id() {
     let (r, ids) = invited(&[work()], |m| {
         work_mail(m, &[("g1", LONG_AGO_MS), ("g2", LONG_AGO_MS)]);
-        let ids = ["g1", "g2"].map(|remote| m.invite(remote, request_for(remote)));
+        let messages = [("g1", "uid-g1"), ("g2", "uid-g2")];
+        let ids = messages.map(|(remote, uid)| m.invite(remote, request_for(uid)));
         m.sql(&[timed(IN_2100, ids[0]), timed(IN_2100, ids[1])].concat());
         ids
     })
