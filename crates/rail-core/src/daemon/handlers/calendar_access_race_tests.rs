@@ -13,13 +13,18 @@ use jiff::Timestamp;
 
 use super::calendar_disable_tests::{disable, rows_of};
 use super::calendar_edit_tests::{create, create_request, delete, delete_request, organized};
-use super::calendar_read_tests::{WORK, account};
+use super::calendar_read_tests::{LOS_ANGELES, WORK, account};
 use super::calendar_respond_tests::{DAY, answer_to, event_id, invitation, nine, respond};
+use crate::calendar::event::{EventChanges, TextChange};
 use crate::calendar::model::{Answer, CalendarWindow};
 use crate::config::load;
 use crate::daemon::context::SaveGate;
 use crate::daemon::{Connector, DaemonClient, ServeConfig};
-use crate::ops::{CalendarDisableResponse, ErrorCode, OpError, WriteScope};
+use crate::ops::op::CalendarUpdate;
+use crate::ops::{
+    CalendarDisableResponse, CalendarUpdateRequest, CalendarWriteResponse, ErrorCode, OpError,
+    Untrusted, WriteScope,
+};
 use crate::paths::Paths;
 use crate::provider::mock::calendar::own_calendar;
 use crate::store::Store;
@@ -116,6 +121,35 @@ async fn gated() -> Gated {
     }
 }
 
+/// A new title for event `id` alone (the budget sync's), read in Los Angeles, with no grace,
+/// under `token`.
+fn retitle(id: i64, token: &str) -> CalendarUpdateRequest {
+    let title = TextChange {
+        before: Untrusted::new("Event budget".into()),
+        after: "Budget review".into(),
+    };
+    CalendarUpdateRequest {
+        event: id,
+        scope: WriteScope::One,
+        base_etag: None,
+        changes: EventChanges {
+            title: Some(title),
+            ..EventChanges::default()
+        },
+        zone: LOS_ANGELES.into(),
+        replaces: None,
+        grace: false,
+        client_token: token.into(),
+    }
+}
+
+async fn update(
+    client: &DaemonClient,
+    request: &CalendarUpdateRequest,
+) -> Result<CalendarWriteResponse, OpError> {
+    client.call::<CalendarUpdate>(request).await
+}
+
 /// Run `change` until it reaches its queue write, start a disable, give the disable
 /// `DISABLE_WAIT`, then let the change go; the change's answer and the disable's.
 async fn planned_then_disabled<T: Send + 'static>(
@@ -174,6 +208,27 @@ async fn a_deletion_planned_before_a_disable_is_dropped_with_it() {
         "a change planned before the disable is not left queued"
     );
     assert!(deleted.is_ok(), "{deleted:?}");
+    assert_eq!(
+        answer.dropped, 1,
+        "the disable drops the change it waited for"
+    );
+}
+
+#[tokio::test]
+async fn an_update_planned_before_a_disable_is_dropped_with_it() {
+    let h = gated().await;
+    let client = h.client.clone();
+    let request = retitle(h.budget, "t1");
+
+    let (updated, answer) =
+        planned_then_disabled(&h, async move { update(&client, &request).await }).await;
+
+    assert_eq!(
+        rows_of(&h.paths, h.account_id),
+        0,
+        "a change planned before the disable is not left queued"
+    );
+    assert!(updated.is_ok(), "{updated:?}");
     assert_eq!(
         answer.dropped, 1,
         "the disable drops the change it waited for"
