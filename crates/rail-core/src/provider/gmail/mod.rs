@@ -264,6 +264,10 @@ impl super::Provider for GmailProvider {
     fn calendar(&self) -> Option<Arc<dyn CalendarProvider>> {
         self.calendar.clone()
     }
+
+    async fn forget_tokens(&self) {
+        self.api.forget_tokens().await;
+    }
 }
 
 /// Whether `text` is safe in a URL path segment: 1 to `max` bytes of ASCII letters, digits,

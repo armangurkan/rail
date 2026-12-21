@@ -320,4 +320,8 @@ impl super::Provider for GraphProvider {
     fn calendar(&self) -> Option<Arc<dyn CalendarProvider>> {
         self.calendar.clone()
     }
+
+    async fn forget_tokens(&self) {
+        self.api.forget_tokens().await;
+    }
 }

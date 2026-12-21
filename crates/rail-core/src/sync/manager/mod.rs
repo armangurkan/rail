@@ -562,10 +562,11 @@ impl SyncManager {
                     r.wake.clone(),
                     r.outbox_signal.clone(),
                     r.calendar_wake(),
+                    r.provider.clone(),
                 )
             })
         };
-        let Some((account_id, wake, outbox_signal, calendar_wake)) = running else {
+        let Some((account_id, wake, outbox_signal, calendar_wake, provider)) = running else {
             return self.reconcile_now(ctx, &key).await;
         };
         self.board.update(&key, |s| {
@@ -591,6 +592,9 @@ impl SyncManager {
         if let Err(error) = written {
             tracing::warn!(error = %error.message, "could not clear needs_auth");
         }
+        // A login just saved new tokens: drop the ones in memory (dropped otherwise only when a
+        // refresh needs a login), so the woken tasks read the stored ones, not refused ones.
+        provider.forget_tokens().await;
         wake.notify_one();
         outbox_signal.notify_one();
         if let Some(calendar) = calendar_wake {

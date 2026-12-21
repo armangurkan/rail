@@ -95,6 +95,7 @@ async fn finish_enable(
     }
     #[cfg(any(test, feature = "test-gates"))]
     ctx.save_gate.pass().await;
+    let address = account.address.clone();
     let saved = ctx
         .write_locked(move |ctx| save_enabled(ctx, &account.address, &tokens))
         .await;
@@ -102,6 +103,9 @@ async fn finish_enable(
         // The flag is part of the engine's key: the engine restarts, and its new token
         // source reads the tokens just saved instead of the mail-only ones it held.
         ctx.sync.reconcile(&ctx).await;
+        // A flag that was on already keeps the engine and its key: wake it, as a login does,
+        // so a calendar task paused for a login reads the tokens just saved.
+        ctx.sync.logged_in(&ctx, &address).await;
     }
     Some(match saved {
         Ok(account) => done(PendingOutcome::LoggedIn { account }),

@@ -124,6 +124,14 @@ impl TokenSource {
         Ok(access)
     }
 
+    /// Drop the tokens in memory, so the next request reads the store's: a login just saved
+    /// new ones. Without this a refusal after a refresh that worked keeps them, since
+    /// `refresh` drops them only when a new login is needed. What the store was last seen to
+    /// hold stays.
+    pub async fn forget_cached(&self) {
+        self.cached.lock().await.tokens = None;
+    }
+
     /// The tokens in use, read from the store the first time (which records what it holds).
     /// They stay in `cache` until a refresh replaces them or needs a new login.
     fn current(&self, cache: &mut Cache, now: i64) -> Result<TokenSet, AuthError> {
