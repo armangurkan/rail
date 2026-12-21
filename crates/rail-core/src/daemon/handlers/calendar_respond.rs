@@ -70,9 +70,19 @@ fn plan(
 ) -> Result<Option<Rows>, OpError> {
     match request.target {
         RespondTarget::Event { id, series } => plan_event(paths, request, (id, series), note, now),
-        RespondTarget::Invitation { message, series } => {
-            let target = (message, series);
-            let answer = calendar_invite::plan(paths, request, target, note, now)?;
+        RespondTarget::Invitation {
+            message,
+            series,
+            ref message_remote,
+            ref account,
+        } => {
+            let chosen = calendar_invite::Chosen {
+                message,
+                series,
+                message_remote: message_remote.as_deref(),
+                account: account.as_deref(),
+            };
+            let answer = calendar_invite::plan(paths, request, chosen, note, now)?;
             Ok(answer.map(|answer| Rows {
                 answer,
                 occurrence: None,

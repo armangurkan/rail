@@ -46,6 +46,17 @@ fn message_id(f: &Fixture) -> i64 {
     message_ids(f)[0]
 }
 
+/// The provider's ids of the thread's messages, oldest first.
+fn message_remotes(f: &Fixture) -> Vec<String> {
+    let reader = f.screen.reader().expect("the reader is open");
+    reader
+        .detail()
+        .messages
+        .iter()
+        .map(|m| m.remote_id.clone())
+        .collect()
+}
+
 async fn typed(f: &mut Fixture, text: &str) {
     for c in text.chars() {
         press(f, KeyCode::Char(c)).await;
@@ -70,6 +81,8 @@ async fn a_sends_the_messages_invitation_with_grace_and_closes_the_box() {
     let target = RespondTarget::Invitation {
         message: message_id(&f),
         series: false,
+        message_remote: Some(message_remotes(&f)[0].clone()),
+        account: Some("work".into()),
     };
     assert_eq!(requests[0].target, target);
     assert_eq!(requests[0].answer, Answer::Accepted);
@@ -90,6 +103,7 @@ async fn the_answer_goes_to_the_invitation_of_the_message_at_the_cursor() {
     };
     let (mut f, calendar) = open_with_calendar(setup).await;
     let ids = message_ids(&f);
+    let remotes = message_remotes(&f);
     for index in [0, 1] {
         on_message(&mut f, index).await;
         press(&mut f, KeyCode::Char('y')).await;
@@ -101,6 +115,8 @@ async fn the_answer_goes_to_the_invitation_of_the_message_at_the_cursor() {
     let at = |index: usize| RespondTarget::Invitation {
         message: ids[index],
         series: false,
+        message_remote: Some(remotes[index].clone()),
+        account: Some("work".into()),
     };
     assert_eq!(messages, [at(0), at(1)]);
 }

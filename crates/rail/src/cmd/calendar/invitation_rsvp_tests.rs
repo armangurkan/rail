@@ -190,6 +190,8 @@ fn the_request_answers_the_invitation_at_once_with_the_note_and_token_given() {
         target: RespondTarget::Invitation {
             message: 4812,
             series: false,
+            message_remote: None,
+            account: None,
         },
         answer: Answer::Tentative,
         note,
@@ -197,6 +199,39 @@ fn the_request_answers_the_invitation_at_once_with_the_note_and_token_given() {
         client_token: "tok-7".into(),
     };
     assert!(request == expected, "{request:?}");
+}
+
+/// The answer names the message the read returned by its provider id and its account's name;
+/// one the read did not return, or returned without them, goes unbound.
+#[test]
+fn the_target_names_the_message_the_read_returned_by_its_provider_id_and_account() {
+    let read = InvitationSummary {
+        message_remote: "18c2f0a9d3e4b5c6".into(),
+        ..budget_sync()
+    };
+    let bare = InvitationSummary {
+        message_remote: String::new(),
+        account: String::new(),
+        ..budget_sync()
+    };
+
+    let bound = invitation_target(4812, Some(&read));
+
+    let unbound = RespondTarget::Invitation {
+        message: 4812,
+        series: false,
+        message_remote: None,
+        account: None,
+    };
+    let expected = RespondTarget::Invitation {
+        message: 4812,
+        series: false,
+        message_remote: Some("18c2f0a9d3e4b5c6".into()),
+        account: Some("work".into()),
+    };
+    assert_eq!(bound, expected);
+    assert_eq!(invitation_target(4812, None), unbound);
+    assert_eq!(invitation_target(4812, Some(&bare)), unbound);
 }
 
 #[test]

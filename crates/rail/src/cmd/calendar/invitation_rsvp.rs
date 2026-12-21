@@ -57,7 +57,10 @@ pub async fn rsvp(
     };
     let reply = (client.call::<CalendarInvitations>(&read).await).map_err(report)?;
     let found = (reply.invitations.into_iter()).find(|invitation| invitation.message == message);
-    let request = invitation_request(message, answer, note, client_token());
+    let request = CalendarRespondRequest {
+        target: invitation_target(message, found.as_ref()),
+        ..invitation_request(message, answer, note, client_token())
+    };
     let outcome = (client.call::<CalendarRespond>(&request).await)
         .map_err(|error| refused(error, message))?;
     for line in rsvp_lines(found.as_ref(), message, answer, &outcome, &zone) {
@@ -82,16 +85,27 @@ fn invitation_request(
     note: Option<String>,
     token: String,
 ) -> CalendarRespondRequest {
-    let target = RespondTarget::Invitation {
-        message,
-        series: false,
-    };
+    let target = invitation_target(message, None);
     CalendarRespondRequest {
         target,
         answer,
         note,
         grace: false,
         client_token: token,
+    }
+}
+
+/// The invitation in `message`, bound to the message the read returned by its provider id
+/// and its account's name, so the daemon refuses the answer if that number names another
+/// message when it arrives. One the read did not return goes unbound, so the daemon's own
+/// refusal is printed (a cancellation is not listed, and says `This event was cancelled.`).
+fn invitation_target(message: i64, found: Option<&InvitationSummary>) -> RespondTarget {
+    let given = |text: &String| Some(text.clone()).filter(|text| !text.is_empty());
+    RespondTarget::Invitation {
+        message,
+        series: false,
+        message_remote: found.and_then(|invitation| given(&invitation.message_remote)),
+        account: found.and_then(|invitation| given(&invitation.account)),
     }
 }
 

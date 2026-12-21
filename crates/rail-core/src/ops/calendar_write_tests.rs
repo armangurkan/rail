@@ -426,6 +426,7 @@ fn a_respond_requests_debug_shows_neither_its_note_nor_its_token() {
 fn an_invitation_summarys_debug_holds_neither_its_organizer_nor_its_address_to_answer() {
     let summary = InvitationSummary {
         message: 7,
+        message_remote: String::new(),
         account: "work".into(),
         summary: Untrusted::new("Budget sync".into()),
         organizer: Some(Untrusted::new("sam@example.com".into())),
@@ -453,6 +454,7 @@ fn an_invitation_summarys_debug_holds_neither_its_organizer_nor_its_address_to_a
 fn an_invitation_summarys_debug_says_only_whether_it_has_a_stored_event() {
     let summary = InvitationSummary {
         message: 7,
+        message_remote: String::new(),
         account: "work".into(),
         summary: Untrusted::new("Budget sync".into()),
         organizer: None,
@@ -549,13 +551,18 @@ fn an_invitation_target_names_its_message_and_may_leave_out_series() {
     let invitation = RespondTarget::Invitation {
         message: 4,
         series: false,
+        message_remote: None,
+        account: None,
     };
     assert_eq!(target, Some(invitation));
     let kinds = schema["oneOf"].as_array().cloned().unwrap_or_default();
     let shape = (kinds.iter())
         .find(|kind| kind["properties"]["kind"]["const"] == "invitation")
         .map(|kind| (sorted(&kind["properties"]), sorted(&kind["required"])));
-    let expected = (vec!["kind", "message", "series"], vec!["kind", "message"]);
+    let expected = (
+        vec!["account", "kind", "message", "message_remote", "series"],
+        vec!["kind", "message"],
+    );
     assert_eq!(shape, Some(expected), "{schema}");
 }
 

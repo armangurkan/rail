@@ -47,6 +47,7 @@ pub(crate) fn text(words: &str) -> Untrusted<String> {
 pub(crate) fn budget_sync() -> InvitationSummary {
     InvitationSummary {
         message: 4812,
+        message_remote: "18c2f0a9d3e4b5c6".into(),
         account: "work".into(),
         summary: text("Budget sync"),
         organizer: Some(text(SAM)),

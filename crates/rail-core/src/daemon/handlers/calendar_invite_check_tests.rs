@@ -8,7 +8,7 @@ use super::calendar_read_tests::account;
 use crate::calendar::model::{Answer, EventStatus, RemoteEvent, Response};
 use crate::ops::{CalendarRespondRequest, ErrorCode, RespondTarget};
 use crate::provider::mock::calendar::own_calendar;
-use crate::store::invitation_read_tests::{GRAPH_REQUEST, Invite, REQUEST};
+use crate::store::invitation_read_tests::{BASE_MS, GRAPH_REQUEST, Invite, REQUEST};
 
 const SERIES_REFUSED: &str = "An invitation sets its own scope; answer it without --series.";
 const CANCELLED: &str = "This event was cancelled.";
@@ -106,6 +106,8 @@ async fn an_answer_to_an_invitation_is_refused_for_a_whole_series() {
         target: RespondTarget::Invitation {
             message,
             series: true,
+            message_remote: None,
+            account: None,
         },
         ..answer(message, Answer::Accepted, "tok-1")
     };
@@ -287,6 +289,111 @@ async fn a_request_after_the_cancellation_leaves_the_original_refused_as_outdate
         Came::Refused(ErrorCode::InvalidInput, OUTDATED.into())
     );
     assert!(rows(&r, work).is_empty());
+}
+
+/// The store gives a deleted message's number to the next message: an answer chosen from
+/// the message that held it (by its provider id and account) is refused, and nothing is
+/// queued for the invitation now under that number.
+#[tokio::test]
+async fn an_answer_chosen_from_a_message_whose_number_was_given_again_is_refused() {
+    let (r, (work, first)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let first = m.invite("g1", REQUEST);
+        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        m.deliver_at(work, "t2", &[("g2", BASE_MS)]);
+        assert_eq!(
+            m.message_id("g2"),
+            first,
+            "the store gives the freed number again"
+        );
+        let other = Invite {
+            uid: Some("other@example.net"),
+            organizer: Some("mallory@example.net"),
+            ..REQUEST
+        };
+        m.invite("g2", other);
+        (work, first)
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(first)).await;
+
+    assert_eq!(came, not_found(first));
+    assert!(rows(&r, work).is_empty());
+}
+
+/// The answer the front end chose from work's message `g1`, which held number `message`,
+/// with a note.
+fn chosen_from_g1(message: i64) -> CalendarRespondRequest {
+    CalendarRespondRequest {
+        target: RespondTarget::Invitation {
+            message,
+            series: false,
+            message_remote: Some("g1".into()),
+            account: Some("work".into()),
+        },
+        note: Some("Running late".into()),
+        ..answer(message, Answer::Accepted, "tok-1")
+    }
+}
+
+/// The refusal of message `message` as holding no invitation.
+fn not_found(message: i64) -> Came {
+    Came::Refused(
+        ErrorCode::NotFound,
+        format!("no invitation in message {message}"),
+    )
+}
+
+/// An answer bound to the message that holds the number now is queued as before.
+#[tokio::test]
+async fn an_answer_chosen_from_the_message_holding_the_number_is_queued() {
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        (work, m.invite("g1", REQUEST))
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(message)).await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(rows(&r, work).len(), 1);
+}
+
+/// A provider id is unique only within its account: work's freed number given to home's
+/// message of the same provider id still refuses the answer chosen in work.
+#[tokio::test]
+async fn an_answer_chosen_in_one_account_is_refused_for_the_same_message_id_in_another() {
+    let accounts = [work(), account("home", "h@example.com", true)];
+    let (r, (home, first)) = invited(&accounts, |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let first = m.invite("g1", REQUEST);
+        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        let home = m.account("home", "th", &["g1"]);
+        assert_eq!(
+            m.message_id("g1"),
+            first,
+            "the freed number goes to home's g1"
+        );
+        m.calendar(home, primary("h@example.com"), Vec::new());
+        let other = Invite {
+            uid: Some("other@example.net"),
+            organizer: Some("mallory@example.net"),
+            attendee: Some("h@example.com"),
+            ..REQUEST
+        };
+        m.invite("g1", other);
+        (home, first)
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(first)).await;
+
+    assert_eq!(came, not_found(first));
+    assert!(rows(&r, home).is_empty());
 }
 
 #[tokio::test]

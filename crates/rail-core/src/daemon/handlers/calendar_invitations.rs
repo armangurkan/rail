@@ -109,6 +109,7 @@ fn summary(
     let event = hit.map(|hit| hit.event);
     Ok(InvitationSummary {
         message: invitation.message_id,
+        message_remote: invitation.message_remote.clone(),
         account,
         summary: untrusted_line(invitation.label()),
         organizer: invitation.organizer.map(untrusted_line),

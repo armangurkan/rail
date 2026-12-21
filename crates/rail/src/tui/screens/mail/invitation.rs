@@ -32,8 +32,18 @@ pub(super) struct Invitations {
     /// The last `calendar.writes.failed` each account's status brought, by the account's
     /// address: a rise from it gives `calendar_writes`'s notice.
     failed: HashMap<String, u64>,
-    /// The message whose invitation the open answer box, or the note prompt after it, answers.
-    answering: Option<i64>,
+    /// What the open answer box, or the note prompt after it, answers: see `Answering`.
+    answering: Option<Answering>,
+}
+
+/// The invitation the open answer box, or the note prompt after it, answers: its message's
+/// store id, and, so a number the store gives to another message does not take the answer,
+/// that message's provider id and its account's name in `config.toml`.
+#[derive(Clone)]
+struct Answering {
+    message: i64,
+    remote: String,
+    account: Option<String>,
 }
 
 impl Invitations {
@@ -59,7 +69,14 @@ impl MailScreen {
         }
         if let Some((message, view)) = chosen {
             let answer_box = AnswerBox::invitation(answer_form(view, &self.ctx.clock));
-            self.invitations.answering = Some(message);
+            let account = (self.account_index_of(account_id))
+                .and_then(|index| self.accounts.get(index))
+                .map(|entry| entry.name.clone());
+            self.invitations.answering = Some(Answering {
+                message: message.id,
+                remote: message.remote_id.clone(),
+                account,
+            });
             self.modal = Some(Modal::Answer(answer_box));
         }
         Vec::new()
@@ -101,11 +118,21 @@ impl MailScreen {
     ) -> Vec<Effect> {
         self.recheck_answering();
         self.modal = None;
-        let Some(message) = self.invitations.answering.take() else {
+        let Some(Answering {
+            message,
+            remote,
+            account,
+        }) = self.invitations.answering.take()
+        else {
             return Vec::new();
         };
         let request = CalendarRespondRequest {
-            target: RespondTarget::Invitation { message, series },
+            target: RespondTarget::Invitation {
+                message,
+                series,
+                message_remote: Some(remote),
+                account,
+            },
             answer,
             note,
             grace: true,
@@ -118,14 +145,17 @@ impl MailScreen {
     /// The message the open box or its note prompt answers, looked up again in the reader's
     /// thread: when it can no longer be answered (gone, no invitation, cancelled, outdated, the
     /// calendar off) the modal closes with the notice saying why; else an open box is drawn
-    /// again from it.
+    /// again from it. A message now holding its number under another provider id counts as
+    /// gone; the reader's thread is one account's, so the account needs no check here.
     pub(super) fn recheck_answering(&mut self) {
-        let (Some(message), Some(reader)) = (self.invitations.answering, self.reader.as_ref())
+        let (Some(answering), Some(reader)) =
+            (self.invitations.answering.clone(), self.reader.as_ref())
         else {
             return;
         };
         let detail = reader.detail();
-        let found = detail.messages.iter().find(|m| m.id == message);
+        let same = |m: &&MessageView| m.id == answering.message && m.remote_id == answering.remote;
+        let found = detail.messages.iter().find(same);
         let view = found.and_then(|m| m.invitation.as_ref());
         if let Some(text) = self.refusal(view, detail.account_id) {
             self.modal = None;
@@ -214,8 +244,8 @@ impl MailScreen {
 }
 
 /// The cursor's message when it has an invitation, else the thread's newest message that has
-/// one, by receive time: its id and its invitation.
-fn chosen_invitation(reader: &Reader) -> Option<(i64, &InvitationView)> {
+/// one, by receive time: its message and its invitation.
+fn chosen_invitation(reader: &Reader) -> Option<(&MessageView, &InvitationView)> {
     let has_one = |m: &&MessageView| m.invitation.is_some();
     let messages = &reader.detail().messages;
     let newest = || {
@@ -225,7 +255,7 @@ fn chosen_invitation(reader: &Reader) -> Option<(i64, &InvitationView)> {
             .max_by_key(|m| m.internal_date)
     };
     let message = reader.message_at_cursor().filter(has_one).or_else(newest)?;
-    Some((message.id, message.invitation.as_ref()?))
+    Some((message, message.invitation.as_ref()?))
 }
 
 #[cfg(test)]
