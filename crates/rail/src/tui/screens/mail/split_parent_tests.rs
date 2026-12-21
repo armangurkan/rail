@@ -26,6 +26,8 @@ mod create_refresh_tests;
 mod preview_tests;
 #[path = "split_setup_recovery_tests.rs"]
 mod setup_recovery_tests;
+#[path = "split_stale_state_tests.rs"]
+mod stale_state_tests;
 #[path = "split_undo_parent_tests.rs"]
 mod undo_parent_tests;
 

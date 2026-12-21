@@ -228,9 +228,10 @@ impl MailScreen {
     }
 
     pub(super) fn split_listed(&mut self, snapshot: SplitListResponse) -> Vec<Effect> {
-        // The inactive daemon serves configuration without opening the split store. Its
-        // snapshot has no store revision. A concurrent notification still forces a reread.
-        let inactive = snapshot.feature_state == SplitFeatureState::Disabled
+        // The inactive daemon serves configuration without opening the split store, for a
+        // disabled feature, a required setup and a paused setup alike. Its snapshot has no
+        // store revision. A concurrent notification still forces a reread.
+        let inactive = snapshot.feature_state != SplitFeatureState::Ready
             && snapshot.view_revision.0 == 0
             && !self.split.snapshot_due;
         if !inactive && snapshot.view_revision.0 < self.split.known_revision {
