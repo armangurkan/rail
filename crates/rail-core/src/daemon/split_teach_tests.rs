@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::Notify;
 
 use super::{CONFIG, TestDaemon, definition};
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
@@ -483,6 +484,55 @@ async fn split_daemon_failed_repair_write_keeps_local_teaching_open() {
         ctx.splits.teach_permit(&revision).await.is_ok(),
         "local Teach me stays open after a failed repair write"
     );
+    ctx.splits.shutdown().await;
+    ctx.sync.shutdown(Duration::from_secs(1)).await;
+}
+
+/// A credential probe that answers only after the test releases it.
+#[derive(Default)]
+struct HeldVerifier {
+    entered: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl SplitCredentialVerifier for HeldVerifier {
+    async fn verify(&self, _: &JevApiKey) -> Result<(), JevError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Err(JevError::new(JevErrorKind::AuthFailed))
+    }
+}
+
+#[tokio::test]
+async fn split_daemon_close_during_repair_keeps_local_teaching_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (mut ctx, _first, _thread, revision) = auth_paused(&paths, false).await;
+    let held = Arc::new(HeldVerifier::default());
+    ctx.split_verifier = Some(held.clone());
+    // A newer control change (the gate a configuration write closes) lands while the probe waits.
+    let close = async {
+        held.entered.notified().await;
+        ctx.splits.close_gate().await.unwrap();
+        held.release.notify_one();
+    };
+    let (state, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(ctx.splits.repair_current(&ctx, &revision), close)
+    })
+    .await
+    .expect("the repair ends once a newer close supersedes it");
+    assert_eq!(state.unwrap(), SplitApplyState::SavedPendingReconcile);
+    assert!(
+        ctx.splits.teach_permit(&revision).await.is_err(),
+        "the newer close keeps local Teach me closed"
+    );
+    let store = Store::open_reader(&paths.db_file()).unwrap();
+    let pause: String = store
+        .conn()
+        .query_row("SELECT dispatch_pause FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pause, "auth_failed", "hosted sorting stays paused");
     ctx.splits.shutdown().await;
     ctx.sync.shutdown(Duration::from_secs(1)).await;
 }
