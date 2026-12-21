@@ -1,5 +1,6 @@
 //! Two editor flows on one note at once: the second is refused before it looks at the first's
-//! file, and the first saves what it wrote.
+//! file, and the first saves what it wrote; a move to the name of a note another flow holds is
+//! refused, and the text stays where it is.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -7,14 +8,16 @@ use std::sync::atomic::AtomicBool;
 
 use futures_util::FutureExt;
 use rail_core::ops::notes::digest;
+use rail_core::ops::{NoteBody, NoteSetOutcome};
 use rail_core::paths::create_private_dir;
 use serde_json::{Value, json};
 
-use super::{DAY, Recorded, files_in, note, saved};
+use super::{DAY, KEPT, Recorded, files_in, kept_note, note, noted, outcome, saved};
+use crate::cmd::account::escaped;
 use crate::cmd::calendar::notes_editor::NoteSession;
 use crate::cmd::calendar::write_flow::Terminal;
-use crate::cmd::calendar::write_flow::tests::Scripted;
-use crate::tui::note_file::{lock, note_keys};
+use crate::cmd::calendar::write_flow::tests::{Scripted, retro, shown};
+use crate::tui::note_file::{When, lock, note_keys};
 
 /// The refusal, as the second flow ends with it.
 const BUSY: &str = "the note is open in another editor; finish there first";
@@ -178,4 +181,38 @@ async fn a_lock_folder_that_cannot_be_made_says_so_and_opens_no_editor() {
     );
     assert!(!opened.get(), "the editor ran");
     assert_eq!(daemon.asked(), ["calendar.note"]);
+}
+
+/// The answer names note 9, which another flow has open while this one waits: the move to
+/// note 9's name is refused and said on standard error, the question is still asked, and a no
+/// keeps the text under its old name.
+#[tokio::test]
+async fn a_move_to_a_note_another_flow_has_locked_is_said_and_the_text_stays_put() {
+    let current = Some(NoteBody {
+        note_id: Some(9),
+        ..kept_note("Theirs")
+    });
+    let changed = outcome(NoteSetOutcome::Stale { current });
+    let daemon = Scripted::default()
+        .then("calendar.event", shown(&retro(false)))
+        .then("calendar.note", note(Some("Plan")))
+        .then("calendar.note.set", changed);
+    let (mut at, mut theirs) = (String::new(), None);
+    let mut editor = |path: &Path| {
+        theirs = lock(path.parent().unwrap(), &note_keys(When::Note(9), None)).unwrap();
+        std::fs::write(path, "Mine\n").unwrap();
+        at = escaped(&path.to_string_lossy());
+        Ok(0)
+    };
+
+    let ran = noted(&daemon, "n\n", &mut editor, When::Event(12), &[]).await;
+
+    assert!(theirs.is_some(), "another flow holds note 9's lock");
+    let said = format!("could not move {at}: the note is open in another editor\n");
+    assert_eq!(ran.err, said);
+    let asked = "the note changed while you were writing\nSave yours over it? [y/N] ";
+    assert_eq!(ran.out, asked);
+    assert_eq!(ran.ended, Err(KEPT.to_string()));
+    let file = ("note-7.txt".to_string(), "Mine\n".to_string());
+    assert_eq!(ran.files, [file]);
 }

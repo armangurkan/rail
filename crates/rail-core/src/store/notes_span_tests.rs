@@ -9,7 +9,7 @@ use super::Store;
 use super::calendar_events_tests::{all_day, at, store_with_two_calendars, timed, write_events};
 use super::calendar_outbox::{CalendarOutboxOutcome, CalendarOutboxWrite};
 use super::calendar_outbox_claim_tests::{enqueue, write as outbox_write};
-use super::calendar_outbox_event_tests::{half_hour, update};
+use super::calendar_outbox_event_tests::{delete, half_hour, update};
 use super::calendar_tests::NOW;
 use super::notes::{NoteKey, NoteStart};
 use super::notes_tests::{TEXT, event_id, note_id_of, refused, store_with_standup, today, write};
@@ -290,6 +290,31 @@ fn a_note_whose_event_a_queued_move_takes_out_of_the_span_keeps_its_stored_row()
     let (store, primary, note, standup, _) = noted_and_moved();
 
     let today_only = starts(&store, &day_span(today()), &[primary]);
+
+    assert_eq!(
+        today_only,
+        [(note, Some(standup), NoteStart::Timed(at(NOW)))]
+    );
+}
+
+/// A queued deletion hides the event from the read, and its note keeps the row at the stored
+/// time until a sync, as `notes_in` says.
+#[test]
+fn a_note_whose_event_a_queued_deletion_hides_keeps_its_stored_row() {
+    let (mut store, primary, standup) = store_with_standup();
+    note_on(&mut store, primary, "standup");
+    let note = note_id_of(&store, standup);
+    enqueue(
+        &mut store,
+        delete("t1", ("standup", None), ChangeScope::One),
+    );
+    let span = day_span(today());
+    let (from, to) = span.instants();
+    let shown = store.events_shown(from, to, span.from, span.to, &[primary]);
+    let shown: Vec<i64> = shown.unwrap().iter().map(|s| s.event.id).collect();
+    assert_eq!(shown, Vec::<i64>::new(), "the deletion hides the stand-up");
+
+    let today_only = starts(&store, &span, &[primary]);
 
     assert_eq!(
         today_only,
