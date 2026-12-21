@@ -287,7 +287,7 @@ fn the_calendar_docs_say_an_out_of_date_microsoft_365_invitation_fails_when_sent
     .expect("docs/calendar.md at the workspace root");
     let unwrapped = docs.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = format!(
-        "An answer to an invitation Microsoft 365 marks as replaced by a newer one fails when Rail sends it, with `{OUTDATED}`"
+        "When Microsoft 365 marks an invitation as replaced by a newer one and Rail learns of the mark only when it sends your answer, the answer fails then, with `{OUTDATED}`"
     );
     assert!(
         unwrapped.contains(&words),

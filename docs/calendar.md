@@ -1049,8 +1049,11 @@ it sends it, because the meeting may have reached the calendar in the meantime.
   the answer). Rail never emails the answer itself. An administrator can stop Microsoft 365 from
   putting invitations on calendars; an answer to one it did not put there fails with
   `Microsoft 365 did not put this invitation on your calendar, so Rail cannot answer it. An administrator may have turned that off; answer it in Outlook.`
-  An answer to an invitation Microsoft 365 marks as replaced by a newer one fails when Rail
-  sends it, with `A newer invitation for this event has arrived; answer that one.`
+  When Microsoft 365 marks an invitation as replaced by a newer one and Rail learns of the mark
+  only when it sends your answer, the answer fails then, with
+  `A newer invitation for this event has arrived; answer that one.` When Rail read the mark when
+  it fetched the message, it refuses the answer at once with the same words (see `rsvp m<id>` in
+  [From the command line](#from-the-command-line)).
 - **Unsigned:** Rail does not sign the email. The standard for answering invitations by email lets
   an organizer's calendar ignore an unsigned answer, and whether Google Calendar and Microsoft 365
   organizers accept Rail's is not confirmed. When the organizer does not see your answer, answer
