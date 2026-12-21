@@ -21,9 +21,10 @@ const CANCELLED: &str = "This event was cancelled.";
 const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
 
 /// The row an answer to the invitation in message `message` queues, after its checks in
-/// their order: `series` refused; the invitation readable; a cancellation, an outdated
-/// invitation and an account with no primary calendar stored refused; the stored event's
-/// refusals. `None` when the invitation already has the answer and no note goes with it.
+/// their order: `series` refused; the invitation readable; a cancellation, a request a newer
+/// cancellation covers, an outdated invitation and an account with no primary calendar stored
+/// refused; the stored event's refusals. `None` when the invitation already has the answer
+/// and no note goes with it.
 pub(super) fn plan(
     paths: &Paths,
     request: &CalendarRespondRequest,
@@ -94,8 +95,9 @@ fn visible<'a>(
     Ok(None)
 }
 
-/// The remote id of the account's primary calendar, after the refusals of a cancellation, an
-/// outdated invitation and an account whose calendars Rail has not read.
+/// The remote id of the account's primary calendar, after the refusals of a cancellation, a
+/// request a newer cancellation covers, an outdated invitation and an account whose calendars
+/// Rail has not read.
 fn refusal_or_primary(
     store: &Store,
     invitation: &StoredInvitation,
@@ -106,6 +108,9 @@ fn refusal_or_primary(
     }
     if invitation.outdated {
         return Err(OpError::invalid_input(OUTDATED));
+    }
+    if invitation.cancelled_later {
+        return Err(OpError::invalid_input(CANCELLED));
     }
     let calendars = store.calendars(invitation.account_id)?;
     let primary = calendars.into_iter().find(|calendar| calendar.is_primary);

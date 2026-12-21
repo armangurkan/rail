@@ -198,6 +198,97 @@ async fn a_newer_unverified_request_leaves_a_verified_invitation_answerable() {
     assert_eq!(queued, vec![Some(message)]);
 }
 
+/// A cancellation with a higher sequence for the same UID, occurrence and organizer, from an
+/// organizer the receiving server vouched for, covers the request: with no stored event, an
+/// answer would otherwise go out by mail for a meeting that no longer takes place.
+#[tokio::test]
+async fn a_newer_verified_cancellation_refuses_the_request_it_covers() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let cancel = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", cancel);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    assert_eq!(
+        came,
+        Came::Refused(ErrorCode::InvalidInput, CANCELLED.into())
+    );
+    assert!(rows(&r, work).is_empty());
+}
+
+/// An email can copy a meeting's UID and organizer and claim a cancellation: one whose
+/// organizer the receiving server did not vouch for leaves the request it vouched for
+/// answerable.
+#[tokio::test]
+async fn an_unverified_cancellation_leaves_a_verified_request_answerable() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let forged = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", forged);
+        m.sql(&format!(
+            "UPDATE messages SET vouched_domains = '[\"example.com\"]' WHERE id = {request};"
+        ));
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
+/// A re-invite: a request after the cancellation outdates the original, which is refused as
+/// outdated ("answer that one"), not as cancelled.
+#[tokio::test]
+async fn a_request_after_the_cancellation_leaves_the_original_refused_as_outdated() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2", "g3"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let cancel = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", cancel);
+        let again = Invite {
+            sequence: 2,
+            ..REQUEST
+        };
+        m.invite("g3", again);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    assert_eq!(
+        came,
+        Came::Refused(ErrorCode::InvalidInput, OUTDATED.into())
+    );
+    assert!(rows(&r, work).is_empty());
+}
+
 #[tokio::test]
 async fn an_invitation_to_an_account_with_no_primary_calendar_stored_is_refused() {
     let (r, message) = invited(&[work()], |m| {

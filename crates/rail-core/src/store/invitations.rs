@@ -52,6 +52,10 @@ pub struct StoredInvitation {
     /// Microsoft 365 says so, or a newer request for the same event replaces it: on Gmail, one
     /// whose organizer stands verified, or any when this one's does not (`replaced_by`).
     pub outdated: bool,
+    /// Gmail: a newer cancellation for the same UID and occurrence from the same organizer
+    /// covers it, under `replaced_by`'s rule: one whose organizer stands verified does, and any
+    /// does when this one's does not. Microsoft 365 has no UID here, so never.
+    pub cancelled_later: bool,
     /// The answer recorded on the invitation, and how it was given.
     pub answered: Option<(Answer, AnsweredBy)>,
     /// The From domains the message's receiving server vouched for.
@@ -78,11 +82,11 @@ impl StoredInvitation {
         )
     }
 
-    /// Whether one of `newer`, the newer requests in the same account for the same UID and
-    /// occurrence from the same organizer, each given by its vouched domains, replaces this
-    /// one: one whose organizer stands verified does, and any does when this one's does not
-    /// either. An email can copy the UID and organizer, so an unverified one never replaces a
-    /// verified one.
+    /// Whether one of `newer`, the newer requests, or the newer cancellations, in the same
+    /// account for the same UID and occurrence from the same organizer, each given by its
+    /// vouched domains, replaces this one: one whose organizer stands verified does, and any
+    /// does when this one's does not either. An email can copy the UID and organizer, so an
+    /// unverified one never replaces a verified one.
     fn replaced_by(&self, newer: &[Vec<String>]) -> bool {
         let organizer = self.organizer.as_deref();
         let verified = |vouched: &Vec<String>| !unverified(self.account_kind, organizer, vouched);
@@ -114,10 +118,11 @@ pub struct InvitationWindow {
 /// account for the same event. Microsoft 365's names the event by the event it points to, and
 /// any newer one outdates it. Google's names it by its UID and occurrence (an update of one
 /// occurrence leaves the series' invitation standing), from the same organizer: the UID and
-/// the organizer are the email's text, so the last column lists each such newer request's
-/// message id and vouched domains, and `StoredInvitation::replaced_by` decides. Newer is a
-/// higher sequence, then a later arrival. One lookup per key, so each starts from its own
-/// index (`invitations_by_uid`, `invitations_by_event`) rather than the account's mail.
+/// the organizer are the email's text, so the last column lists each such newer request's or
+/// cancellation's message id, vouched domains and method, and `StoredInvitation::replaced_by`
+/// decides. Newer is a higher sequence, then a later arrival. One lookup per key, so each
+/// starts from its own index (`invitations_by_uid`, `invitations_by_event`) rather than the
+/// account's mail.
 pub(super) const INVITATION_SELECT: &str = "SELECT i.message_id, m.account_id, a.kind, a.address,
     m.remote_id, t.remote_id, m.message_id, m.subject, m.internal_date, i.method, i.ical_uid,
     i.sequence, i.recurrence_id, i.recurring, i.organizer, i.attendee, i.summary, i.starts_at,
@@ -130,11 +135,11 @@ pub(super) const INVITATION_SELECT: &str = "SELECT i.message_id, m.account_id, a
         AND (n.sequence > i.sequence
           OR (n.sequence = i.sequence AND nm.internal_date > m.internal_date))),
     i.answer, i.answered_by, m.vouched_domains,
-    (SELECT json_group_array(json_array(nm.id, nm.vouched_domains))
+    (SELECT json_group_array(json_array(nm.id, nm.vouched_domains, n.method))
       FROM invitations n JOIN messages nm ON nm.id = n.message_id
       WHERE n.ical_uid = i.ical_uid AND n.recurrence_id IS i.recurrence_id
         AND n.organizer IS i.organizer AND nm.account_id = m.account_id AND n.message_id <> i.message_id
-        AND n.method = 'request'
+        AND n.method IN ('request', 'cancel')
         AND (n.sequence > i.sequence
           OR (n.sequence = i.sequence AND nm.internal_date > m.internal_date)))
   FROM invitations i JOIN messages m ON m.id = i.message_id
@@ -217,12 +222,18 @@ fn read_invitation(r: &Row<'_>) -> rusqlite::Result<StoredInvitation> {
         starts: read_starts(r)?,
         event_remote: r.get(22)?,
         outdated: r.get(23)?,
+        cancelled_later: false,
         answered: read_answered(r)?,
         vouched_domains: read_vouched_column(r)?,
     };
-    let replaced = read.replaced_by(&read_newer(r)?);
+    let (cancels, requests): (Vec<Newer>, Vec<Newer>) =
+        read_newer(r)?.into_iter().partition(|newer| newer.cancels);
+    let domains = |newer: Vec<Newer>| newer.into_iter().map(|n| n.vouched).collect::<Vec<_>>();
+    let replaced = read.replaced_by(&domains(requests));
+    let cancelled_later = read.replaced_by(&domains(cancels));
     Ok(StoredInvitation {
         outdated: read.outdated || replaced,
+        cancelled_later,
         ..read
     })
 }
@@ -233,14 +244,24 @@ fn read_vouched_column(r: &Row<'_>) -> rusqlite::Result<Vec<String>> {
     Ok(vouched(message, json))
 }
 
-/// Column 27: the vouched domains of each newer request with the same UID and organizer, each
-/// read as `read_vouched_column` reads the row's own.
-fn read_newer(r: &Row<'_>) -> rusqlite::Result<Vec<Vec<String>>> {
+/// A newer message for the same UID and occurrence from the same organizer, as column 27
+/// lists it: its vouched domains, and whether it cancels the meeting.
+struct Newer {
+    vouched: Vec<String>,
+    cancels: bool,
+}
+
+/// Column 27: each newer request or cancellation with the same UID, occurrence and organizer,
+/// its vouched domains read as `read_vouched_column` reads the row's own.
+fn read_newer(r: &Row<'_>) -> rusqlite::Result<Vec<Newer>> {
     let json: String = r.get(27)?;
-    let newer: Vec<(i64, Option<String>)> =
+    let newer: Vec<(i64, Option<String>, String)> =
         serde_json::from_str(&json).map_err(|_| unknown(27, "newer requests"))?;
     Ok((newer.into_iter())
-        .map(|(message, json)| vouched(message, json))
+        .map(|(message, json, method)| Newer {
+            vouched: vouched(message, json),
+            cancels: method == "cancel",
+        })
         .collect())
 }
 
@@ -311,6 +332,7 @@ impl fmt::Debug for StoredInvitation {
             .field("summary_len", &self.summary.as_ref().map(String::len))
             .field("event_remote", &self.event_remote)
             .field("outdated", &self.outdated)
+            .field("cancelled_later", &self.cancelled_later)
             .field("answered", &self.answered)
             .finish_non_exhaustive()
     }
