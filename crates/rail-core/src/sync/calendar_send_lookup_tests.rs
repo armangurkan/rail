@@ -2,7 +2,9 @@
 //! one looks it up by its create key first, and so does a failure about to give up on it. A
 //! found event settles the row as sent. Google's absence is trusted and the event is posted
 //! again under the same key; Microsoft 365's is not, so it is posted again only after the user
-//! retries it.
+//! retries it. A new event an earlier try made and the provider showed deleted or moved since
+//! (`CREATE_GONE`) is never posted again, even when a later lookup finds nothing; that mark is
+//! its row's own, so other new events in doubt still go again.
 
 use super::calendar_send_event_tests::{
     ZONE, draft, google_create, graph_create, key, send_due, set_attempts,
@@ -393,6 +395,26 @@ async fn a_gone_create_whose_retry_meets_a_failed_lookup_then_absence_posts_noth
 
     assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
     assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
+}
+
+/// The gone mark is the row's own: another new event in doubt whose lookup finds nothing is
+/// posted again under its key.
+#[tokio::test(start_paused = true)]
+async fn another_create_in_doubt_posts_after_an_absent_lookup_while_one_is_gone() {
+    let rig = Rig::new();
+    let gone = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    let other = in_doubt_after_a_back_off(&rig, google_create("t2", &key(2), draft(NOW + HOUR)));
+    rig.h.mock.set_lookup(&key(2), KeyLookup::Absent);
+    rig.h.mock.queue_create(Created::Made(Some(key(2))));
+
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_failed_in_doubt(&row(&rig, gone), CREATE_GONE);
+    assert_eq!(keys_posted(&rig), [key(1), key(2)], "the other is posted");
+    assert_sent(&row(&rig, other), Some(&key(2)));
 }
 
 #[tokio::test(start_paused = true)]

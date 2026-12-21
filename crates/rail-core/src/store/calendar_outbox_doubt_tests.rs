@@ -1,6 +1,8 @@
 //! The doubt on a new event: a try that ended without Rail learning the provider's answer
 //! marks a create row `landed = 'maybe'` with the time it ended, a restart marks a create it
-//! finds sending, and nothing clears the mark. Refusals, releases for a login and expiry keep
+//! finds sending, and nothing clears the mark. A create that fails because the event an
+//! earlier try made was deleted or moved since (`CREATE_GONE`) is marked `'gone'`, and no later
+//! write turns that back to `'maybe'`. Refusals, releases for a login and expiry keep
 //! the value the row had; a retry keeps it and clears the create's first claim. Other kinds
 //! are never marked.
 
