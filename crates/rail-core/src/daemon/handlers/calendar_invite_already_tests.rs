@@ -9,9 +9,11 @@ use super::calendar_invite_tests::{
 };
 use crate::calendar::change::{CalendarChange, ChangeScope};
 use crate::calendar::model::{Answer, EventStatus, RemoteEvent, Response};
-use crate::ops::{AnsweredBy, CalendarRespondRequest};
+use crate::ops::{AnsweredBy, CalendarRespondRequest, InvitationAnswer};
 use crate::store::Store;
-use crate::store::calendar_outbox::{CalendarOutboxOutcome, CalendarOutboxWrite, NewCalendarWrite};
+use crate::store::calendar_outbox::{
+    CLEAR_AFTER_REREADS, CalendarOutboxOutcome, CalendarOutboxWrite, NewCalendarWrite,
+};
 use crate::store::invitation_answer_tests::reply;
 use crate::store::invitation_read_tests::{Invite, REQUEST};
 use crate::store::outbox::Failure;
@@ -142,6 +144,40 @@ fn holding(event: RemoteEvent, my_response: Response) -> RemoteEvent {
         my_response,
         ..event
     }
+}
+
+/// Queue `answer` to the invitation in message `message` (`g1`) for its stored event `e1`, as
+/// the calendar route queues it, and mark it sent: the answer is recorded through the calendar.
+fn sent_through_calendar(m: &mut Mail, work: i64, message: i64, answer: Answer) {
+    let event = (m.event_id("e1"), "e1", None);
+    let new = NewCalendarWrite {
+        message_id: Some(message),
+        change: CalendarChange::Respond {
+            answer,
+            comment: None,
+            notify: true,
+            invitation: Some(reply("g1")),
+        },
+        ..to_event(work, event, ChangeScope::One, answer)
+    };
+    let row = m.enqueue(new);
+    m.outbox(CalendarOutboxWrite::Claim { account_id: work });
+    m.outbox(CalendarOutboxWrite::Sent {
+        id: row,
+        found: None,
+    });
+}
+
+/// The answer the reader's thread read shows for the invitation in message `message`.
+fn shown_answer(r: &Invited, message: i64) -> InvitationAnswer {
+    let store = Store::open_reader(&r.paths.db_file()).unwrap();
+    let query = "SELECT thread_id FROM messages WHERE id = ?1";
+    let thread = store.conn().query_row(query, [message], |row| row.get(0));
+    let detail = store.thread_detail(thread.unwrap()).unwrap();
+    let messages = detail.expect("a stored thread").messages;
+    let read = messages.into_iter().find(|read| read.id == message);
+    let invitation = read.and_then(|read| read.invitation);
+    invitation.expect("the message's invitation").answer
 }
 
 /// What `answers`, given in turn, come back as.
@@ -513,4 +549,43 @@ async fn a_stored_event_still_waiting_leaves_the_answer_recorded_through_the_cal
     let came = given(&r, message, &[Answer::Accepted]).await;
 
     assert_eq!(came[0], Came::Already);
+}
+
+/// Declined before, then accepted from mail through the calendar, and the stored copy never
+/// shows the acceptance: the re-reads clear the sent row after `CLEAR_AFTER_REREADS` with the
+/// decline still there. That decline is the confirmed answer and replaces the acceptance
+/// recorded, so the reader shows it and accepting again is sent, not already given.
+#[tokio::test]
+async fn an_acceptance_the_stored_event_never_shows_yields_to_the_decline_it_held_before() {
+    let declined = holding(budget("e1"), Response::Declined);
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), vec![declined.clone()]);
+        let message = m.invite("g1", REQUEST);
+        sent_through_calendar(m, work, message, Answer::Accepted);
+        for _ in 0..CLEAR_AFTER_REREADS {
+            m.calendar(work, primary(WORK_ADDRESS), vec![declined.clone()]);
+        }
+        (work, message)
+    })
+    .await;
+    let store = Store::open_reader(&r.paths.db_file()).unwrap();
+    let stored = store.invitation(message).unwrap().unwrap();
+    assert_eq!(
+        stored.answered,
+        Some((Answer::Accepted, AnsweredBy::Calendar))
+    );
+    assert!(
+        rows(&r, work).is_empty(),
+        "the re-reads cleared the sent row"
+    );
+    let decline_shown = InvitationAnswer::Answered {
+        answer: Answer::Declined,
+        by: AnsweredBy::Calendar,
+    };
+
+    let shown = shown_answer(&r, message);
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert_eq!((shown, queued(&came[0])), (decline_shown, true), "{came:?}");
 }
