@@ -187,6 +187,32 @@ async fn the_daemon_reads_the_list_at_the_real_clock() {
     assert_eq!(listed(reply), Ok((vec![expected], false)));
 }
 
+/// Each invitation the daemon lists carries its message's provider id, which `rsvp` binds its
+/// answer to.
+#[tokio::test]
+async fn each_listed_invitation_carries_its_messages_provider_id() {
+    let (r, ids) = invited(&[work()], |m| {
+        work_mail(m, &[("g1", LONG_AGO_MS), ("g2", LONG_AGO_MS)]);
+        let ids = ["g1", "g2"].map(|remote| m.invite(remote, request_for(remote)));
+        m.sql(&[timed(IN_2100, ids[0]), timed(IN_2100, ids[1])].concat());
+        ids
+    })
+    .await;
+
+    let everyone = request(None, None);
+    let reply = r.client.call::<CalendarInvitations>(&everyone).await;
+    let carried = reply.map(|reply| {
+        let mut carried: Vec<_> = (reply.invitations.into_iter())
+            .map(|listed| (listed.message, listed.message_remote))
+            .collect();
+        carried.sort();
+        carried
+    });
+
+    let expected = vec![(ids[0], "g1".to_string()), (ids[1], "g2".to_string())];
+    assert_eq!(carried, Ok(expected));
+}
+
 /// Only accounts `config.toml` lists with the calendar on: an account with it off, or one no
 /// longer listed, is left out, and naming either is refused in the calendar reads' words.
 #[tokio::test]
