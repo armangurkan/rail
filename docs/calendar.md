@@ -1264,13 +1264,18 @@ event Rail no longer has, cannot take the text, and Rail says which file holds i
 (`what you wrote is in …`); an existing note on an event that leaves Rail meanwhile is saved to
 that note, which is now kept.
 
-One editor has a note at a time. While `rail calendar note` or the calendar screen's `a` has a
-note in your editor, another `rail calendar note` for that note says
+One editor has a note at a time. Only the editor flows take the note's lock: `rail calendar note`
+without a flag, and the calendar screen's `a`. While one of them has a note in your editor,
+another `rail calendar note` without a flag for that note says
 `the note is open in another editor; finish there first` and exits 1, with no editor opened and
-the other's file left as it is. Rail holds the note with a lock on an empty file in the cache
-folder, such as `note-locks/day-2026-12-02.lock` (mode 0600, the folder 0700); the lock ends when
-the flow ends, a crash included, and the file stays. A lock file Rail cannot make says
-`could not lock the note file: …` and exits 1.
+the other's file left as it is. `--file`, `--remove` and `--print` take no lock, so they work
+while an editor has the note. When `--file` or `--remove` changes the note then, the editor's save
+finds it changed meanwhile, as above. Rail holds the note with a lock on an empty file in the
+cache folder, such as `note-locks/day-2026-12-02.lock` (mode 0600, the folder 0700), and the file
+stays. The lock ends when the flow ends, or when the Rail process that holds it ends, a crash
+included. It does not cover the editor: an editor still open after Rail has ended, as after
+`kill -9`, holds no lock, so another edit of that note can open its file in a second editor. A
+lock file Rail cannot make says `could not lock the note file: …` and exits 1.
 
 - **`--file <path>`** sets the note from a file, and `--file -` from standard input, without
   asking, over whatever note is there, so a script can set notes. It needs no terminal. An empty
@@ -1310,8 +1315,9 @@ Mon 2026-11-30
   10:30        Weekly sync (not in Rail now)  Moved to Thursday.  k5
 ```
 
-- **An event's note** is under the day its event starts, with the start (`all day` for an
-  all-day event) and the event's `#` number. A note on an event that started before `--from`
+- **An event's note** is under the day its event shows on, with the start it shows (`all day`
+  for an all-day event) and the event's `#` number; a change you queued that moves the event
+  changes that day. A note on an event that started before `--from`
   and runs into it is under `--from`; an all-day one still says `all day`, and a timed one
   shows its start with its day name (`Sun 23:00`). While a change you queued moves the event
   and a sync has not read it back yet, a span that shows the event at its new time lists the
