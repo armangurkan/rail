@@ -13,7 +13,7 @@ use crate::calendar::model::{Answer, CalendarWindow, EventTime, RemoteCalendar, 
 use crate::provider::ProviderError;
 use crate::provider::calendar::{
     CalendarProvider, Created, DropReason, Dropped, EventTarget, FreshEvent, InvitationOutcome,
-    InvitationRequest, KeyLookup, PageGuard,
+    InvitationRequest, KeyLookup, PageGuard, Reached,
 };
 use crate::provider::http::ApiClient;
 
@@ -186,6 +186,18 @@ impl CalendarProvider for GraphCalendar {
         check_first: bool,
     ) -> Result<(), ProviderError> {
         self.answer(target, answer, comment, notify, check_first)
+            .await
+    }
+
+    async fn respond_reached(
+        &self,
+        target: &EventTarget,
+        answer: Answer,
+        comment: Option<&str>,
+        notify: bool,
+        check_first: bool,
+    ) -> Result<(), (ProviderError, Reached)> {
+        self.answer_reached(target, answer, comment, notify, check_first)
             .await
     }
 

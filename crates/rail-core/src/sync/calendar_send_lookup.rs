@@ -117,7 +117,7 @@ impl CalendarTask {
     fn fails_in_doubt(&self, row: &CalendarOutboxRow, called: &Called) -> bool {
         let (error, doubt) = match &called.result {
             Err(Unsent::InDoubt(error)) => (error, true),
-            Err(Unsent::Refused(error)) => (error, row.in_doubt),
+            Err(Unsent::Refused(error) | Unsent::NotSent(error)) => (error, row.in_doubt),
             Ok(_) | Err(Unsent::Unsendable(_) | Unsent::Conflicted(_)) => return false,
         };
         let last = row.attempts.saturating_add(1) >= MAX_ATTEMPTS;

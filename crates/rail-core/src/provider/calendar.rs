@@ -136,6 +136,15 @@ pub enum KeyLookup {
     Absent,
 }
 
+/// Whether a failed answer may have reached the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached {
+    /// It failed before any write left Rail: the provider holds nothing of this try.
+    Nothing,
+    /// A write may have left Rail, or the provider cannot tell.
+    Maybe,
+}
+
 /// One account's calendars, read, answered and written through its provider's API.
 /// Object-safe, like `Provider`. A provider never checks whether a new event's meeting kind
 /// suits the account: the operation lets only the account's own kind through, so Google always
@@ -165,6 +174,19 @@ pub trait CalendarProvider: Send + Sync {
         notify: bool,
         check_first: bool,
     ) -> Result<(), ProviderError>;
+    /// `respond`, and on a failure whether a write may have left Rail. The default cannot
+    /// tell, so every failure may have reached the provider.
+    async fn respond_reached(
+        &self,
+        target: &EventTarget,
+        answer: Answer,
+        comment: Option<&str>,
+        notify: bool,
+        check_first: bool,
+    ) -> Result<(), (ProviderError, Reached)> {
+        let sent = self.respond(target, answer, comment, notify, check_first);
+        sent.await.map_err(|error| (error, Reached::Maybe))
+    }
     /// Answer `request`'s invitation through the event the provider finds for it now, as
     /// `respond` answers, or by mail where the provider has that route.
     async fn answer_invitation(&self, request: &InvitationRequest<'_>) -> InvitationOutcome;

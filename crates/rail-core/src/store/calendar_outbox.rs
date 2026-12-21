@@ -74,6 +74,15 @@ pub enum CalendarOutboxWrite {
         found: Option<String>,
         doubt: bool,
     },
+    /// A try that sent nothing, of a row claimed for the first time: its first claim goes, so
+    /// the next try is not taken for a repeat; then it fails with `failure` as `Fail` does,
+    /// or, with none, goes back to pending as `Release` does (the account needs a login).
+    /// Nothing marks it in doubt.
+    Unclaimed {
+        id: i64,
+        failure: Option<Failure>,
+        found: Option<String>,
+    },
     /// Every inflight row of the account back to pending (daemon start); a create goes in doubt.
     Recover { account_id: i64 },
     /// Take back the named rows that are still pending or failed.
@@ -223,9 +232,10 @@ fn next_due(
 }
 
 /// The account's next row to send (`next_due`), now inflight. Its first claim is recorded in
-/// `inflight_at`, which only a retry of a create clears; the row returned carries the value
-/// from before this claim, so the sender knows whether an earlier send may have reached the
-/// provider, and for a create whether the user retried it.
+/// `inflight_at`, which only a retry of a create, or a try that sent nothing (`Unclaimed`),
+/// clears; the row returned carries the value from before this claim, so the sender knows
+/// whether an earlier send may have reached the provider, and for a create whether the user
+/// retried it.
 ///
 /// A due row whose `expires_at` has come fails here, not sent again and with no attempt
 /// counted, and the claim goes on to the next: the sender never sees it. Its error says it was
@@ -422,6 +432,27 @@ fn release(tx: &Transaction, id: i64, doubt_at: Option<i64>) -> Result<(), Store
     Ok(())
 }
 
+/// `Unclaimed`: the event found is taken, the first claim goes, then the row fails as `fail`
+/// does with `failure`, or goes back to pending as `release` does.
+fn unclaimed(
+    tx: &Transaction,
+    id: i64,
+    failure: Option<&Failure>,
+    found: Option<&str>,
+) -> Result<CalendarOutboxOutcome, StoreError> {
+    take_found(tx, id, found)?;
+    tx.execute(
+        "UPDATE calendar_outbox SET inflight_at = NULL WHERE id = ?1 AND state = 'inflight'",
+        [id],
+    )?;
+    let Some(failure) = failure else {
+        release(tx, id, None)?;
+        return Ok(CalendarOutboxOutcome::Done);
+    };
+    let (gave_up, row) = fail(tx, id, failure, None)?;
+    Ok(CalendarOutboxOutcome::Failed { gave_up, row })
+}
+
 /// The restart rule: the account's inflight rows are sent again; their ids. Their first claim
 /// stays, so the sender checks before it sends them, and a create among them is in doubt from
 /// `now`: its send may have reached the provider.
@@ -533,6 +564,9 @@ pub(crate) fn outbox_write(
             take_found(tx, *id, found.as_deref())?;
             release(tx, *id, doubt.then_some(now))?;
             CalendarOutboxOutcome::Done
+        }
+        CalendarOutboxWrite::Unclaimed { id, failure, found } => {
+            unclaimed(tx, *id, failure.as_ref(), found.as_deref())?
         }
         CalendarOutboxWrite::Recover { account_id } => {
             CalendarOutboxOutcome::Recovered(recover(tx, *account_id, now)?)

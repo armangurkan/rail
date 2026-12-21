@@ -13,6 +13,7 @@ use super::fixtures::{ROOT, api_at};
 use crate::calendar::change::ChangeScope;
 use crate::calendar::model::Answer;
 use crate::provider::ProviderError;
+use crate::provider::calendar::Reached;
 use crate::provider::calendar::{CalendarProvider, EventTarget};
 use crate::provider::http::Dialect;
 
@@ -439,4 +440,58 @@ async fn another_answer_that_may_be_a_repeat_and_finds_the_event_gone_is_not_fou
         assert_eq!(sent, Err(ProviderError::NotFound), "{answer:?}");
         assert_eq!(seen(&server).await, [read_of(EVENT)], "{answer:?}");
     }
+}
+
+#[tokio::test]
+async fn a_read_that_fails_reports_that_nothing_reached_graph() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(StatusCode::SERVICE_UNAVAILABLE))
+        .mount(&server)
+        .await;
+
+    let sent = writer_at(&server)
+        .respond_reached(
+            &target(EVENT),
+            Answer::Accepted,
+            Some("running late"),
+            true,
+            false,
+        )
+        .await;
+
+    assert!(
+        matches!(
+            sent,
+            Err((ProviderError::Transient { .. }, Reached::Nothing))
+        ),
+        "{sent:?}"
+    );
+    let methods: Vec<String> = seen(&server).await.into_iter().map(|s| s.method).collect();
+    assert!(!methods.is_empty(), "the read was tried");
+    assert!(
+        methods.iter().all(|m| m == "GET"),
+        "nothing posted: {methods:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_post_that_fails_may_have_reached_graph() {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let server = fake(EVENT, has("notResponded", Some(true)), unavailable).await;
+
+    let sent = writer_at(&server)
+        .respond_reached(
+            &target(EVENT),
+            Answer::Accepted,
+            Some("running late"),
+            true,
+            false,
+        )
+        .await;
+
+    assert!(
+        matches!(sent, Err((ProviderError::Transient { .. }, Reached::Maybe))),
+        "{sent:?}"
+    );
 }

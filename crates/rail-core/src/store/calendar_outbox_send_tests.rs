@@ -1,7 +1,8 @@
 //! The calendar outbox's answers from a send: sent, a transient or permanent failure, a
-//! release for a login, and the restart's recover. A row's first claim (`inflight_at`) stays
-//! through all of them. A sent answer to an invitation in mail is recorded on the invitation,
-//! and one sent by mail takes its row with it.
+//! release for a login, the restart's recover, and a try that sent nothing. A row's first
+//! claim (`inflight_at`) stays through all of them but the last, which drops it. A sent
+//! answer to an invitation in mail is recorded on the invitation, and one sent by mail
+//! takes its row with it.
 
 use super::Store;
 use super::calendar_outbox::{
@@ -494,4 +495,48 @@ fn a_found_event_is_taken_only_by_a_sending_row_that_names_none() {
         Some("e1"),
         "a row's event does not change"
     );
+}
+
+#[test]
+fn an_unclaimed_failure_drops_the_first_claim_and_counts_the_attempt() {
+    let mut store = store_with_two_accounts();
+    let id = enqueue(&mut store, answer("t1", "e1", None));
+    assert_eq!(claimed_id(&mut store, NOW), Some(id));
+    let unclaimed = CalendarOutboxWrite::Unclaimed {
+        id,
+        failure: Some(transient(NOW + 60)),
+        found: None,
+    };
+
+    let outcome = write(&mut store, unclaimed, NOW);
+
+    assert!(
+        matches!(
+            outcome,
+            CalendarOutboxOutcome::Failed { gave_up: false, .. }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(column::<Option<i64>>(&store, id, "inflight_at"), None);
+    assert_eq!(column::<i64>(&store, id, "attempts"), 1);
+    assert_eq!(column::<String>(&store, id, "state"), "pending");
+}
+
+#[test]
+fn an_unclaimed_release_drops_the_first_claim_and_counts_nothing() {
+    let mut store = store_with_two_accounts();
+    let id = enqueue(&mut store, answer("t1", "e1", None));
+    assert_eq!(claimed_id(&mut store, NOW), Some(id));
+    let unclaimed = CalendarOutboxWrite::Unclaimed {
+        id,
+        failure: None,
+        found: None,
+    };
+
+    let outcome = write(&mut store, unclaimed, NOW);
+
+    assert_eq!(outcome, CalendarOutboxOutcome::Done);
+    assert_eq!(column::<Option<i64>>(&store, id, "inflight_at"), None);
+    assert_eq!(column::<i64>(&store, id, "attempts"), 0);
+    assert_eq!(column::<String>(&store, id, "state"), "pending");
 }

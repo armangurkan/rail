@@ -9,7 +9,7 @@ use super::calendar_wire::ResponseStatus;
 use super::{COST_REQUEST, graph_id};
 use crate::calendar::model::Answer;
 use crate::provider::ProviderError;
-use crate::provider::calendar::EventTarget;
+use crate::provider::calendar::{EventTarget, Reached};
 
 /// What the read before an answer asks Graph for.
 const ANSWER_FIELDS: &str = "responseStatus,responseRequested";
@@ -47,9 +47,26 @@ impl GraphCalendar {
         notify: bool,
         check_first: bool,
     ) -> Result<(), ProviderError> {
-        let id = target.addressed()?;
+        self.answer_reached(target, answer, comment, notify, check_first)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// `answer`, and on a failure whether a post may have reached Graph: a refused id or a
+    /// failed read comes before any post (`Reached::Nothing`); a failed post may have reached
+    /// it (`Reached::Maybe`).
+    pub(super) async fn answer_reached(
+        &self,
+        target: &EventTarget,
+        answer: Answer,
+        comment: Option<&str>,
+        notify: bool,
+        check_first: bool,
+    ) -> Result<(), (ProviderError, Reached)> {
+        let before = |error: ProviderError| (error, Reached::Nothing);
+        let id = target.addressed().map_err(before)?;
         if !graph_id(id) {
-            return Err(ProviderError::permanent(BAD_ID));
+            return Err(before(ProviderError::permanent(BAD_ID)));
         }
         let path = format!("me/events/{id}");
         let query = [("$select", ANSWER_FIELDS.to_string())];
@@ -57,7 +74,7 @@ impl GraphCalendar {
             Err(ProviderError::NotFound) if check_first && answer == Answer::Declined => {
                 return Ok(());
             }
-            read => read?,
+            read => read.map_err(before)?,
         };
         let (word, action) = graph_words(answer);
         let has = held.response_status.and_then(|status| status.response);
@@ -65,19 +82,26 @@ impl GraphCalendar {
             return Ok(());
         }
         let requested = held.response_requested.unwrap_or(true);
+        self.post_answer(&format!("{path}/{action}"), notify && requested, comment)
+            .await
+            .map_err(|error| (error, Reached::Maybe))
+    }
+
+    /// Post Graph's action at `action_path`, telling the organizer when `send` says so, with
+    /// `comment` as its note when given. It is tried once.
+    async fn post_answer(
+        &self,
+        action_path: &str,
+        send: bool,
+        comment: Option<&str>,
+    ) -> Result<(), ProviderError> {
         let mut body = Map::new();
-        body.insert("sendResponse".into(), Value::Bool(notify && requested));
+        body.insert("sendResponse".into(), Value::Bool(send));
         if let Some(note) = comment {
             body.insert("comment".into(), Value::from(note));
         }
-        let action_path = format!("{path}/{action}");
         self.api
-            .post_json_bytes(
-                &action_path,
-                Some(&Value::Object(body)),
-                COST_REQUEST,
-                false,
-            )
+            .post_json_bytes(action_path, Some(&Value::Object(body)), COST_REQUEST, false)
             .await
             .map(|_| ())
             .map_err(on_calendar)

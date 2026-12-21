@@ -18,7 +18,7 @@ use crate::calendar::model::Answer;
 use crate::config::AccountKind;
 use crate::ops::{CalendarQueueDepth, OpError};
 use crate::provider::ProviderError;
-use crate::provider::calendar::EventTarget;
+use crate::provider::calendar::{EventTarget, Reached};
 use crate::provider::http::Dialect;
 use crate::store::calendar::{CalendarOutcome, CalendarWrite};
 use crate::store::calendar_outbox::{
@@ -60,6 +60,8 @@ pub(super) enum Unsent {
     Refused(ProviderError),
     /// A refusal that leaves a new event in doubt: the try may have made it.
     InDoubt(ProviderError),
+    /// A refusal that came before any write left Rail: the provider holds nothing of this try.
+    NotSent(ProviderError),
     /// The event changed elsewhere after the change was made; Rail's words for what changed.
     Conflicted(String),
 }
@@ -241,7 +243,9 @@ impl CalendarTask {
             Ok(Went::Mail) => "mailed",
             Err(Unsent::Unsendable(_)) => "unsendable",
             Err(Unsent::Conflicted(_)) => "conflicted",
-            Err(Unsent::Refused(error) | Unsent::InDoubt(error)) => error.code(),
+            Err(Unsent::Refused(error) | Unsent::InDoubt(error) | Unsent::NotSent(error)) => {
+                error.code()
+            }
         };
         tracing::info!(account = %self.parts.name, row = row.id, outcome, "a queued calendar change was tried");
         let reread = matches!(called.result, Ok(Went::Calendar));
@@ -277,17 +281,19 @@ impl CalendarTask {
         }
     }
 
-    /// Send `row`'s `(answer, comment, notify)`. A row that may have reached the provider
-    /// before (it was claimed or tried already) asks the provider to check first. An answer to
-    /// the invitation in mail `invitation` that names no event goes to the provider's answer
-    /// for one; any other answer to its event.
+    /// Send `row`'s `(answer, comment, notify)`. A row whose earlier claim is recorded
+    /// (`inflight_at`) may have reached the provider before, so it asks the provider to
+    /// check first; a try that sent nothing leaves no claim (`Unclaimed`), so the next try
+    /// is not taken for a repeat. An answer to the invitation in mail `invitation` that
+    /// names no event goes to the provider's answer for one; any other answer goes to its
+    /// event through `respond_reached`, which says whether a failure came before any write.
     async fn send_answer(
         &self,
         row: &CalendarOutboxRow,
         (answer, comment, notify): (Answer, Option<&str>, bool),
         invitation: Option<&InvitationReply>,
     ) -> Called {
-        let check_first = row.inflight_at.is_some() || row.attempts > 0;
+        let check_first = row.inflight_at.is_some();
         let Some(target) = event_target(row) else {
             let Some(reply) = invitation else {
                 return unsendable(NO_EVENT);
@@ -297,10 +303,15 @@ impl CalendarTask {
                 .await;
         };
         let calendar = &self.parts.calendar;
-        let sent = calendar.respond(&target, answer, comment, notify, check_first);
+        let sent = calendar.respond_reached(&target, answer, comment, notify, check_first);
+        let result = match sent.await {
+            Ok(()) => Ok(Went::Calendar),
+            Err((error, Reached::Nothing)) => Err(Unsent::NotSent(error)),
+            Err((error, Reached::Maybe)) => Err(Unsent::Refused(error)),
+        };
         Called {
             found: None,
-            result: sent.await.map(|()| Went::Calendar).map_err(Unsent::Refused),
+            result,
         }
     }
 
@@ -312,16 +323,23 @@ impl CalendarTask {
         called: Called,
     ) -> (CalendarOutboxWrite, Option<SyncError>) {
         let (id, found) = (row.id, called.found);
+        let unclaim = matches!(called.result, Err(Unsent::NotSent(_))) && row.inflight_at.is_none();
         // The failure, or the refused login that releases the row; whether the try left a new
         // event in doubt.
         let (failure, doubt) = match called.result {
             Ok(_) => return (CalendarOutboxWrite::Sent { id, found }, None),
             Err(Unsent::Unsendable(why)) => (Ok(Failure::Permanent(why.to_string())), false),
             Err(Unsent::Conflicted(words)) => (Ok(Failure::Permanent(words)), false),
-            Err(Unsent::Refused(error)) => (self.failure(row, &error).ok_or(error), false),
+            Err(Unsent::Refused(error) | Unsent::NotSent(error)) => {
+                (self.failure(row, &error).ok_or(error), false)
+            }
             Err(Unsent::InDoubt(error)) => (self.failure(row, &error).ok_or(error), true),
         };
         match failure {
+            Ok(failure) if unclaim => {
+                let failure = Some(failure);
+                (CalendarOutboxWrite::Unclaimed { id, failure, found }, None)
+            }
             Ok(failure) => {
                 let fail = CalendarOutboxWrite::Fail {
                     id,
@@ -330,6 +348,11 @@ impl CalendarTask {
                     doubt,
                 };
                 (fail, None)
+            }
+            Err(login) if unclaim => {
+                let failure = None;
+                let unclaimed = CalendarOutboxWrite::Unclaimed { id, failure, found };
+                (unclaimed, Some(login.into()))
             }
             Err(login) => {
                 let release = CalendarOutboxWrite::Release { id, found, doubt };
