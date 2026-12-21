@@ -128,6 +128,11 @@ All notable changes to Rail are recorded here. The format follows
   message left a folder and refuses the lookup, Rail checks the synced folders again. A moved
   message keeps its cached body. A complete listing can clear a missing copy that was still
   appearing in search or receiving the thread's star action.
+- **Gmail attachments without a file name.** Rail lists a part sent as an attachment without a
+  file name as `attachment`, so the `a` list can save it, and open it when Rail opens its type,
+  also when the message has its own text. Its text stays out of the message body. A forward
+  of such a message now carries the part along as `attachment`. Mail fetched before this change
+  keeps its stored attachment list until Rail fetches its body again.
 
 ### Upgrading
 

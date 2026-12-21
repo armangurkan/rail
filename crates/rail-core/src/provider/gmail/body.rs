@@ -14,6 +14,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
 use super::invite::{CalendarPart, calendar_part};
 use super::metadata::{cut, one_line_capped};
+use super::mime::DEFAULT_FILENAME;
 use super::wire::{AttachmentBody, Header, Message, Part};
 use super::{COST_ATTACHMENT, COST_GET, GmailProvider, checked_id, safe_id};
 use crate::config::model::is_format_char;
@@ -160,7 +161,7 @@ fn vouched(headers: &[Header]) -> Vec<String> {
 /// The part the body is made from, every attachment, and the invitation's part.
 pub(crate) fn walk(payload: &Part) -> Walked {
     let mut attachments = Vec::new();
-    collect_attachments(payload, &mut attachments, 0);
+    collect_attachments(payload, &mut attachments, 0, false);
     let chosen = choose(payload, 0).map(|(part, kind)| Chosen {
         kind,
         charset: charset(part),
@@ -217,34 +218,55 @@ fn inline_disposition(part: &Part) -> bool {
         })
 }
 
-/// Every part with a file name, outside forwarded messages, at most `MAX_ATTACHMENTS`.
-fn collect_attachments(part: &Part, attachments: &mut Vec<AttachmentMeta>, depth: usize) {
+/// Every attachment outside forwarded messages, at most `MAX_ATTACHMENTS`: each part with a
+/// file name, and each unnamed leaf `choose` never reads because it, or a multipart above it
+/// (`marked`), has a disposition other than plain `inline`. Such a leaf is listed as
+/// `DEFAULT_FILENAME`, so its text is reachable without ever being the body.
+fn collect_attachments(
+    part: &Part,
+    attachments: &mut Vec<AttachmentMeta>,
+    depth: usize,
+    marked: bool,
+) {
     if depth > MAX_PART_DEPTH || attachments.len() >= MAX_ATTACHMENTS {
         return;
     }
     let mime = part.mime_type.to_ascii_lowercase();
     if !part.filename.is_empty() {
         if part_id_ok(&part.part_id) {
-            attachments.push(AttachmentMeta {
-                part_id: part.part_id.clone(),
-                filename: one_line_capped(&part.filename, MAX_FILENAME_CHARS),
-                mime_type: one_line_capped(&mime, MAX_MIME_CHARS),
-                size: part.body.size.max(0),
-                plain_file: true,
-                content_id: part
-                    .headers
-                    .iter()
-                    .find(|h| h.name.eq_ignore_ascii_case("content-id"))
-                    .and_then(|h| content_id(&h.value)),
-            });
+            attachments.push(meta(part, &part.filename, &mime));
         }
         return;
     }
     if mime == "message/rfc822" {
         return;
     }
+    let marked = marked || !inline_disposition(part);
+    let leaf = part.parts.is_empty() && !mime.starts_with("multipart/");
+    // `""` is the message's own payload (`attachment::find_part`); a deeper part without an id
+    // would fetch the whole message, so it is not listed.
+    let id_ok = part_id_ok(&part.part_id) && (depth == 0 || !part.part_id.is_empty());
+    if marked && leaf && id_ok {
+        attachments.push(meta(part, DEFAULT_FILENAME, &mime));
+    }
     for child in &part.parts {
-        collect_attachments(child, attachments, depth + 1);
+        collect_attachments(child, attachments, depth + 1, marked);
+    }
+}
+
+/// `part` as the attachment `filename`; `mime` is its type, lower-cased.
+fn meta(part: &Part, filename: &str, mime: &str) -> AttachmentMeta {
+    AttachmentMeta {
+        part_id: part.part_id.clone(),
+        filename: one_line_capped(filename, MAX_FILENAME_CHARS),
+        mime_type: one_line_capped(mime, MAX_MIME_CHARS),
+        size: part.body.size.max(0),
+        plain_file: true,
+        content_id: part
+            .headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-id"))
+            .and_then(|h| content_id(&h.value)),
     }
 }
 

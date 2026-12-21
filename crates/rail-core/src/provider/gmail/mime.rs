@@ -14,7 +14,9 @@ pub(crate) const MAX_FILENAME_BYTES: usize = 255;
 /// fine): one of these inside an address could end it and start another recipient.
 const ADDRESS_SPECIALS: [char; 11] = ['(', ')', '<', '>', '[', ']', ':', ';', '\\', ',', '"'];
 const MIB: usize = 1024 * 1024;
-const DEFAULT_FILENAME: &str = "attachment";
+/// The file name an attachment without one gets: in mail Rail builds (`sanitize_filename`)
+/// and in a fetched message's attachment list (`body::collect_attachments`).
+pub(super) const DEFAULT_FILENAME: &str = "attachment";
 /// Base64 grows data by 4/3; this is the per-part allowance for headers and boundaries.
 const PART_OVERHEAD_BYTES: usize = 200;
 
