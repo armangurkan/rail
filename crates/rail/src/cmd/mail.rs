@@ -128,7 +128,15 @@ fn context(
         saved_searches: config.saved_searches.clone(),
         saved_search_counts: config.general.saved_search_counts,
         split_setup_recorded: config.split_inboxes.setup.is_some(),
+        split_saved_data: split_saved_data(config),
     }
+}
+
+/// Whether `[split_inboxes]` still holds something a cleanup deletes: the setup record, the
+/// accounts or a definition. Setup always writes the accounts, and a data cleanup removes them.
+fn split_saved_data(config: &Config) -> bool {
+    let saved = &config.split_inboxes;
+    saved.setup.is_some() || !saved.accounts.is_empty() || !saved.splits.is_empty()
 }
 
 /// The calendar screen's settings (it follows the mail screen's once shown), its own link to
@@ -394,6 +402,27 @@ mod tests {
             unset,
             rail_core::paths::download_dir().unwrap_or_else(|| home.join("Downloads"))
         );
+    }
+
+    /// A key-only cleanup leaves the split settings, so the next start still offers the cleanup
+    /// that deletes them.
+    #[test]
+    fn context_offers_split_cleanup_while_split_settings_remain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let kept = built(
+            &paths,
+            &format!(
+                "[general]{account}\n[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n"
+            ),
+        );
+        assert!(!kept.split_setup_recorded);
+        assert!(
+            kept.split_saved_data,
+            "settings remain after the key is deleted"
+        );
+        assert!(!built(&paths, &format!("[general]{account}")).split_saved_data);
     }
 
     #[test]

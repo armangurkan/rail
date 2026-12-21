@@ -1,5 +1,6 @@
 //! Config-only List answers from an inactive daemon after a Ready list, with a choice waiting,
-//! and palette split toggles that a List landing while the palette is up must not reverse.
+//! palette split toggles that a List landing while the palette is up must not reverse, and the
+//! cleanup entry, offered while saved split data remains.
 
 use rail_core::splits::SplitViewRevision;
 
@@ -194,5 +195,75 @@ async fn palette_disable_entry_keeps_its_direction() {
     drop(f.screen.split_listed(disabled));
     assert!(enable_sent(&f.screen, false), "Disable disables");
     assert!(!enable_sent(&f.screen, true), "Disable never enables");
+    f.stop().await;
+}
+
+/// A profile with sorting off whose Jev key and saved settings remain: the config keeps the
+/// `[split_inboxes]` accounts, and both startup flags are set as `rail` sets them for a saved key
+/// and saved settings. The config has no setup record, so the daemon's key step deletes nothing.
+async fn disabled_with_saved_key_and_settings() -> Fixture {
+    let mut f = Fixture::new().await;
+    std::fs::write(
+        f.paths.config_file(),
+        format!("{CONFIG}[split_inboxes]\nenabled=false\naccounts=['w@example.com']\n"),
+    )
+    .unwrap();
+    f.screen.ctx.split_setup_recorded = true;
+    f.screen.ctx.split_saved_data = true;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let snapshot = f.screen.split.snapshot.as_ref().expect("a List");
+    assert_eq!(snapshot.feature_state, SplitFeatureState::Disabled);
+    assert!(snapshot.definitions.is_empty());
+    f
+}
+
+/// Opens the cleanup dialog, selects `items` (`k`, `d`), confirms with `y` and settles the reply.
+async fn clean_up(f: &mut Fixture, items: &str) {
+    let open = f.screen.split_action(Action::SplitCleanup).unwrap();
+    settle(&mut f.screen, open).await;
+    assert!(
+        matches!(f.screen.modal, Some(Modal::SplitCleanup(_))),
+        "the cleanup dialog opens"
+    );
+    for item in items.chars() {
+        assert!(
+            f.screen
+                .update(Msg::Key(key(KeyCode::Char(item))))
+                .is_empty()
+        );
+    }
+    let confirmed = f.screen.update(Msg::Key(key(KeyCode::Char('y'))));
+    settle(&mut f.screen, confirmed).await;
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Selected split items deleted.")
+    );
+}
+
+#[tokio::test]
+async fn split_cleanup_stays_available_after_key_only_cleanup_until_data_is_deleted() {
+    let mut f = disabled_with_saved_key_and_settings().await;
+    clean_up(&mut f, "k").await;
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "split data remains after a key-only cleanup"
+    );
+    clean_up(&mut f, "d").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn split_cleanup_disappears_after_key_and_data_are_deleted_together() {
+    let mut f = disabled_with_saved_key_and_settings().await;
+    clean_up(&mut f, "kd").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
     f.stop().await;
 }

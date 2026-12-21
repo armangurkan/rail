@@ -46,6 +46,7 @@ enum Pending {
     Enable(bool),
     Cleanup {
         delete_key: bool,
+        delete_data: bool,
     },
     Manage {
         instance: u64,
@@ -125,7 +126,9 @@ impl MailScreen {
             Action::SplitSetup => self.ctx.split_setup_recorded || self.split_enabled(),
             Action::SplitCleanup => self.split.snapshot.as_ref().is_some_and(|snapshot| {
                 snapshot.feature_state == SplitFeatureState::Disabled
-                    && (self.ctx.split_setup_recorded || !snapshot.definitions.is_empty())
+                    && (self.ctx.split_setup_recorded
+                        || self.ctx.split_saved_data
+                        || !snapshot.definitions.is_empty())
             }),
             Action::SplitManage => self.ctx.split_setup_recorded || can_create,
             Action::SplitCreate => can_create,
@@ -292,7 +295,10 @@ impl MailScreen {
         match pending {
             Pending::List { epoch } => self.split_list_answer(seq, epoch, result),
             Pending::Enable(enabled) => self.split_enabled_reply(enabled, result),
-            Pending::Cleanup { delete_key } => self.split_cleanup_reply(delete_key, result),
+            Pending::Cleanup {
+                delete_key,
+                delete_data,
+            } => self.split_cleanup_reply(delete_key, delete_data, result),
             Pending::Manage {
                 instance,
                 ticket,
@@ -425,6 +431,7 @@ impl MailScreen {
                 }
                 if answer.state == SplitApplyState::RepairRequired {
                     self.ctx.split_setup_recorded = true;
+                    self.ctx.split_saved_data = true;
                     return self.open_split_setup(SetupWizard::new(
                         SplitSetupMode::Repair,
                         answer.revision,

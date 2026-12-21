@@ -178,6 +178,9 @@ pub struct MailContext {
     pub saved_search_counts: bool,
     /// Nonsecret startup availability; the daemon remains setup authority.
     pub split_setup_recorded: bool,
+    /// Nonsecret startup hint that split settings or data remain to delete; cleanup stays
+    /// offered while it holds.
+    pub split_saved_data: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
