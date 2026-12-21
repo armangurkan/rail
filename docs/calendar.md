@@ -1305,7 +1305,9 @@ Mon 2026-11-30
 - **An event's note** is under the day its event starts, with the start (`all day` for an
   all-day event) and the event's `#` number. A note on an event that started before `--from`
   and runs into it is under `--from`; an all-day one still says `all day`, and a timed one
-  shows its start with its day name (`Sun 23:00`).
+  shows its start with its day name (`Sun 23:00`). While a change you queued moves the event
+  and a sync has not read it back yet, a span that shows the event at its new time lists the
+  note under the new day; a span with only the old time still lists it under the old day.
 - **A kept note** ends with `k` and its number, and `(not in Rail now)` follows the title Rail
   kept. It is listed when its event starts in the span.
 - **A line:** a note shows its first line that is not blank, cut to 50 characters with `…`, or,

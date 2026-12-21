@@ -7,14 +7,20 @@ use rusqlite::params;
 
 use super::Store;
 use super::calendar_events_tests::{all_day, at, store_with_two_calendars, timed, write_events};
+use super::calendar_outbox::{CalendarOutboxOutcome, CalendarOutboxWrite};
+use super::calendar_outbox_claim_tests::{enqueue, write as outbox_write};
+use super::calendar_outbox_event_tests::{half_hour, update};
 use super::calendar_tests::NOW;
 use super::notes::{NoteKey, NoteStart};
 use super::notes_tests::{TEXT, event_id, note_id_of, refused, store_with_standup, today, write};
+use crate::calendar::change::ChangeScope;
+use crate::calendar::event::{EventChanges, TimesChange};
 use crate::calendar::model::RemoteEvent;
-use crate::ops::{CalendarNotesRequest, EventSpan, NoteBase};
+use crate::ops::{CalendarNotesRequest, EventSpan, NoteBase, RowToken};
 
 const HOUR: i64 = 3600;
 const HALF_HOUR: i64 = 1800;
+const DAY_SECONDS: i64 = 24 * HOUR;
 
 /// An event note as `notes_in` lists it: (note id, event id, copied start).
 type Line = (i64, Option<i64>, NoteStart);
@@ -204,4 +210,87 @@ fn day_notes_list_by_day_whatever_order_they_were_written() {
     let rows = store.notes_in(&two_days.checked().unwrap(), &[]).unwrap();
     let days: Vec<String> = rows.days.into_iter().map(|row| row.day).collect();
     assert_eq!(days, [today().to_string(), tomorrow.to_string()]);
+}
+
+/// `today()` and the day after it, in UTC.
+fn two_days() -> EventSpan {
+    let request = CalendarNotesRequest {
+        from: today().to_string(),
+        to: today().tomorrow().unwrap().tomorrow().unwrap().to_string(),
+        time_zone: "UTC".into(),
+    };
+    request.checked().unwrap()
+}
+
+/// The stand-up noted, then a queued move of it to the same time tomorrow: the store, the
+/// calendar, the note id, the event id, and the outbox row.
+fn noted_and_moved() -> (Store, i64, i64, i64, i64) {
+    let (mut store, primary, standup) = store_with_standup();
+    note_on(&mut store, primary, "standup");
+    let note = note_id_of(&store, standup);
+    let times = TimesChange {
+        before: half_hour(NOW),
+        after: half_hour(NOW + DAY_SECONDS),
+    };
+    let changes = EventChanges {
+        times: Some(times),
+        ..EventChanges::default()
+    };
+    let row = enqueue(
+        &mut store,
+        update("t1", ("standup", None), ChangeScope::One, changes),
+    );
+    (store, primary, note, standup, row)
+}
+
+/// A queued move takes the event's note to where the read shows the event: in a span of
+/// the new day alone, and at the new start in a span of both days.
+#[test]
+fn a_queued_move_takes_the_events_note_to_where_it_shows_in_either_span() {
+    let (store, primary, note, standup, _) = noted_and_moved();
+    let moved = (note, Some(standup), NoteStart::Timed(at(NOW + DAY_SECONDS)));
+    let tomorrow = day_span(today().tomorrow().unwrap());
+
+    let tomorrow_only = starts(&store, &tomorrow, &[primary]);
+    let both_days = starts(&store, &two_days(), &[primary]);
+
+    assert_eq!(tomorrow_only, [moved], "tomorrow alone");
+    assert_eq!(both_days, [moved], "today and tomorrow");
+}
+
+/// After the undo the note is at its stored start again, in a span of either day alone and in
+/// a span of both.
+#[test]
+fn undoing_a_queued_move_puts_the_note_back_at_its_stored_start() {
+    let (mut store, primary, note, standup, row) = noted_and_moved();
+    let rows = vec![RowToken {
+        row,
+        client_token: "t1".into(),
+    }];
+
+    let undone = outbox_write(&mut store, CalendarOutboxWrite::Undo { rows }, NOW + 1);
+
+    assert!(
+        matches!(undone, CalendarOutboxOutcome::Undone { .. }),
+        "{undone:?}"
+    );
+    let tomorrow = day_span(today().tomorrow().unwrap());
+    assert_eq!(starts(&store, &tomorrow, &[primary]), Vec::<Line>::new());
+    let stored = (note, Some(standup), NoteStart::Timed(at(NOW)));
+    assert_eq!(starts(&store, &day_span(today()), &[primary]), [stored]);
+    assert_eq!(starts(&store, &two_days(), &[primary]), [stored]);
+}
+
+/// Rows of events a read does not show stay as they are, so `rail calendar notes` keeps
+/// listing the note under the stored day while the move is queued.
+#[test]
+fn a_note_whose_event_a_queued_move_takes_out_of_the_span_keeps_its_stored_row() {
+    let (store, primary, note, standup, _) = noted_and_moved();
+
+    let today_only = starts(&store, &day_span(today()), &[primary]);
+
+    assert_eq!(
+        today_only,
+        [(note, Some(standup), NoteStart::Timed(at(NOW)))]
+    );
 }
