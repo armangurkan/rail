@@ -125,3 +125,70 @@ async fn a_try_cut_short_after_its_claim_still_takes_the_held_answer_as_its_own(
         "an earlier claim may have posted the note, so Graph's accept is taken as it"
     );
 }
+
+/// The tries of one read refused for a login: the first, then the one after its token refresh.
+const REFUSED_TRIES: u64 = 2;
+
+/// Fake Graph: the first read of `EVENT`'s answer is refused for a login on both its tries,
+/// then the read shows the user's answer as accepted; an accept is taken.
+async fn graph_refusing_a_login() -> MockServer {
+    let server = MockServer::start().await;
+    let event = format!("{ROOT}/me/events/{EVENT}");
+    Mock::given(method("GET"))
+        .and(path(event.clone()))
+        .respond_with(ResponseTemplate::new(StatusCode::UNAUTHORIZED))
+        .up_to_n_times(REFUSED_TRIES)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let accepted = json!({"responseStatus": {"response": "accepted"}, "responseRequested": true});
+    Mock::given(method("GET"))
+        .and(path(event.clone()))
+        .respond_with(ResponseTemplate::new(StatusCode::OK).set_body_json(accepted))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{event}/accept")))
+        .respond_with(ResponseTemplate::new(StatusCode::ACCEPTED))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The task's parts for the Microsoft 365 account, over Graph at `server`.
+fn graph_parts(rig: &Rig, server: &MockServer) -> CalendarParts {
+    let api = api_untimed(&format!("{}{ROOT}/", server.uri()));
+    let calendar = GraphCalendar::new(api.with_dialect(Dialect::GraphCalendar));
+    CalendarParts {
+        calendar: Arc::new(calendar),
+        ..rig.parts(AccountKind::M365)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_refused_for_a_login_sends_the_note_once_after_the_login() {
+    let server = graph_refusing_a_login().await;
+    let rig = Rig::new();
+    rig.seed(accept(rig.now()));
+    let mut board = Watch::new(&rig.h.board);
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn(CalendarTask::new(graph_parts(&rig, &server)).run(stopped));
+
+    board.until(0, |c| c.needs_auth).await;
+    let before_login = notes_posted(&server).await;
+    rig.h.wake.notify_one();
+    board.until(1, passed(1)).await;
+    stop.send(true).unwrap();
+    task.await.unwrap();
+
+    assert_eq!(
+        before_login,
+        Vec::<Value>::new(),
+        "a refused read posts nothing"
+    );
+    assert_eq!(
+        notes_posted(&server).await,
+        [json!({"sendResponse": true, "comment": NOTE})],
+        "the read sent nothing, so the note goes once after the login"
+    );
+}
