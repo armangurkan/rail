@@ -171,8 +171,19 @@ impl MailScreen {
             }
             _ => return None,
         };
+        Some(self.start_split_intent(action, intent))
+    }
+
+    /// The palette's split toggle, bound to the direction its entry showed.
+    pub(super) fn split_set_enabled(&mut self, enable: bool) -> Vec<Effect> {
+        let effects = self.start_split_intent(Action::SplitToggle, Intent::SetEnabled(enable));
+        self.yield_split_capture_to_ui();
+        effects
+    }
+
+    fn start_split_intent(&mut self, action: Action, intent: Intent) -> Vec<Effect> {
         if !self.split_action_available(action) || self.split_control_busy() {
-            return Some(Vec::new());
+            return Vec::new();
         }
         self.split.capture = None;
         if matches!(intent, Intent::Create(_) | Intent::Manage)
@@ -181,10 +192,10 @@ impl MailScreen {
         {
             let mut effects = self.open_split_manager(intent, snapshot);
             effects.extend(self.read_split_snapshot());
-            return Some(effects);
+            return effects;
         }
         self.split.intent = Some(intent);
-        Some(self.read_split_snapshot())
+        self.read_split_snapshot()
     }
 
     fn split_control_busy(&self) -> bool {
@@ -326,6 +337,13 @@ impl MailScreen {
             return Vec::new();
         };
         match intent {
+            // An Enable fixed while sorting looked off: it is on now. The reply handler would
+            // open the first-time setup wizard and clear `split_setup_recorded`
+            // (`split_enabled_reply`).
+            Intent::SetEnabled(true) if self.split_enabled() => {
+                self.status.notify("Split inboxes enabled.", self.tick);
+                Vec::new()
+            }
             Intent::SetEnabled(enabled) => self.split_send(
                 SplitCommand::Enable(SplitEnableRequest {
                     enabled,

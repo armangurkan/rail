@@ -26,6 +26,10 @@ const PALETTE_WIDTH: u16 = 70;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Action(Action),
+    /// `split_toggle` with the direction its entry showed when the palette opened: `true`
+    /// enables, `false` disables. A split list that lands while the palette is up must not
+    /// reverse what the user chose.
+    SplitEnable(bool),
     Errors,
     /// `:theme`: the colour scheme picker.
     Theme,
@@ -241,7 +245,12 @@ impl Palette {
         let entries = self.shown();
         if selected
             .and_then(|row| entries.get(row))
-            .is_some_and(|entry| entry.target == Target::Action(Action::SplitToggle))
+            .is_some_and(|entry| {
+                matches!(
+                    entry.target,
+                    Target::Action(Action::SplitToggle) | Target::SplitEnable(_)
+                )
+            })
         {
             // Leave room for the action itself, even in a short terminal.
             let available = usize::from(inner.height).saturating_sub(lines.len() + 1);

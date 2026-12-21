@@ -1,8 +1,10 @@
-//! Config-only List answers from an inactive daemon after a Ready list, with a choice waiting.
+//! Config-only List answers from an inactive daemon after a Ready list, with a choice waiting,
+//! and palette split toggles that a List landing while the palette is up must not reverse.
 
 use rail_core::splits::SplitViewRevision;
 
 use super::*;
+use crate::tui::modals::Modal;
 
 /// Accepts a Ready list at view revision 7, then chooses Jev setup settings, which stores the
 /// choice and sends a List. Returns the Ready list the inactive answers are built from.
@@ -111,5 +113,86 @@ async fn inactive_reply_during_a_notification_is_read_again() {
         !f.screen.split.snapshot_due,
         "no further reread is scheduled"
     );
+    f.stop().await;
+}
+
+/// Opens the palette and types `query`, which names the split toggle's entry.
+fn palette_showing(screen: &mut MailScreen, query: &str) {
+    drop(screen.act(Action::GlobalPalette));
+    for c in query.chars() {
+        drop(screen.update(Msg::Key(key(KeyCode::Char(c)))));
+    }
+    assert_first_entry(screen, query);
+}
+
+/// The open palette's first entry starts with `text`.
+fn assert_first_entry(screen: &MailScreen, text: &str) {
+    match &screen.modal {
+        Some(Modal::Palette(p)) => assert!(p.shown()[0].text.starts_with(text), "{text}"),
+        _ => panic!("palette"),
+    }
+}
+
+/// Whether an Enable request for `enabled` is out.
+fn enable_sent(screen: &MailScreen, enabled: bool) -> bool {
+    screen
+        .split
+        .pending
+        .values()
+        .any(|p| matches!(p, Pending::Enable(e) if *e == enabled))
+}
+
+#[tokio::test]
+async fn palette_enable_entry_never_disables_after_a_late_ready_list() {
+    let mut f = Fixture::new().await;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let mut ready = f.screen.split.snapshot.take().unwrap();
+    ready.feature_state = SplitFeatureState::Ready;
+    ready.view_revision.0 = 1;
+    palette_showing(&mut f.screen, "Enable split inboxes");
+    drop(f.screen.split_listed(ready.clone()));
+    assert_first_entry(&f.screen, "Enable split inboxes");
+    drop(f.screen.update(Msg::Key(key(KeyCode::Enter))));
+    drop(f.screen.split_listed(ready));
+    assert!(
+        !f.screen
+            .split
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::Enable(false))),
+        "Enable never disables"
+    );
+    assert!(
+        !f.screen
+            .split
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::Enable(_))),
+        "nothing is sent while sorting is on"
+    );
+    assert_eq!(f.screen.status.notice(), Some("Split inboxes enabled."));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn palette_disable_entry_keeps_its_direction() {
+    let mut f = Fixture::new().await;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let mut ready = f.screen.split.snapshot.clone().unwrap();
+    ready.feature_state = SplitFeatureState::Ready;
+    ready.view_revision.0 = 1;
+    drop(f.screen.split_listed(ready.clone()));
+    palette_showing(&mut f.screen, "Disable split inboxes");
+    let mut disabled = ready;
+    disabled.feature_state = SplitFeatureState::Disabled;
+    disabled.view_revision.0 = 0;
+    drop(f.screen.split_listed(disabled.clone()));
+    assert_first_entry(&f.screen, "Disable split inboxes");
+    drop(f.screen.update(Msg::Key(key(KeyCode::Enter))));
+    drop(f.screen.split_listed(disabled));
+    assert!(enable_sent(&f.screen, false), "Disable disables");
+    assert!(!enable_sent(&f.screen, true), "Disable never enables");
     f.stop().await;
 }

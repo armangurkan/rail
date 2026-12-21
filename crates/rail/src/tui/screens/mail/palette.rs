@@ -81,7 +81,11 @@ impl MailScreen {
                     _ => format!("{} {}", self.split_action_description(a), a.id()),
                 },
                 key: key(a),
-                target: Target::Action(a),
+                target: if a == Action::SplitToggle {
+                    Target::SplitEnable(!self.split_enabled())
+                } else {
+                    Target::Action(a)
+                },
             })
             .collect();
         if self.split_undo_available() {
