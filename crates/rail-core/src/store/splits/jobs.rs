@@ -680,6 +680,13 @@ pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> Stor
                 return Err(SplitStoreError::Conflict);
             }
         }
+        // A conversation that a local decision resolved has no job. Work out again whether it
+        // needs one, so a question that is pending again enters the queue.
+        if let Some(thread) = thread
+            && job(tx, thread.thread_id)?.is_none()
+        {
+            refresh_job(tx, thread.thread_id)?;
+        }
         let reset=tx.execute("UPDATE split_jobs SET state='queued',attempts=0,next_attempt_at=0,error_code=NULL,
             lease_id=NULL,lease_until=NULL,request_reserved=0 WHERE (state<>'leased' OR lease_until<=?2)
             AND (?1 IS NULL OR thread_id=?1)",params![thread.map(|thread|thread.thread_id),now])?;
