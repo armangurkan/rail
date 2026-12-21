@@ -70,7 +70,8 @@ pub struct StoredNote {
     pub summary: Option<String>,
 }
 
-/// Where a noted event starts, as the note's copy has it.
+/// Where a noted event starts: as the note's copy has it, or, on a row of a span whose read shows
+/// the event, where it shows it, a queued move included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteStart {
     Timed(Timestamp),

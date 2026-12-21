@@ -22,7 +22,8 @@ const HOUR: i64 = 3600;
 const HALF_HOUR: i64 = 1800;
 const DAY_SECONDS: i64 = 24 * HOUR;
 
-/// An event note as `notes_in` lists it: (note id, event id, copied start).
+/// An event note as `notes_in` lists it: (note id, event id, start). The start is where the span
+/// shows the event, a queued move included, when it shows it there, else the copied start.
 type Line = (i64, Option<i64>, NoteStart);
 
 /// `day` as a span of one day, in UTC.
@@ -35,7 +36,8 @@ fn day_span(day: Date) -> EventSpan {
     request.checked().unwrap()
 }
 
-/// The event notes `notes_in` gives over `span`: (note id, event id, copied start).
+/// The event notes `notes_in` gives over `span`: (note id, event id, start), the start as `Line`
+/// has it.
 fn starts(store: &Store, span: &EventSpan, readable: &[i64]) -> Vec<(i64, Option<i64>, NoteStart)> {
     let rows = store.notes_in(span, readable).unwrap();
     let line = |row: super::notes::EventNoteRow| (row.note_id, row.event_id, row.start);
