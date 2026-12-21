@@ -53,8 +53,10 @@ pub struct StoredInvitation {
     /// whose organizer stands verified, or any when this one's does not (`replaced_by`).
     pub outdated: bool,
     /// Gmail: a newer cancellation for the same UID and occurrence from the same organizer
-    /// covers it, under `replaced_by`'s rule: one whose organizer stands verified does, and any
-    /// does when this one's does not. Microsoft 365 has no UID here, so never.
+    /// covers it, as does one with a higher sequence that names no occurrence (it cancels the
+    /// whole series, RFC 5546 §3.2.5), under `replaced_by`'s rule: one whose organizer stands
+    /// verified does, and any does when this one's does not. Microsoft 365 has no UID here, so
+    /// never.
     pub cancelled_later: bool,
     /// The answer recorded on the invitation, and how it was given.
     pub answered: Option<(Answer, AnsweredBy)>,
@@ -120,9 +122,10 @@ pub struct InvitationWindow {
 /// occurrence leaves the series' invitation standing), from the same organizer: the UID and
 /// the organizer are the email's text, so the last column lists each such newer request's or
 /// cancellation's message id, vouched domains and method, and `StoredInvitation::replaced_by`
-/// decides. Newer is a higher sequence, then a later arrival. One lookup per key, so each
-/// starts from its own index (`invitations_by_uid`, `invitations_by_event`) rather than the
-/// account's mail.
+/// decides. Newer is a higher sequence, then a later arrival. A cancellation that names no
+/// occurrence cancels the whole series, so it is listed for an occurrence too, but only with a
+/// higher sequence. One lookup per key, so each starts from its own index
+/// (`invitations_by_uid`, `invitations_by_event`) rather than the account's mail.
 pub(super) const INVITATION_SELECT: &str = "SELECT i.message_id, m.account_id, a.kind, a.address,
     m.remote_id, t.remote_id, m.message_id, m.subject, m.internal_date, i.method, i.ical_uid,
     i.sequence, i.recurrence_id, i.recurring, i.organizer, i.attendee, i.summary, i.starts_at,
@@ -137,7 +140,9 @@ pub(super) const INVITATION_SELECT: &str = "SELECT i.message_id, m.account_id, a
     i.answer, i.answered_by, m.vouched_domains,
     (SELECT json_group_array(json_array(nm.id, nm.vouched_domains, n.method))
       FROM invitations n JOIN messages nm ON nm.id = n.message_id
-      WHERE n.ical_uid = i.ical_uid AND n.recurrence_id IS i.recurrence_id
+      WHERE n.ical_uid = i.ical_uid
+        AND (n.recurrence_id IS i.recurrence_id
+          OR (n.recurrence_id IS NULL AND n.method = 'cancel' AND n.sequence > i.sequence))
         AND n.organizer IS i.organizer AND nm.account_id = m.account_id AND n.message_id <> i.message_id
         AND n.method IN ('request', 'cancel')
         AND (n.sequence > i.sequence
@@ -244,15 +249,17 @@ fn read_vouched_column(r: &Row<'_>) -> rusqlite::Result<Vec<String>> {
     Ok(vouched(message, json))
 }
 
-/// A newer message for the same UID and occurrence from the same organizer, as column 27
-/// lists it: its vouched domains, and whether it cancels the meeting.
+/// A newer message for the same UID and occurrence (or a cancellation of the whole series)
+/// from the same organizer, as column 27 lists it: its vouched domains, and whether it cancels
+/// the meeting.
 struct Newer {
     vouched: Vec<String>,
     cancels: bool,
 }
 
 /// Column 27: each newer request or cancellation with the same UID, occurrence and organizer,
-/// its vouched domains read as `read_vouched_column` reads the row's own.
+/// and each cancellation of the whole series with a higher sequence, its vouched domains read
+/// as `read_vouched_column` reads the row's own.
 fn read_newer(r: &Row<'_>) -> rusqlite::Result<Vec<Newer>> {
     let json: String = r.get(27)?;
     let newer: Vec<(i64, Option<String>, String)> =

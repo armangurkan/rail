@@ -291,6 +291,76 @@ async fn a_request_after_the_cancellation_leaves_the_original_refused_as_outdate
     assert!(rows(&r, work).is_empty());
 }
 
+/// The answer to work's request `g1` for one occurrence, at sequence `occurrence`, after `g2`
+/// cancelled the whole meeting (no occurrence named) at sequence `series`; the receiving
+/// server vouched for the organizer of the messages `vouched` (an SQL condition on
+/// `messages`) selects. What came back, the messages of the rows queued, and the request's.
+async fn answered_after_a_series_cancellation(
+    occurrence: i32,
+    series: i32,
+    vouched: &str,
+) -> (Came, Vec<Option<i64>>, i64) {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let one = Invite {
+            sequence: occurrence,
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            recurring: true,
+            ..REQUEST
+        };
+        let request = m.invite("g1", one);
+        let whole = Invite {
+            method: "cancel",
+            sequence: series,
+            recurring: true,
+            ..REQUEST
+        };
+        m.invite("g2", whole);
+        m.sql(&format!(
+            "UPDATE messages SET vouched_domains = '[\"example.com\"]' WHERE {vouched};"
+        ));
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued = rows(&r, work).iter().map(|row| row.message_id).collect();
+    (came, queued, request)
+}
+
+/// RFC 5546 §3.2.5: a cancellation that names no occurrence cancels the whole repeating
+/// meeting, so a verified one with a higher sequence covers a request for one occurrence.
+#[tokio::test]
+async fn a_newer_verified_cancellation_of_the_whole_series_refuses_an_occurrences_request() {
+    let (came, queued, _) = answered_after_a_series_cancellation(1, 2, "1 = 1").await;
+
+    let refused = Came::Refused(ErrorCode::InvalidInput, CANCELLED.into());
+    assert_eq!((came, queued), (refused, Vec::new()));
+}
+
+/// A cancellation of the whole series with a lower sequence came before the occurrence's
+/// request, so it leaves that request answerable.
+#[tokio::test]
+async fn an_older_cancellation_of_the_whole_series_leaves_an_occurrences_request_answerable() {
+    let (came, queued, request) = answered_after_a_series_cancellation(2, 1, "1 = 1").await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
+/// A cancellation of the whole series whose organizer the receiving server did not vouch for
+/// leaves a verified request for one occurrence answerable, as for the same occurrence.
+#[tokio::test]
+async fn an_unverified_cancellation_of_the_whole_series_leaves_a_verified_occurrence_answerable() {
+    let (came, queued, request) =
+        answered_after_a_series_cancellation(1, 2, "remote_id = 'g1'").await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
 /// The store gives a deleted message's number to the next message: an answer chosen from
 /// the message that held it (by its provider id and account) is refused, and nothing is
 /// queued for the invitation now under that number.
