@@ -9,6 +9,7 @@ mod board_tests;
 mod change_tests;
 mod delete_tests;
 mod replace_tests;
+mod replay_tests;
 mod size_tests;
 
 use std::sync::Arc;

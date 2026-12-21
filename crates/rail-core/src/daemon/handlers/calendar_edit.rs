@@ -11,7 +11,7 @@
 mod rows;
 mod targets;
 
-use rows::{change_row, new_event, update_row};
+use rows::{change_row, made_before, new_event, update_row};
 use targets::{edited, new_in, row_calendar, visible_row};
 
 use super::calendar_edit_checks::{checked_create, checked_delete, checked_update, taken};
@@ -97,7 +97,8 @@ pub(super) async fn change(
 
 /// What a write queues.
 enum Planned {
-    /// A row is already queued with the request's token: its answer.
+    /// A row is already queued with the request's token, or sync stored the event the
+    /// request's first try made (`made_before`): the answer.
     Known(RowToken),
     /// `new`, in place of the row `replaces` names when given, for an account of `kind`.
     Queue {
@@ -117,6 +118,13 @@ fn plan_create(
         return Ok(known);
     }
     let target = new_in(&config, &store, request.calendar, request.replaces.as_ref())?;
+    if let Some(event) = made_before(&store, &target, request)? {
+        let client_token = request.client_token.clone();
+        return Ok(Planned::Known(RowToken {
+            row: event,
+            client_token,
+        }));
+    }
     let (draft, zone) = checked_create(&target, request)?;
     let new = new_event(&target, (draft, zone), request, now);
     Ok(Planned::Queue {

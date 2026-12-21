@@ -35,8 +35,12 @@ use crate::paths::{Paths, canonical_dir, create_private_dir};
 /// when the row's token matches, so a second run changes nothing more; `calendar.respond` finds
 /// the rows a first try queued by their tokens and answers them again. `calendar.create`,
 /// `calendar.update` and `calendar.delete` are token-keyed, so a replay answers the row the
-/// first try made; `calendar.change` only reads; and `calendar.note.set` (equal text answers
-/// `Saved`) finds its own text stored after a save that landed.
+/// first try made. A `calendar.create` without `replaces` sent again after its row left the
+/// outbox is answered with the event its first try made when the store holds it (Google).
+/// Otherwise it is queued again under that try's create key, which Microsoft 365 refuses to
+/// reuse while it still recognises the `transactionId`; `calendar.change` only reads; and
+/// `calendar.note.set` (equal text answers `Saved`) finds its own text stored after a save that
+/// landed.
 const RETRY_SAFE: [&str; 45] = [
     names::STATUS,
     names::ACCOUNTS_LIST,

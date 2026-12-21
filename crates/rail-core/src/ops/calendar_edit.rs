@@ -96,7 +96,9 @@ pub struct CalendarDeleteRequest {
     pub client_token: String,
 }
 
-/// What a write queued: the row, with the token `calendar.undo` must name.
+/// What a write queued: the row, with the token `calendar.undo` must name. A new event sent
+/// again after sync stored the event its first try made names that event (`EventSummary::id`)
+/// instead; nothing was queued.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CalendarWriteResponse {
     pub row: RowToken,
