@@ -346,6 +346,47 @@ fn a_removed_calendar_takes_its_sent_rows_and_leaves_the_rest() {
     assert!(exists(&store, team), "a calendar the list keeps");
 }
 
+/// The deletion was claimed while `team` was listed, and the provider answered it after `team`
+/// left the list: no re-read of `team` will come, so the next list write clears it.
+#[test]
+fn a_deletion_sent_after_its_calendar_left_goes_at_the_next_list() {
+    let (mut store, _) = store_with_two_calendars();
+    let deletion = enqueue(
+        &mut store,
+        NewCalendarWrite {
+            change: CalendarChange::Delete,
+            calendar_remote: "team".into(),
+            ..answer("t1", "e1", None)
+        },
+    );
+    assert_eq!(claimed_id(&mut store, NOW), Some(deletion));
+    write_calendars(&mut store, 1, vec![calendar("primary", "Work")]);
+    write(
+        &mut store,
+        CalendarOutboxWrite::Sent {
+            id: deletion,
+            found: None,
+        },
+        NOW,
+    );
+    let pending = enqueue(&mut store, answer("t2", "e2", None));
+    write_calendars(&mut store, 1, vec![calendar("primary", "Work")]);
+    assert!(
+        !exists(&store, deletion),
+        "the deletion sent after its calendar left goes with the next list"
+    );
+    assert!(exists(&store, pending), "an unsent row is the sender's");
+}
+
+/// A kept calendar's sent row still clears by its re-read, not by the list.
+#[test]
+fn a_sent_row_on_a_calendar_the_list_keeps_waits_for_its_reread() {
+    let (mut store, _) = store_with_two_calendars();
+    let id = sent(&mut store, 1, "t1", "e1");
+    write_calendars(&mut store, 1, vec![calendar("primary", "Work")]);
+    assert_eq!(column::<String>(&store, id, "state"), "sent");
+}
+
 /// A row sending when the calendar went off may have reached the provider; it is not known to
 /// be sent, so it counts as dropped.
 #[test]
