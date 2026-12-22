@@ -38,15 +38,16 @@ fn a_conversation_is_read_through_its_own_messages_not_through_the_accounts() {
 }
 
 /// The anchor is the first sender. Of two messages in the same second, the lower id is the first.
+/// The provider's own milliseconds give the other order here, and with them the index does.
 #[test]
 fn the_lower_id_gives_the_anchor_when_two_oldest_messages_have_the_same_second() {
     let (conn, _) = fixture();
     let thread = thread_ref(&conn, 1).unwrap().unwrap();
-    for (id, from) in [
-        (301, "second@elsewhere.test"),
-        (300, "first@elsewhere.test"),
+    for (id, internal, from) in [
+        (301, 1_600_000_000_100, "second@elsewhere.test"),
+        (300, 1_600_000_000_900, "first@elsewhere.test"),
     ] {
-        add_message(&conn, id, 1_600_000_000, 1_600_000_000_000, from);
+        add_message(&conn, id, 1_600_000_000, internal, from);
     }
     let anchor = find_anchor(&conn, &thread).unwrap().unwrap();
     assert_eq!(anchor.address, "first@elsewhere.test");
