@@ -965,8 +965,7 @@ again: when another change is queued or sent, or when a sync ends.
   its own. An answer in Microsoft 365, to an event in its calendar or from mail, gets the first too
   when no try got as far as sending it (Rail could not read the event, or for an answer from mail
   the invitation's message, first, or Microsoft 365 refused the login) and the daemon did not stop
-  during a try. In Google, an answer from mail that you gave before Rail had the event gets the
-  second after any try. A retry gives any of them 7 more days.
+  during a try. A retry gives any of them 7 more days.
 
 When a change fails, the Calendar screen's key bar says so
 (`Not sent: your answer to "Budget sync". Google Calendar refused the request (HTTP 403)`), the
