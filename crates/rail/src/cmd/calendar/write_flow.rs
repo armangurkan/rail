@@ -258,3 +258,7 @@ mod file_tests;
 #[cfg(test)]
 #[path = "write_signal_tests.rs"]
 mod signal_tests;
+
+#[cfg(test)]
+#[path = "write_stale_tests.rs"]
+mod stale_tests;

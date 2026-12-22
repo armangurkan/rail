@@ -463,6 +463,8 @@ mod nav_tests;
 #[cfg(test)]
 mod new_event_context_tests;
 #[cfg(test)]
+mod new_event_daemon_tests;
+#[cfg(test)]
 mod new_event_ends_tests;
 #[cfg(test)]
 mod new_event_snapshot_tests;
