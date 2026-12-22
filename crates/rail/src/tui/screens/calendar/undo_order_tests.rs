@@ -3,7 +3,8 @@
 //! `z` on that later action, and a deletion whose reply comes after a later answer leaves `z` on
 //! the answer and offers no `z` itself. `z` waits for an answer still out only while no
 //! later deletion or note save is out. A `z` that waited takes that answer back once queued,
-//! spends a record older than it and leaves a newer one, and says `undoing…` again then.
+//! spends a record older than it and leaves a newer one, and says `undoing…` again then; an
+//! older deletion's reply after that offers no `z`.
 //! An older answer queued after a newer one that was not queued, or after a kept note's
 //! removal, leaves nothing for `z`.
 
@@ -402,4 +403,34 @@ async fn a_kept_notes_removal_while_an_answer_is_out_leaves_nothing_for_z() {
     assert_eq!(flow.notice(), Some("Nothing to undo."));
     assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
     assert_eq!(flow.fake.note_sets().len(), 2, "z sent no note save");
+}
+
+/// Retro review's deletion out, then an answer out, and `z` waits for the answer and takes it
+/// back. The deletion is older, so its reply after that offers no `z`, and the next `z` has
+/// nothing to undo.
+#[tokio::test]
+async fn an_older_deletions_reply_after_the_answer_z_waited_for_offers_no_z() {
+    let mut flow = friday().await;
+    flow.fake.set_event(budget_detail(retro()));
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('x')).await;
+    let deletion = flow.screen.update(Msg::Key(key(KeyCode::Char('y'))));
+    flow.press(KeyCode::Char('K')).await;
+    assert_eq!(flow.screen.choice.id, Some(BUDGET));
+    flow.press(KeyCode::Char('y')).await;
+    let answer = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+
+    settle(&mut flow.screen, answer).await;
+    settle(&mut flow.screen, deletion).await;
+
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\""));
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: answer_token(&flow),
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
 }
