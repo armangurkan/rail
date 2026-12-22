@@ -2,8 +2,10 @@
 //! End written at the same instants, and every other line, continuations and the description
 //! included, left as written.
 
+use rail_core::ops::EventTimes;
+
 use super::FileMode;
-use super::changes::retimed;
+use super::changes::{draft, retimed};
 use super::tests::ctx;
 
 const NEW_YORK: &str = "America/New_York";
@@ -112,4 +114,24 @@ fn a_header_written_with_a_space_before_its_colon_is_moved() {
 
     let moved = "Title: Lunch\nStart: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n";
     assert_eq!(opened(queued), moved);
+}
+
+/// A known limit: a time in the hour the clocks go back is written as its wall time, which a
+/// save reads as the earlier of the two, as it reads any such time. 04:30 in New York is
+/// 01:30 PST in Los Angeles, and saved it is 01:30 PDT, an hour earlier.
+#[test]
+fn a_time_in_the_hour_the_clocks_go_back_reads_back_an_hour_earlier() {
+    let queued = "Title: Late\nStart: 2030-11-03 04:30\nEnd: 2030-11-03 05:00\n";
+
+    let moved = opened(queued);
+
+    let written = "Title: Late\nStart: 2030-11-03 01:30\nEnd: 2030-11-03 02:00\n";
+    assert_eq!(moved, written);
+    let saved = draft(&moved, &ctx(FileMode::Create)).map(|draft| draft.times);
+    // 01:30 PDT, then 05:00 in New York (02:00 PST); 04:30 in New York is 1_919_928_600.
+    let earlier = EventTimes::Timed {
+        starts_at: 1_919_925_000,
+        ends_at: 1_919_930_400,
+    };
+    assert_eq!(saved, Ok(earlier));
 }
