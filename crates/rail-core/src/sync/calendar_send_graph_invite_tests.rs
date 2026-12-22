@@ -1,6 +1,7 @@
 //! An answer with a note to an invitation in mail that names no stored event, sent through Graph
 //! by the calendar task, when Graph already holds that answer (given in Outlook, say): a try that
-//! failed at a read before the post sent nothing, so the next try posts the note.
+//! failed at a read before the post sent nothing, so the next try posts the note; a try whose post
+//! may have reached Graph is not posted again.
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -108,6 +109,17 @@ async fn refuse_reads(server: &MockServer, at: String, status: StatusCode, times
         .await;
 }
 
+/// The first `times` accepts answered with `status`, ahead of their usual answer.
+async fn refuse_posts(server: &MockServer, status: StatusCode, times: u64) {
+    Mock::given(method("POST"))
+        .and(path(format!("{}/accept", event_path())))
+        .respond_with(ResponseTemplate::new(status))
+        .up_to_n_times(times)
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_read_of_the_invitations_message_sends_the_note_on_the_next_try() {
     let server = graph_with_the_invitation().await;
@@ -198,5 +210,29 @@ async fn a_message_read_refused_for_a_login_releases_the_row_unclaimed_and_sends
         (released.state, released.inflight_at),
         (CalendarOutboxState::Pending, None),
         "the refused login released the row without its claim"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accept_from_mail_whose_post_may_have_reached_graph_is_not_posted_again() {
+    let server = graph_with_the_invitation().await;
+    refuse_posts(&server, StatusCode::SERVICE_UNAVAILABLE, 1).await;
+    let rig = Rig::new();
+    let id = rig.seed(accept_from_mail(rig.now()));
+
+    turn(&rig, &server, 1).await;
+    tokio::time::sleep(retry_delay(1)).await;
+    turn(&rig, &server, 2).await;
+
+    assert_eq!(
+        notes_posted(&server).await,
+        [noted()],
+        "the post may have reached Graph, so the next try takes Graph's accept as it"
+    );
+    let row = rig.row(id).unwrap();
+    assert_eq!(
+        row.state,
+        CalendarOutboxState::Sent,
+        "the next try ran and took Graph's accept as its own: {row:?}"
     );
 }

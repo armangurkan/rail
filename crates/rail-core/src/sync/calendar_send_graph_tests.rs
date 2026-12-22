@@ -1,6 +1,7 @@
 //! An answer with a note sent through Graph by the calendar task: a try whose read of Graph's
 //! answer failed, or whose post Graph refused, sent nothing, so the next try posts the note; a
-//! try cut short after a claim still takes Graph's answer as its own.
+//! try cut short after a claim, or whose post may have reached Graph, still takes Graph's answer
+//! as its own.
 
 use std::sync::Arc;
 
@@ -268,5 +269,28 @@ async fn a_post_refused_for_a_login_sends_the_note_after_the_login() {
         notes_posted(&server).await,
         [noted(), noted(), noted()],
         "Graph took neither, so the note goes after the login"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_accept_whose_post_may_have_reached_graph_is_not_posted_again() {
+    let server = graph_refusing_the_post(StatusCode::SERVICE_UNAVAILABLE, 1).await;
+    let rig = Rig::new();
+    let id = rig.seed(accept(rig.now()));
+
+    turn(&rig, &server, 1).await;
+    tokio::time::sleep(retry_delay(1)).await;
+    turn(&rig, &server, 2).await;
+
+    assert_eq!(
+        notes_posted(&server).await,
+        [noted()],
+        "the post may have reached Graph, so the next try takes Graph's accept as it"
+    );
+    let row = rig.row(id).unwrap();
+    assert_eq!(
+        row.state,
+        CalendarOutboxState::Sent,
+        "the next try ran and took Graph's accept as its own: {row:?}"
     );
 }
