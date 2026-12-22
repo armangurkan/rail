@@ -196,18 +196,19 @@ fn save_enabled(
 /// second run finishes the job. The delete goes through the writer: whatever the stopped
 /// calendar task had queued there runs first, so none of it lands after the delete. Changes
 /// planned while the calendar was on are queued before the flag goes off (`calendar_gate`),
-/// so the delete takes them too.
+/// so the delete takes them too. The gate closes only under the config lock: a disable that
+/// waits for that lock holds up no change.
 pub(super) async fn disable(
     call: Call,
     request: CalendarDisableRequest,
 ) -> Result<CalendarDisableResponse, OpError> {
     let ctx = call.ctx.clone();
     let who = request.account;
-    // Every change already planned is queued first, and none starts until the flag is off.
-    let gate = ctx.calendar_gate.clone().write_owned().await;
     let (name, address) = ctx
         .write_locked(move |ctx| {
-            let _gate = gate;
+            // Every change already planned is queued first, and none starts until the flag is
+            // off.
+            let _gate = ctx.calendar_gate.blocking_write();
             turn_off(ctx, &who)
         })
         .await?;

@@ -59,7 +59,7 @@ pub struct DaemonContext {
     /// `calendar.respond` from their plan to their queue write, and alone by
     /// `calendar.disable` while it writes the calendar off: a change planned while the
     /// calendar was on is queued before the flag goes, so the disable's forget deletes it.
-    pub(crate) calendar_gate: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) calendar_gate: tokio::sync::RwLock<()>,
     /// Tests hold a save at its start to prove a disconnect cannot stop it.
     #[cfg(any(test, feature = "test-gates"))]
     pub save_gate: Arc<SaveGate>,
@@ -192,7 +192,7 @@ impl DaemonContext {
             config_lock: Mutex::new(()),
             pending: PendingTable::default(),
             inline_refreshes: InlineRefreshes::default(),
-            calendar_gate: Arc::new(tokio::sync::RwLock::new(())),
+            calendar_gate: tokio::sync::RwLock::new(()),
             #[cfg(any(test, feature = "test-gates"))]
             save_gate: Arc::new(SaveGate::default()),
             #[cfg(any(test, feature = "test-gates"))]

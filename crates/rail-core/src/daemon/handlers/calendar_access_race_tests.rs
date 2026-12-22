@@ -19,6 +19,7 @@ use crate::calendar::event::{EventChanges, TextChange};
 use crate::calendar::model::{Answer, CalendarWindow};
 use crate::config::load;
 use crate::daemon::context::SaveGate;
+use crate::daemon::splits_runtime::SplitRuntime;
 use crate::daemon::{Connector, DaemonClient, ServeConfig};
 use crate::ops::op::CalendarUpdate;
 use crate::ops::{
@@ -35,6 +36,12 @@ use crate::test_support::{daemon_context, start_daemon};
 /// ends first, and with the gate it waits.
 const DISABLE_WAIT: Duration = Duration::from_secs(2);
 
+/// Time for a request to reach the calendar gate and wait there.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// How long a test waits for what must happen: only broken code uses it up.
+const PATIENCE: Duration = Duration::from_secs(10);
+
 /// A daemon whose calendar changes stop at `gate` between their plan and their queue write.
 struct Gated {
     _tmp: tempfile::TempDir,
@@ -42,6 +49,7 @@ struct Gated {
     client: DaemonClient,
     _daemon: tokio::task::JoinHandle<Result<(), OpError>>,
     gate: Arc<SaveGate>,
+    splits: Arc<SplitRuntime>,
     account_id: i64,
     calendar_id: i64,
     standup: i64,
@@ -103,6 +111,7 @@ async fn gated() -> Gated {
     let (ctx, _urls) = daemon_context(&paths);
     let gate = ctx.queue_gate.clone();
     gate.armed.store(true, Ordering::SeqCst);
+    let splits = ctx.splits.clone();
     let daemon = start_daemon(ctx, ServeConfig::default()).await;
     let client = Connector::new(paths.clone(), Arc::new(|| Ok(())))
         .connect()
@@ -114,6 +123,7 @@ async fn gated() -> Gated {
         client,
         _daemon: daemon,
         gate,
+        splits,
         account_id: seeded.account_id,
         calendar_id: seeded.calendar_id,
         standup: seeded.standup,
@@ -271,4 +281,63 @@ async fn a_create_after_a_disable_is_refused_and_queues_nothing() {
         0,
         "a refused create queues nothing"
     );
+}
+
+/// A create that comes while a disable waits for one already planned waits behind it. Planned
+/// before the flag is off, it would queue its row after the disable deleted the rest.
+#[tokio::test]
+async fn a_create_that_comes_while_a_disable_waits_is_not_left_queued() {
+    let h = gated().await;
+    let creating = |token: &str| {
+        let (client, request) = (h.client.clone(), create_request(h.calendar_id, token));
+        tokio::spawn(async move { create(&client, &request).await })
+    };
+    let first = creating("t1");
+    tokio::time::timeout(PATIENCE, h.gate.reached.notified())
+        .await
+        .expect("the first create reached its queue write");
+    let client = h.client.clone();
+    let mut off = tokio::spawn(async move { disable(&client).await });
+    tokio::time::sleep(SETTLE).await;
+    let second = creating("t2");
+    tokio::time::sleep(SETTLE).await;
+
+    h.gate.release.notify_one();
+    let early = tokio::time::timeout(DISABLE_WAIT, &mut off).await;
+    // A second create that was planned stands at its queue write: let it go too.
+    h.gate.release.notify_one();
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    if early.is_err() {
+        off.await.unwrap();
+    }
+
+    assert!(first.is_ok(), "{first:?}");
+    let left = rows_of(&h.paths, h.account_id);
+    assert_eq!(left, 0, "nothing stays queued; the second: {second:?}");
+}
+
+/// Every config write waits its turn, behind split setup for one. A disable that waits for it
+/// holds up no calendar change: a create goes on, and the disable then drops it with the rest.
+#[tokio::test]
+async fn a_disable_that_waits_to_write_the_config_holds_up_no_change() {
+    let h = gated().await;
+    h.gate.armed.store(false, Ordering::SeqCst);
+    let turn = h.splits.editing.lock().await;
+    let epoch = h.splits.control_epoch();
+    let client = h.client.clone();
+    let off = tokio::spawn(async move { disable(&client).await });
+    // The config write closes the split gate first: from then on the disable waits for its turn.
+    tokio::time::timeout(PATIENCE, h.splits.epoch_changed(epoch))
+        .await
+        .expect("the disable reached the config write");
+
+    let request = create_request(h.calendar_id, "t1");
+    let created = tokio::time::timeout(PATIENCE, create(&h.client, &request)).await;
+    drop(turn);
+    let answer = off.await.unwrap();
+
+    let created = created.expect("the create does not wait for the disable");
+    assert!(created.is_ok(), "{created:?}");
+    assert_eq!(answer.dropped, 1, "the disable drops the change");
+    assert_eq!(rows_of(&h.paths, h.account_id), 0, "nothing stays queued");
 }
