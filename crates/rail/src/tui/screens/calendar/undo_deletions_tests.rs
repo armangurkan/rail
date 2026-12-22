@@ -252,6 +252,25 @@ async fn a_second_z_goes_on_waiting_for_the_answer_the_first_one_waits_for() {
     assert_eq!(flow.notice(), Some("deleted \"Retro review\" · z undoes"));
 }
 
+/// `z` waits for an answer out, and Retro review's deletion is queued before the answer: its reply
+/// offers `z`, which takes the deletion back. The answer goes back too once it is queued.
+#[tokio::test]
+async fn a_second_z_takes_back_a_deletion_queued_since_the_first_one() {
+    let mut flow = friday().await;
+    let answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    let deletion = deletion_out(&mut flow, retro()).await;
+    settle(&mut flow.screen, deletion).await;
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\" · z undoes"));
+
+    flow.press(KeyCode::Char('z')).await;
+    settle(&mut flow.screen, answer).await;
+
+    let [deleted] = flow.fake.delete_requests().try_into().unwrap();
+    let taken = [deleted.client_token, answer_token(&flow)].map(|token| vec![queued(token)]);
+    assert_eq!(flow.fake.undo_requests(), taken);
+}
+
 /// A note is saved, `z` waits for a later answer, Retro review's deletion is sent, and `z` comes
 /// again: the note save is older than the answer `z` waits for, so the note stays.
 #[tokio::test]
