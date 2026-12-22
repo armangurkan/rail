@@ -443,3 +443,40 @@ fn a_create_failed_gone_stays_gone_through_its_retry_and_a_restart() {
     );
     assert_eq!(landed(&store, id).as_deref(), Some("gone"));
 }
+
+fn refused_again(store: &mut Store, id: i64) {
+    claimed(store, id, SETTLED);
+    fail(store, id, refused(), false, SETTLED);
+}
+
+fn given_up(store: &mut Store, id: i64) {
+    one_attempt_left(store, id);
+    claimed(store, id, SETTLED);
+    fail(store, id, busy(SETTLED + MINUTE), false, SETTLED);
+}
+
+fn expired(store: &mut Store, _: i64) {
+    assert_eq!(claimed_id(store, SETTLED + WEEK), None, "it expires");
+}
+
+/// No retry sends a new event again that was seen deleted or moved. So the row says that however
+/// it fails later: the words of the later failure would promise that a retry sends it.
+#[test]
+fn a_gone_create_that_fails_again_keeps_the_gone_words() {
+    for fails_again in [refused_again, given_up, expired] as [fn(&mut Store, i64); 3] {
+        let (mut store, id) = queued_create();
+        claimed(&mut store, id, NOW);
+        let gone = Failure::Permanent(CREATE_GONE.into());
+        fail(&mut store, id, gone, true, SETTLED);
+        let retry = CalendarOutboxWrite::Retry {
+            id,
+            client_token: "t1".into(),
+        };
+        write(&mut store, retry, SETTLED);
+
+        fails_again(&mut store, id);
+
+        assert_eq!(column::<String>(&store, id, "state"), "failed");
+        assert_eq!(column::<String>(&store, id, "last_error"), CREATE_GONE);
+    }
+}

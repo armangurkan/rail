@@ -59,8 +59,8 @@ pub enum CalendarOutboxWrite {
     /// In the next two writes, `doubt` says the try ended without Rail learning whether the
     /// provider made a new event: a create row is then marked in doubt (`landed`), at the
     /// write's time. Nothing marks any other kind, and nothing clears the mark. A create that
-    /// fails with `CREATE_GONE` is marked `landed = 'gone'`, which no later write turns back to
-    /// `'maybe'`.
+    /// fails with `CREATE_GONE` is marked `landed = 'gone'`: no later write turns that back to
+    /// `'maybe'`, and the row keeps that error however it fails later.
     Sent { id: i64, found: Option<String> },
     Fail {
         id: i64,
@@ -383,8 +383,10 @@ fn fail(
 }
 
 /// Every move to `failed` comes here: the row takes `attempts` and `error`, and a create the
-/// doubt at `doubt_at` when given. Past `MAX_FAILED_WRITES` the account's oldest other failed
-/// rows go; the row that just failed stays, so the user always sees the latest failure.
+/// doubt at `doubt_at` when given. A create seen gone before (`landed = 'gone'`) takes
+/// `CREATE_GONE` in place of `error`: no retry sends it, and the words of any other failure say
+/// that one does. Past `MAX_FAILED_WRITES` the account's oldest other failed rows go; the row
+/// that just failed stays, so the user always sees the latest failure.
 fn to_failed(
     tx: &Transaction,
     row: &CalendarOutboxRow,
@@ -394,11 +396,12 @@ fn to_failed(
 ) -> Result<(), StoreError> {
     tx.execute(
         &format!(
-            "UPDATE calendar_outbox SET state = 'failed', attempts = ?2, last_error = ?3, {}
+            "UPDATE calendar_outbox SET state = 'failed', attempts = ?2,
+               last_error = CASE WHEN landed IS 'gone' THEN ?5 ELSE ?3 END, {}
              WHERE id = ?1",
             doubt_columns(4)
         ),
-        params![row.id, attempts, error, doubt_at],
+        params![row.id, attempts, error, doubt_at, CREATE_GONE],
     )?;
     // A new event an earlier try made and the provider showed deleted or moved since:
     // every later try looks again and sends nothing (`calendar_create_gone`).
