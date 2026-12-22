@@ -13,7 +13,7 @@ use rail_core::calendar::model::Response;
 use rail_core::config::AccountKind;
 use rail_core::ops::{
     CalendarChangeResponse, EventSummary, OpError, PROVISIONAL, RowToken, SENT_OR_SENDING,
-    WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
+    Untrusted, WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
 };
 
 use super::choice_tests::pass_completes;
@@ -25,7 +25,7 @@ use super::new_event_ends_tests::left_after_dropping;
 use super::new_event_tests::{Flow, Requests};
 use super::writes_tests::open_errors;
 use crate::tui::app::{Effect, Msg};
-use crate::tui::data::FakeEventWrite;
+use crate::tui::data::{FakeEventWrite, FakeRead};
 use crate::tui::event_file::FileMode;
 use crate::tui::event_file::changes::reopen;
 use crate::tui::screen::Screen;
@@ -345,6 +345,63 @@ async fn a_chosen_new_event_clears_quietly_when_the_real_event_arrives() {
 
     assert_eq!(flow.screen.choice.id, None);
     assert_eq!(flow.notice(), None);
+}
+
+/// How many `calendar.events` reads the fake was sent.
+fn range_reads(flow: &Flow) -> usize {
+    let reads = flow.fake.reads.lock().unwrap();
+    reads
+        .iter()
+        .filter(|read| matches!(read, FakeRead::Events { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_waiting_new_event_saved_in_its_place_reads_the_range_again() {
+    let mut flow = new_event_chosen().await;
+    editor_edits(&flow, to_room_5);
+    flow.press(KeyCode::Char('e')).await;
+    let before = range_reads(&flow);
+
+    flow.press(KeyCode::Char('y')).await;
+
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.replaces, Some(row(NEW_ROW)));
+    assert_eq!(
+        range_reads(&flow),
+        before + 1,
+        "the queue's count stays, so the screen reads the range again"
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_new_event_saved_again_draws_its_new_title_and_the_next_e_uses_its_row() {
+    let mut flow = new_event_chosen().await;
+    editor_edits(&flow, |text| {
+        text.replace("Title: Budget sync", "Title: Budget review")
+    });
+    flow.press(KeyCode::Char('e')).await;
+    let queued = mark(QUEUED_ROW, WriteKind::Create, WriteState::Queued);
+    let replacement = EventSummary {
+        id: -QUEUED_ROW,
+        summary: Untrusted::new("Budget review".into()),
+        write: Some(queued.clone()),
+        ..budget()
+    };
+    flow.fake.set_events(vec![replacement], false);
+
+    flow.press(KeyCode::Char('y')).await;
+
+    let drawn: Vec<_> = (flow.screen.drawn_events().iter())
+        .map(|event| (event.id, event.summary.get().as_str(), event.write.clone()))
+        .collect();
+    assert_eq!(drawn, [(-QUEUED_ROW, "Budget review", Some(queued))]);
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('e')).await;
+    let next = FakeEventWrite::Change {
+        row: row(QUEUED_ROW),
+    };
+    assert_eq!(flow.fake.event_writes().last(), Some(&next));
 }
 
 #[tokio::test]
