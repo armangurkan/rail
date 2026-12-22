@@ -170,8 +170,9 @@ impl CalendarScreen {
     }
 
     /// The daemon's statuses and its link, as the mail screen gets them; a calendar pass that
-    /// completed, or a change in the changes waiting to be sent, reads the shown range again,
-    /// and a status asks for the waiting changes while a failed one may not be listed.
+    /// completed, an account's calendar status going away, or a change in the changes waiting
+    /// to be sent, reads the shown range again, and a status asks for the waiting changes while
+    /// a failed one may not be listed.
     pub fn daemon(&mut self, event: &DaemonEvent) -> Vec<Effect> {
         let status = match event {
             DaemonEvent::Connected(statuses) => {

@@ -3,8 +3,9 @@
 //! days. Reads go out only while
 //! there is a grid: the body is `Events` and the daemon is connected. Any other `Body` and a lost
 //! daemon read nothing, and the grid's coming (or return) reads. A read is also sent when the
-//! shown range changes, when an account's calendar pass completes while the grid is shown (a
-//! pass while hidden marks the reads stale, and the next showing reads), and on the first
+//! shown range changes; when an account's calendar pass completes, or an account's calendar
+//! status goes away, or this screen's disable is answered, while the grid is shown (while it is
+//! hidden, each of these marks the reads stale, and the next showing reads); and on the first
 //! showing. One counter numbers these requests, and an answer to any but the newest request of
 //! its kind is dropped. The range never depends on the terminal size, so a resize reads no
 //! range. Each range read also reads the chosen event again (`choice.rs`, which numbers its
@@ -75,8 +76,9 @@ pub(super) struct Reads {
     /// Each account's `passes_completed` as last seen; an account not seen yet counts 0.
     passes: BTreeMap<String, u64>,
     shown: bool,
-    /// The grid's reads are current. False until the first read, after a pass completes,
-    /// and whenever the grid goes: the next time it is up and shown, it reads.
+    /// The grid's reads are current. False until the first read, after a pass completes, after
+    /// an account's calendar status goes away or this screen's disable is answered, and
+    /// whenever the grid goes: the next time it is up and shown, it reads.
     fresh: bool,
 }
 
@@ -144,7 +146,7 @@ impl CalendarScreen {
                     let before = self.reads.passes.insert(account.name.clone(), now);
                     rose |= before.unwrap_or(0) < now;
                 }
-                // The calendar went off: its events leave the grid.
+                // No calendar status now (turned off, or not up yet): read again once.
                 None => rose |= self.reads.passes.remove(&account.name).is_some(),
             }
         }

@@ -1,6 +1,7 @@
 //! The grid's reads against the scripted daemon: what the first showing reads, a read per
-//! range change and none within a range, a stale answer dropped, a pass or a change in the
-//! changes waiting to be sent re-reading when shown and marking stale when hidden, the failure,
+//! range change and none within a range, a stale answer dropped, a pass, an account's calendar
+//! status going away or a change in the changes waiting to be sent re-reading when shown and
+//! marking stale when hidden, this screen's disable answer re-reading on its own, the failure,
 //! truncated and empty answers, a zone with no IANA name reading nothing, and no read without a
 //! grid (any other `Body`, a lost daemon) until the grid comes.
 
