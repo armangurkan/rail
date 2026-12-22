@@ -816,12 +816,14 @@ What the inspector's marks mean (see [The inspector](#the-inspector)):
 - `Your changes: not sent, see :errors` and `Deletion: not sent, see :errors`: it failed; `:errors`
   lists it with its reason.
 
-Only a failed change, or a new event still waiting, opens again with its saved text, with `e` on
-its event or on its entry in `:errors`, and only those saves take the old one's place. `:errors`
-offers `e` only for a change the daemon can open again. Before the calendars are read, that `e`
-says `Rail is still reading your calendars; try again in a moment.` as `e` does, and without the
-time zone's name it says `Rail can't tell your time zone's name.` A new event Rail could not confirm (a try ended without an
-answer; see [Editing a failed change again](#editing-a-failed-change-again)) reads
+Only a failed change, or a new event still waiting, opens again with its saved text (see
+[A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
+elsewhere), with `e` on its event or on its entry in `:errors`, and only those saves take the old
+one's place. `:errors` offers `e` only for a change the daemon can open again. Before the
+calendars are read, that `e` says `Rail is still reading your calendars; try again in a moment.`
+as `e` does, and without the time zone's name it says `Rail can't tell your time zone's name.` A
+new event Rail could not confirm (a try ended without an answer; see
+[Editing a failed change again](#editing-a-failed-change-again)) reads
 `Rail could not tell whether Google Calendar added it.` and offers only `Enter`, which looks for
 the event first and sends it again only if the calendar does not have it. One an earlier try
 added, deleted or moved in the calendar since, offers `Enter` to check again. Such an event is
