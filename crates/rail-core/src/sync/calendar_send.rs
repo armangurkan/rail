@@ -284,11 +284,11 @@ impl CalendarTask {
 
     /// Send `row`'s `(answer, comment, notify)`. A row whose earlier claim is recorded
     /// (`inflight_at`) may have reached the provider before, so it asks the provider to
-    /// check first. A try that reached nothing (`NotSent`) gives back the claim it made once its
-    /// outcome is recorded (`Unclaimed`), so it does not make the next try a repeat. An answer to
-    /// the invitation in mail `invitation` that names no event goes to the provider's answer for
-    /// one; any other answer goes to its event. Both routes say whether the provider may hold a
-    /// failed try (`unsent`).
+    /// check first. A try that reached nothing (`NotSent`) gives back a claim it made itself once
+    /// its outcome is recorded (`Unclaimed`), so it does not make the next try a repeat; the claim
+    /// of an earlier try stays. An answer to the invitation in mail `invitation` that names no
+    /// event goes to the provider's answer for one; any other answer goes to its event. Both
+    /// routes say whether the provider may hold a failed try (`unsent`).
     async fn send_answer(
         &self,
         row: &CalendarOutboxRow,

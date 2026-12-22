@@ -361,7 +361,7 @@ async fn an_unverified_cancellation_of_the_whole_series_leaves_a_verified_occurr
     assert_eq!(queued, vec![Some(request)]);
 }
 
-/// What an answer came to: `Ok` when it was queued (whatever the row's id), else the outcome.
+/// What an answer came to: `Ok` when it queued one row (whatever its id), else the outcome.
 fn queued_or(came: Came) -> Result<(), Came> {
     match came {
         Came::Queued(_) => Ok(()),
