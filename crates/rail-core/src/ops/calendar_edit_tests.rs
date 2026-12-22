@@ -136,6 +136,7 @@ fn answer_with_text() -> CalendarChangeResponse {
         scope: WriteScope::One,
         text: Some(TEXT.into()),
         changes: None,
+        zone: None,
     }
 }
 
@@ -148,6 +149,7 @@ fn answer_with_changes() -> CalendarChangeResponse {
         scope: WriteScope::Series,
         text: None,
         changes: Some(changes()),
+        zone: None,
     }
 }
 

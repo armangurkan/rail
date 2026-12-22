@@ -126,6 +126,10 @@ pub struct CalendarChangeResponse {
     pub text: Option<String>,
     /// A change's fields, each with the value the event showed.
     pub changes: Option<EventChanges>,
+    /// A new event's zone (an IANA name) its file was read in when it was queued; none for a
+    /// change, whose times are instants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
 }
 
 /// A field of a stored event that a read may have cut, so the event file holds only its
@@ -351,6 +355,7 @@ impl fmt::Debug for CalendarChangeResponse {
             .field("scope", &self.scope)
             .field("text_len", &self.text.as_ref().map(String::len))
             .field("changes", &self.changes)
+            .field("zone", &self.zone)
             .finish()
     }
 }

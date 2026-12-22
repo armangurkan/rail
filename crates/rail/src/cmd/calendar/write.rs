@@ -23,7 +23,7 @@ use super::write_review::read_capped;
 use crate::cmd::account::{escaped, report};
 use crate::cmd::confirm::require_terminal;
 use crate::cmd::text::escape_field;
-use crate::tui::event_file::changes::{draft, reopen};
+use crate::tui::event_file::changes::{draft, reopen, retimed};
 use crate::tui::event_file::disk::too_long;
 use crate::tui::event_file::template::{NEW_EVENT_MINUTES, default_start, template};
 use crate::tui::event_file::{FileContext, FileError, FileMode, render};
@@ -128,6 +128,10 @@ impl<D: Daemon> Session<'_, D> {
             (WriteKind::Create, _, Some(text), _) => {
                 let calendar = self.calendar(change.calendar).await?;
                 let context = self.context(&calendar, FileMode::Create)?;
+                let text = match change.zone.as_deref() {
+                    Some(queued) => retimed(&text, queued, &context),
+                    None => text,
+                };
                 let purpose = Purpose::Create { calendar, replaces };
                 self.open(&format!("change-{row}-{pid}"), text, context, purpose)
                     .await

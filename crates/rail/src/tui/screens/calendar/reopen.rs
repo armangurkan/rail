@@ -15,7 +15,7 @@ use super::frame::NO_ZONE_NAME;
 use super::new_event::UNREAD;
 use crate::tui::app::Effect;
 use crate::tui::event_file::FileMode;
-use crate::tui::event_file::changes::reopen;
+use crate::tui::event_file::changes::{reopen, retimed};
 
 /// How a refused or failed `calendar.change` starts.
 const OPEN_FAILED: &str = "Could not open the change";
@@ -80,7 +80,9 @@ impl CalendarScreen {
             }
         };
         match (change.kind, change.event, change.text.clone()) {
-            (WriteKind::Create, _, Some(text)) => self.reopen_create(row, change.calendar, text),
+            (WriteKind::Create, _, Some(text)) => {
+                self.reopen_create(row, change.calendar, text, change.zone.as_deref())
+            }
             (WriteKind::Update, Some(event), _) => {
                 self.read_event(event, Next::Reopen { row, change })
             }
@@ -92,11 +94,21 @@ impl CalendarScreen {
         }
     }
 
-    /// A waiting new event's saved `text`, opened again in create mode; its save takes the
-    /// place of the queued `row`.
-    fn reopen_create(&mut self, row: RowToken, calendar: i64, text: String) -> Vec<Effect> {
+    /// A waiting new event's saved `text`, opened again in create mode, its times written in the
+    /// screen's zone when it was queued in another; its save takes the place of the queued `row`.
+    fn reopen_create(
+        &mut self,
+        row: RowToken,
+        calendar: i64,
+        text: String,
+        zone: Option<&str>,
+    ) -> Vec<Effect> {
         let Some((calendar, context)) = self.file_context(calendar, FileMode::Create) else {
             return self.not_held();
+        };
+        let text = match zone {
+            Some(queued) => retimed(&text, queued, &context),
+            None => text,
         };
         let key = format!("change-{}-{}", row.row, std::process::id());
         let purpose = Purpose::Create {

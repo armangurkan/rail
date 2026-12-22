@@ -2,6 +2,7 @@
 //! event or a change whose answer would not fit a reply is refused before it is queued, and
 //! the largest that is kept reads back within a frame.
 
+use super::super::calendar_read_tests::LOS_ANGELES;
 use super::super::reply_budget::REPLY_BUDGET_BYTES;
 use super::{create, create_request, draft, organized, rows, work_with};
 use crate::calendar::event::{EventChanges, Guest, TextChange};
@@ -34,6 +35,7 @@ fn answer_overhead(calendar: i64) -> usize {
         scope: WriteScope::One,
         text: Some(String::new()),
         changes: None,
+        zone: Some(LOS_ANGELES.into()),
     };
     serde_json::to_vec(&answer).unwrap().len()
 }

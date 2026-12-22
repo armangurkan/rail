@@ -11,11 +11,12 @@ use rail_core::ops::{
 };
 
 use super::guests::{GuestEdits, added_guest, guest_edits, with_guests};
-use super::values::event_times;
+use super::values::{event_times, file_times};
 use super::{
-    FileContext, FileError, FileMode, FileTime, NEEDS_TIMES, Outcome, ParsedFile, parse, render,
-    render_with,
+    FileContext, FileError, FileMode, FileTime, Header, NEEDS_TIMES, Outcome, ParsedFile, line,
+    parse, render, render_with,
 };
+use crate::tui::screens::compose::file::plain_line_ends;
 
 /// An address in both lists that Rail cannot quote, because mail would not take it as written.
 const IN_BOTH: &str = "An address is in Guests and Optional; keep it in one.";
@@ -341,6 +342,63 @@ fn when(times: &EventTimes) -> EventWhen {
             end_date,
         },
     }
+}
+
+/// `text`, a new event's file whose times were read in `queued` (an IANA name), with its Start
+/// and End written again in `ctx.zone`, so each names the instant it did. A file of whole days,
+/// one already in `ctx.zone`, and one whose times do not read come back as they are.
+#[must_use]
+pub fn retimed(text: &str, queued: &str, ctx: &FileContext) -> String {
+    if queued == ctx.zone {
+        return text.to_string();
+    }
+    let file = parse(text, ctx, false).ok();
+    let moved = (file.and_then(|file| Some((file.start?, file.end?))))
+        .filter(|(start, end)| !start.is_day() && !end.is_day())
+        .and_then(|(start, end)| event_times(start, end, queued).ok())
+        .and_then(|times| file_times(&when(&times), &ctx.zone));
+    match moved {
+        Some((start, end)) => with_times(text, start, end),
+        None => text.to_string(),
+    }
+}
+
+/// `text` with plain line ends and its Start and End header lines written as `start` and `end`.
+/// In the head, a line led by a space or a tab is a continuation, as `header_fields` reads it: one
+/// after a moved header is dropped, any other is copied, and none is matched as a header. Every
+/// other line, the description included, is copied as written.
+fn with_times(text: &str, start: FileTime, end: FileTime) -> String {
+    let text = plain_line_ends(text);
+    let mut out = String::with_capacity(text.len());
+    let (mut in_head, mut dropping) = (true, false);
+    for row in text.split_inclusive('\n') {
+        let bare = row.trim_end_matches('\n');
+        in_head &= !bare.is_empty();
+        let continuation = in_head && bare.starts_with([' ', '\t']);
+        if !in_head || continuation {
+            if !(continuation && dropping) {
+                out.push_str(row);
+            }
+            continue;
+        }
+        let header = bare
+            .split_once(':')
+            .and_then(|(name, _)| Header::named(name.trim()));
+        let value = match header {
+            Some(Header::Start) => Some(start),
+            Some(Header::End) => Some(end),
+            _ => None,
+        };
+        dropping = value.is_some();
+        match (header, value) {
+            (Some(header), Some(value)) => {
+                out.push_str(&line(header, &value.to_string()));
+                out.push_str(&row[bare.len()..]);
+            }
+            _ => out.push_str(row),
+        }
+    }
+    out
 }
 
 /// The new event a create file describes, checked by every rule a new event follows.

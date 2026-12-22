@@ -181,10 +181,12 @@ fn given_back(paths: &Paths, token: &RowToken) -> Result<CalendarChangeResponse,
     let (row, account) = visible_row(&config, &store, token)?;
     let calendar = row_calendar(&store, &row)?;
     taken(&row, EditBy::Change, account)?;
-    let (text, changes) = match &row.change {
-        Some(CalendarChange::Create { text, .. }) => (Some(text.clone()), None),
-        Some(CalendarChange::Update { changes, .. }) => (None, Some(changes.clone())),
-        Some(CalendarChange::Respond { .. } | CalendarChange::Delete) | None => (None, None),
+    let (text, changes, zone) = match &row.change {
+        Some(CalendarChange::Create { text, zone, .. }) => {
+            (Some(text.clone()), None, Some(zone.clone()))
+        }
+        Some(CalendarChange::Update { changes, .. }) => (None, Some(changes.clone()), None),
+        Some(CalendarChange::Respond { .. } | CalendarChange::Delete) | None => (None, None, None),
     };
     Ok(CalendarChangeResponse {
         kind: row.kind.into(),
@@ -194,6 +196,7 @@ fn given_back(paths: &Paths, token: &RowToken) -> Result<CalendarChangeResponse,
         scope: row.scope.into(),
         text,
         changes,
+        zone,
     })
 }
 

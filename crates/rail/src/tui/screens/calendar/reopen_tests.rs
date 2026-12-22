@@ -12,8 +12,8 @@ use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
 use rail_core::config::AccountKind;
 use rail_core::ops::{
-    CalendarChangeResponse, EventSummary, OpError, PROVISIONAL, RowToken, SENT_OR_SENDING,
-    Untrusted, WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
+    CalendarChangeResponse, EventSummary, EventTimes, OpError, PROVISIONAL, RowToken,
+    SENT_OR_SENDING, Untrusted, WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
 };
 
 use super::choice_tests::pass_completes;
@@ -77,6 +77,7 @@ pub(super) fn new_change() -> CalendarChangeResponse {
         scope: WriteScope::One,
         text: Some(SAVED_TEXT.into()),
         changes: None,
+        zone: None,
     }
 }
 
@@ -99,6 +100,7 @@ pub(super) fn failed_change() -> CalendarChangeResponse {
         scope: WriteScope::Series,
         text: None,
         changes: Some(room_5()),
+        zone: None,
     }
 }
 
@@ -152,6 +154,48 @@ async fn e_on_a_waiting_new_event_opens_its_saved_text_and_saves_it_in_its_place
         client_token: request.client_token,
     };
     assert_eq!(flow.fake.undo_requests(), [vec![queued]]);
+}
+
+/// Unix seconds of `zoned`, a wall time with its zone (`2025-10-10T15:30[America/New_York]`).
+fn at(zoned: &str) -> i64 {
+    zoned
+        .parse::<jiff::ZonedDateTime>()
+        .unwrap()
+        .timestamp()
+        .as_second()
+}
+
+/// A waiting new event queued in New York opens in the screen's zone (UTC) at the same
+/// instants, so a save that changes only its title sends them.
+#[tokio::test]
+async fn a_waiting_new_event_queued_in_another_zone_opens_at_its_own_instants() {
+    let mut flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
+    let seen = editor_edits(&flow, |text| {
+        text.replace("Title: Budget sync", "Title: Budget review")
+    });
+
+    flow.press(KeyCode::Char('e')).await;
+    flow.press(KeyCode::Char('y')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    let times = "Start: 2025-10-10 19:30\nEnd: 2025-10-10 20:00\n";
+    assert!(opened[0].1.contains(times), "{}", opened[0].1);
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    let sent = EventTimes::Timed {
+        starts_at: at("2025-10-10T15:30[America/New_York]"),
+        ends_at: at("2025-10-10T16:00[America/New_York]"),
+    };
+    assert_eq!(request.draft.times, sent);
 }
 
 #[tokio::test]

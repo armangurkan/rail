@@ -62,6 +62,7 @@ pub(crate) fn change(
         scope,
         text,
         changes,
+        zone: None,
     };
     serde_json::to_value(answer).unwrap()
 }
@@ -109,6 +110,40 @@ async fn edit_change_of_a_waiting_new_event_opens_its_text_and_takes_its_place()
         (Some(2), Some(false))
     );
     assert_eq!(ran.left, Some(0));
+}
+
+/// A waiting new event queued in New York opens in the session's zone (Los Angeles) at the
+/// same instants, so a save that changes only its title keeps them.
+#[tokio::test]
+async fn edit_change_of_a_new_event_queued_in_another_zone_keeps_its_instants() {
+    let mut answer = change(WriteKind::Create, None, Some(LUNCH), None);
+    answer["zone"] = json!("America/New_York");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]))
+        .then("calendar.create", queued(16));
+    let mut opened = String::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        opened = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, opened.replace("Title: Lunch", "Title: Lunch at noon")).unwrap();
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "y\n", &mut editor).await;
+
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        daemon.request("calendar.create")["draft"]["times"]["starts_at"].as_i64(),
+        Some(1_894_035_600)
+    );
+    assert!(
+        opened.contains("Start: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n"),
+        "{opened}"
+    );
 }
 
 #[tokio::test]
