@@ -118,6 +118,10 @@ pub enum InvitationStart {
 pub struct InvitationSummary {
     /// The message's store id, which `RespondTarget::Invitation` names.
     pub message: i64,
+    /// The provider's id of that message, which `RespondTarget::Invitation` names to bind an
+    /// answer to it.
+    #[serde(default)]
+    pub message_remote: String,
     /// The account's name in `config.toml`.
     pub account: String,
     /// The invitation's summary, else the message's subject.
@@ -179,6 +183,7 @@ impl fmt::Debug for InvitationSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InvitationSummary")
             .field("message", &self.message)
+            .field("message_remote", &self.message_remote)
             .field("account", &self.account)
             .field("summary_len", &self.summary.get().len())
             .field("has_organizer", &self.organizer.is_some())

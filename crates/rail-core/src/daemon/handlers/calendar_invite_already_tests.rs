@@ -1,16 +1,19 @@
 //! When `calendar.respond` finds that an invitation in mail already has the answer, through a
 //! real daemon: a live row for its message or its stored event first, then the answer recorded
-//! on it, then the stored event's own response; and what a second try of a request answers.
+//! on it (one recorded through the calendar gives way to a different answer the stored event
+//! shows), then the stored event's own response; and what a second try of a request answers.
 
 use super::calendar_invite_tests::{
     Came, Invited, Mail, UID, WORK_ADDRESS, answer, budget, came, invited, primary, rows, weekly,
     work,
 };
 use crate::calendar::change::{CalendarChange, ChangeScope};
-use crate::calendar::model::{Answer, RemoteEvent, Response};
-use crate::ops::CalendarRespondRequest;
+use crate::calendar::model::{Answer, EventStatus, RemoteEvent, Response};
+use crate::ops::{AnsweredBy, CalendarRespondRequest, InvitationAnswer};
 use crate::store::Store;
-use crate::store::calendar_outbox::{CalendarOutboxOutcome, CalendarOutboxWrite, NewCalendarWrite};
+use crate::store::calendar_outbox::{
+    CLEAR_AFTER_REREADS, CalendarOutboxOutcome, CalendarOutboxWrite, NewCalendarWrite,
+};
 use crate::store::invitation_answer_tests::reply;
 use crate::store::invitation_read_tests::{Invite, REQUEST};
 use crate::store::outbox::Failure;
@@ -106,6 +109,75 @@ fn recorded(m: &Mail, message: i64, answer: &str) {
         "UPDATE invitations SET answer = '{answer}', answered_by = 'mail', answered_at = 1
            WHERE message_id = {message}"
     ));
+}
+
+/// Record `answer` on the invitation in message `message`, as given through the calendar.
+fn recorded_through_calendar(m: &Mail, message: i64, answer: &str) {
+    m.sql(&format!(
+        "UPDATE invitations SET answer = '{answer}', answered_by = 'calendar', answered_at = 1
+           WHERE message_id = {message}"
+    ));
+}
+
+/// The account `work`, holding `events` on its primary calendar and the message `g1` inviting
+/// to them, recurring or not, whose acceptance was recorded through the calendar; the message.
+fn accepted_through_calendar(
+    events: Vec<RemoteEvent>,
+    recurring: bool,
+) -> impl FnOnce(&mut Mail) -> i64 {
+    move |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), events);
+        let invite = Invite {
+            recurring,
+            ..REQUEST
+        };
+        let message = m.invite("g1", invite);
+        recorded_through_calendar(m, message, "accepted");
+        message
+    }
+}
+
+/// `event`, holding `my_response`.
+fn holding(event: RemoteEvent, my_response: Response) -> RemoteEvent {
+    RemoteEvent {
+        my_response,
+        ..event
+    }
+}
+
+/// Queue `answer` to the invitation in message `message` (`g1`) for its stored event `e1`, as
+/// the calendar route queues it, and mark it sent: the answer is recorded through the calendar.
+fn sent_through_calendar(m: &mut Mail, work: i64, message: i64, answer: Answer) {
+    let event = (m.event_id("e1"), "e1", None);
+    let new = NewCalendarWrite {
+        message_id: Some(message),
+        change: CalendarChange::Respond {
+            answer,
+            comment: None,
+            notify: true,
+            invitation: Some(reply("g1")),
+        },
+        ..to_event(work, event, ChangeScope::One, answer)
+    };
+    let row = m.enqueue(new);
+    m.outbox(CalendarOutboxWrite::Claim { account_id: work });
+    m.outbox(CalendarOutboxWrite::Sent {
+        id: row,
+        found: None,
+    });
+}
+
+/// The answer the reader's thread read shows for the invitation in message `message`.
+fn shown_answer(r: &Invited, message: i64) -> InvitationAnswer {
+    let store = Store::open_reader(&r.paths.db_file()).unwrap();
+    let query = "SELECT thread_id FROM messages WHERE id = ?1";
+    let thread = store.conn().query_row(query, [message], |row| row.get(0));
+    let detail = store.thread_detail(thread.unwrap()).unwrap();
+    let messages = detail.expect("a stored thread").messages;
+    let read = messages.into_iter().find(|read| read.id == message);
+    let invitation = read.and_then(|read| read.invitation);
+    invitation.expect("the message's invitation").answer
 }
 
 /// What `answers`, given in turn, come back as.
@@ -311,4 +383,209 @@ async fn a_row_for_a_deleted_message_with_the_same_id_does_not_answer_the_invita
     let came = given(&r, message, &[Answer::Accepted]).await;
 
     assert!(queued(&came[0]), "{came:?}");
+}
+
+/// Accepted from mail through the calendar, then declined from the calendar, each cleared by a
+/// re-read: the decline the stored event shows replaces the acceptance recorded on the
+/// invitation, so accepting again from mail is sent.
+#[tokio::test]
+async fn a_later_decline_from_the_calendar_replaces_an_acceptance_recorded_through_it() {
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), vec![budget("e1")]);
+        let message = m.invite("g1", REQUEST);
+        let event = (m.event_id("e1"), "e1", None);
+        let accept = NewCalendarWrite {
+            message_id: Some(message),
+            change: CalendarChange::Respond {
+                answer: Answer::Accepted,
+                comment: None,
+                notify: true,
+                invitation: Some(reply("g1")),
+            },
+            ..to_event(work, event, ChangeScope::One, Answer::Accepted)
+        };
+        let row = m.enqueue(accept);
+        m.outbox(CalendarOutboxWrite::Claim { account_id: work });
+        m.outbox(CalendarOutboxWrite::Sent {
+            id: row,
+            found: None,
+        });
+        let accepted = RemoteEvent {
+            my_response: Response::Accepted,
+            ..budget("e1")
+        };
+        m.calendar(work, primary(WORK_ADDRESS), vec![accepted]);
+        let row = m.enqueue(to_event(work, event, ChangeScope::One, Answer::Declined));
+        m.outbox(CalendarOutboxWrite::Claim { account_id: work });
+        m.outbox(CalendarOutboxWrite::Sent {
+            id: row,
+            found: None,
+        });
+        let declined = RemoteEvent {
+            my_response: Response::Declined,
+            ..budget("e1")
+        };
+        m.calendar(work, primary(WORK_ADDRESS), vec![declined]);
+        (work, message)
+    })
+    .await;
+    let store = Store::open_reader(&r.paths.db_file()).unwrap();
+    let stored = store.invitation(message).unwrap().unwrap();
+    assert_eq!(
+        stored.answered,
+        Some((Answer::Accepted, AnsweredBy::Calendar))
+    );
+    assert!(rows(&r, work).is_empty(), "both answers left the queue");
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert!(queued(&came[0]), "{came:?}");
+}
+
+/// An answer recorded by mail stands: the calendar may never show it.
+#[tokio::test]
+async fn an_answer_recorded_by_mail_stands_over_the_stored_events_response() {
+    let declined = RemoteEvent {
+        my_response: Response::Declined,
+        ..budget("e1")
+    };
+    let seed = invited_to(declined, |m, _, message| recorded(m, message, "accepted"));
+    let (r, (_, message)) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert_eq!(came[0], Came::Already);
+}
+
+/// The series of a recurring invitation, every occurrence declined, replaces the acceptance
+/// recorded through the calendar.
+#[tokio::test]
+async fn a_series_declined_from_the_calendar_replaces_an_acceptance_recorded_through_it() {
+    let occurrences = vec![
+        holding(weekly("w1", 0), Response::Declined),
+        holding(weekly("w2", 1), Response::Declined),
+    ];
+    let seed = accepted_through_calendar(occurrences, true);
+    let (r, message) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert!(queued(&came[0]), "{came:?}");
+}
+
+/// Once every occurrence shows the decline, the series has that answer: declining again from
+/// mail is already given.
+#[tokio::test]
+async fn a_series_declined_from_the_calendar_already_has_a_repeated_decline() {
+    let occurrences = vec![
+        holding(weekly("w1", 0), Response::Declined),
+        holding(weekly("w2", 1), Response::Declined),
+    ];
+    let seed = accepted_through_calendar(occurrences, true);
+    let (r, message) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Declined]).await;
+
+    assert_eq!(came[0], Came::Already);
+}
+
+/// Occurrences that hold different answers say nothing of the series: the record stands.
+#[tokio::test]
+async fn a_series_whose_occurrences_hold_different_answers_keeps_the_answer_recorded() {
+    let occurrences = vec![
+        holding(weekly("w1", 0), Response::Declined),
+        holding(weekly("w2", 1), Response::Accepted),
+    ];
+    let seed = accepted_through_calendar(occurrences, true);
+    let (r, message) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert_eq!(came[0], Came::Already);
+}
+
+/// A cancelled occurrence does not take place, so its response does not speak for the series.
+#[tokio::test]
+async fn a_cancelled_occurrence_leaves_the_series_answer_to_those_that_take_place() {
+    let cancelled = RemoteEvent {
+        status: EventStatus::Cancelled,
+        ..weekly("w2", 1)
+    };
+    let occurrences = vec![holding(weekly("w1", 0), Response::Declined), cancelled];
+    let seed = accepted_through_calendar(occurrences, true);
+    let (r, message) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert!(queued(&came[0]), "{came:?}");
+}
+
+/// An invitation to one event reads that event's response alone, even when it is an
+/// occurrence of a series whose other occurrences hold another.
+#[tokio::test]
+async fn an_invitation_to_one_event_reads_that_event_not_its_series() {
+    let occurrences = vec![
+        holding(weekly("w1", 0), Response::Declined),
+        holding(weekly("w2", 1), Response::Accepted),
+    ];
+    let seed = accepted_through_calendar(occurrences, false);
+    let (r, message) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert!(queued(&came[0]), "{came:?}");
+}
+
+/// A stored copy that holds no answer may predate the answer sent: a re-read clears a sent row
+/// after `CLEAR_AFTER_REREADS` re-reads whether or not the copy shows it. The record stands.
+#[tokio::test]
+async fn a_stored_event_still_waiting_leaves_the_answer_recorded_through_the_calendar() {
+    let seed = invited_to(budget("e1"), |m, _, message| {
+        recorded_through_calendar(m, message, "accepted");
+    });
+    let (r, (_, message)) = invited(&[work()], seed).await;
+
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert_eq!(came[0], Came::Already);
+}
+
+/// Declined before, then accepted from mail through the calendar, and the stored copy never
+/// shows the acceptance: the re-reads clear the sent row after `CLEAR_AFTER_REREADS` with the
+/// decline still there. That decline is the confirmed answer and replaces the acceptance
+/// recorded, so the reader shows it and accepting again is sent, not already given.
+#[tokio::test]
+async fn an_acceptance_the_stored_event_never_shows_yields_to_the_decline_it_held_before() {
+    let declined = holding(budget("e1"), Response::Declined);
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), vec![declined.clone()]);
+        let message = m.invite("g1", REQUEST);
+        sent_through_calendar(m, work, message, Answer::Accepted);
+        for _ in 0..CLEAR_AFTER_REREADS {
+            m.calendar(work, primary(WORK_ADDRESS), vec![declined.clone()]);
+        }
+        (work, message)
+    })
+    .await;
+    let store = Store::open_reader(&r.paths.db_file()).unwrap();
+    let stored = store.invitation(message).unwrap().unwrap();
+    assert_eq!(
+        stored.answered,
+        Some((Answer::Accepted, AnsweredBy::Calendar))
+    );
+    assert!(
+        rows(&r, work).is_empty(),
+        "the re-reads cleared the sent row"
+    );
+    let decline_shown = InvitationAnswer::Answered {
+        answer: Answer::Declined,
+        by: AnsweredBy::Calendar,
+    };
+
+    let shown = shown_answer(&r, message);
+    let came = given(&r, message, &[Answer::Accepted]).await;
+
+    assert_eq!((shown, queued(&came[0])), (decline_shown, true), "{came:?}");
 }

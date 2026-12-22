@@ -6,7 +6,7 @@
 use super::calendar_read::{chosen, open};
 use super::calendar_respond::{event_start, not_before};
 use crate::calendar::change::{CalendarChange, ChangeScope, InvitationReply};
-use crate::calendar::invitation::{InviteMethod, InviteStart};
+use crate::calendar::invitation::{InviteMethod, InviteStart, OUTDATED};
 use crate::config::{AccountConfig, AccountKind, Config};
 use crate::ops::{CalendarRespondRequest, EventSummary, OpError, new_message_id, respond_refusal};
 use crate::paths::Paths;
@@ -18,19 +18,32 @@ use crate::store::invitations::StoredInvitation;
 /// The refusal of `series` on an answer to an invitation.
 const SETS_ITS_OWN_SCOPE: &str = "An invitation sets its own scope; answer it without --series.";
 const CANCELLED: &str = "This event was cancelled.";
-const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
+
+/// What a front end names of the invitation it answers: the message by its store id,
+/// `series` as asked, and, to bind the answer to the message it chose, that message's
+/// provider id and the name `config.toml` gives its account.
+#[derive(Clone, Copy)]
+pub(super) struct Chosen<'a> {
+    pub(super) message: i64,
+    pub(super) series: bool,
+    pub(super) message_remote: Option<&'a str>,
+    pub(super) account: Option<&'a str>,
+}
 
 /// The row an answer to the invitation in message `message` queues, after its checks in
-/// their order: `series` refused; the invitation readable; a cancellation, an outdated
-/// invitation and an account with no primary calendar stored refused; the stored event's
-/// refusals. `None` when the invitation already has the answer and no note goes with it.
+/// their order: `series` refused; the invitation readable; an invitation chosen from another
+/// message, or in another account, than the one holding the number now, not found; a
+/// cancellation, a request a newer cancellation covers, an outdated invitation and an account
+/// with no primary calendar stored refused; the stored event's refusals. `None` when the
+/// invitation already has the answer and no note goes with it.
 pub(super) fn plan(
     paths: &Paths,
     request: &CalendarRespondRequest,
-    (message, series): (i64, bool),
+    chosen: Chosen<'_>,
     note: Option<String>,
     now: i64,
 ) -> Result<Option<NewCalendarWrite>, OpError> {
+    let (message, series) = (chosen.message, chosen.series);
     if series {
         return Err(OpError::invalid_input(SETS_ITS_OWN_SCOPE));
     }
@@ -38,6 +51,7 @@ pub(super) fn plan(
     let missing = || OpError::not_found(format!("no invitation in message {message}"));
     let invitation = store.invitation(message)?.ok_or_else(missing)?;
     let account = visible(&config, &store, invitation.account_id)?.ok_or_else(missing)?;
+    same_message(chosen, &invitation, account)?;
     let primary = refusal_or_primary(&store, &invitation, account)?;
     let own = own_rows(&store, &invitation, &request.client_token)?;
     let hit = store.invitation_hit(&invitation, &own)?;
@@ -94,8 +108,31 @@ fn visible<'a>(
     Ok(None)
 }
 
-/// The remote id of the account's primary calendar, after the refusals of a cancellation, an
-/// outdated invitation and an account whose calendars Rail has not read.
+/// `Ok` unless `chosen` names another message than `invitation`, of `account`: the store
+/// gives a deleted message's number to the next message, in this account or another, and a
+/// provider id is unique only within its account. The refusal is the one for a message with
+/// no invitation.
+fn same_message(
+    chosen: Chosen<'_>,
+    invitation: &StoredInvitation,
+    account: &AccountConfig,
+) -> Result<(), OpError> {
+    let moved = chosen
+        .message_remote
+        .is_some_and(|remote| remote != invitation.message_remote)
+        || chosen.account.is_some_and(|name| name != account.name);
+    if moved {
+        return Err(OpError::not_found(format!(
+            "no invitation in message {}",
+            chosen.message
+        )));
+    }
+    Ok(())
+}
+
+/// The remote id of the account's primary calendar, after the refusals of a cancellation, a
+/// request a newer cancellation covers, an outdated invitation and an account whose calendars
+/// Rail has not read.
 fn refusal_or_primary(
     store: &Store,
     invitation: &StoredInvitation,
@@ -106,6 +143,9 @@ fn refusal_or_primary(
     }
     if invitation.outdated {
         return Err(OpError::invalid_input(OUTDATED));
+    }
+    if invitation.cancelled_later {
+        return Err(OpError::invalid_input(CANCELLED));
     }
     let calendars = store.calendars(invitation.account_id)?;
     let primary = calendars.into_iter().find(|calendar| calendar.is_primary);

@@ -8,7 +8,7 @@ use super::calendar_read_tests::account;
 use crate::calendar::model::{Answer, EventStatus, RemoteEvent, Response};
 use crate::ops::{CalendarRespondRequest, ErrorCode, RespondTarget};
 use crate::provider::mock::calendar::own_calendar;
-use crate::store::invitation_read_tests::{GRAPH_REQUEST, Invite, REQUEST};
+use crate::store::invitation_read_tests::{BASE_MS, GRAPH_REQUEST, Invite, REQUEST};
 
 const SERIES_REFUSED: &str = "An invitation sets its own scope; answer it without --series.";
 const CANCELLED: &str = "This event was cancelled.";
@@ -106,6 +106,8 @@ async fn an_answer_to_an_invitation_is_refused_for_a_whole_series() {
         target: RespondTarget::Invitation {
             message,
             series: true,
+            message_remote: None,
+            account: None,
         },
         ..answer(message, Answer::Accepted, "tok-1")
     };
@@ -196,6 +198,360 @@ async fn a_newer_unverified_request_leaves_a_verified_invitation_answerable() {
     let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
     assert!(matches!(came, Came::Queued(_)), "{came:?}");
     assert_eq!(queued, vec![Some(message)]);
+}
+
+/// A cancellation with a higher sequence for the same UID, occurrence and organizer, from an
+/// organizer the receiving server vouched for, covers the request: with no stored event, an
+/// answer would otherwise go out by mail for a meeting that no longer takes place.
+#[tokio::test]
+async fn a_newer_verified_cancellation_refuses_the_request_it_covers() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let cancel = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", cancel);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    assert_eq!(
+        came,
+        Came::Refused(ErrorCode::InvalidInput, CANCELLED.into())
+    );
+    assert!(rows(&r, work).is_empty());
+}
+
+/// An email can copy a meeting's UID and organizer and claim a cancellation: one whose
+/// organizer the receiving server did not vouch for leaves the request it vouched for
+/// answerable.
+#[tokio::test]
+async fn an_unverified_cancellation_leaves_a_verified_request_answerable() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let forged = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", forged);
+        m.sql(&format!(
+            "UPDATE messages SET vouched_domains = '[\"example.com\"]' WHERE id = {request};"
+        ));
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
+/// A re-invite: a request after the cancellation outdates the original, which is refused as
+/// outdated ("answer that one"), not as cancelled.
+#[tokio::test]
+async fn a_request_after_the_cancellation_leaves_the_original_refused_as_outdated() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2", "g3"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let request = m.invite("g1", REQUEST);
+        let cancel = Invite {
+            method: "cancel",
+            sequence: 1,
+            ..REQUEST
+        };
+        m.invite("g2", cancel);
+        let again = Invite {
+            sequence: 2,
+            ..REQUEST
+        };
+        m.invite("g3", again);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    assert_eq!(
+        came,
+        Came::Refused(ErrorCode::InvalidInput, OUTDATED.into())
+    );
+    assert!(rows(&r, work).is_empty());
+}
+
+/// The answer to work's request `g1` for one occurrence, at sequence `occurrence`, after `g2`
+/// cancelled the whole meeting (no occurrence named) at sequence `series`; the receiving
+/// server vouched for the organizer of the messages `vouched` (an SQL condition on
+/// `messages`) selects. What came back, the messages of the rows queued, and the request's.
+async fn answered_after_a_series_cancellation(
+    occurrence: i32,
+    series: i32,
+    vouched: &str,
+) -> (Came, Vec<Option<i64>>, i64) {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let one = Invite {
+            sequence: occurrence,
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            recurring: true,
+            ..REQUEST
+        };
+        let request = m.invite("g1", one);
+        let whole = Invite {
+            method: "cancel",
+            sequence: series,
+            recurring: true,
+            ..REQUEST
+        };
+        m.invite("g2", whole);
+        m.sql(&format!(
+            "UPDATE messages SET vouched_domains = '[\"example.com\"]' WHERE {vouched};"
+        ));
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued = rows(&r, work).iter().map(|row| row.message_id).collect();
+    (came, queued, request)
+}
+
+/// RFC 5546 §3.2.5: a cancellation that names no occurrence cancels the whole repeating
+/// meeting, so a verified one with a higher sequence covers a request for one occurrence.
+#[tokio::test]
+async fn a_newer_verified_cancellation_of_the_whole_series_refuses_an_occurrences_request() {
+    let (came, queued, _) = answered_after_a_series_cancellation(1, 2, "1 = 1").await;
+
+    let refused = Came::Refused(ErrorCode::InvalidInput, CANCELLED.into());
+    assert_eq!((came, queued), (refused, Vec::new()));
+}
+
+/// A cancellation of the whole series with a lower sequence than the occurrence's request
+/// leaves that request answerable, though it arrives after it.
+#[tokio::test]
+async fn an_older_cancellation_of_the_whole_series_leaves_an_occurrences_request_answerable() {
+    let (came, queued, request) = answered_after_a_series_cancellation(2, 1, "1 = 1").await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
+/// A cancellation of the whole series whose organizer the receiving server did not vouch for
+/// leaves a verified request for one occurrence answerable, as for the same occurrence.
+#[tokio::test]
+async fn an_unverified_cancellation_of_the_whole_series_leaves_a_verified_occurrence_answerable() {
+    let (came, queued, request) =
+        answered_after_a_series_cancellation(1, 2, "remote_id = 'g1'").await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(queued, vec![Some(request)]);
+}
+
+/// What an answer came to: `Ok` when it was queued (whatever the row's id), else the outcome.
+fn queued_or(came: Came) -> Result<(), Came> {
+    match came {
+        Came::Queued(_) => Ok(()),
+        other => Err(other),
+    }
+}
+
+/// Only a higher sequence lets a cancellation of the whole series cover an occurrence: one of
+/// the same sequence leaves the occurrence's request answerable, though it arrives later.
+#[tokio::test]
+async fn a_whole_series_cancellation_of_the_same_sequence_leaves_an_occurrences_request_answerable()
+{
+    let (came, queued, request) = answered_after_a_series_cancellation(1, 1, "1 = 1").await;
+
+    assert_eq!((queued_or(came), queued), (Ok(()), vec![Some(request)]));
+}
+
+/// A verified cancellation that names another occurrence cancels only that one: with a higher
+/// sequence, it leaves both the series' request and this occurrence's request answerable.
+#[tokio::test]
+async fn a_cancellation_of_another_occurrence_leaves_the_series_and_this_occurrence_answerable() {
+    let (r, (work, requests)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2", "g3"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let series = Invite {
+            recurring: true,
+            ..REQUEST
+        };
+        let this = Invite {
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            ..series
+        };
+        let requests = [m.invite("g1", series), m.invite("g2", this)];
+        let other = Invite {
+            method: "cancel",
+            sequence: 1,
+            recurrence_id: Some(";VALUE=DATE:20251015"),
+            ..series
+        };
+        m.invite("g3", other);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, requests)
+    })
+    .await;
+
+    let mut outcomes = Vec::new();
+    for (n, message) in (1..).zip(requests) {
+        let request = answer(message, Answer::Accepted, &format!("tok-{n}"));
+        outcomes.push(queued_or(came(&r, &request).await));
+    }
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    let expected = (vec![Ok(()), Ok(())], requests.map(Some).to_vec());
+    assert_eq!((outcomes, queued), expected);
+}
+
+/// Only a cancellation of the whole series covers an occurrence: a verified newer request for
+/// the series, which names no occurrence, neither outdates nor refuses an occurrence's request.
+#[tokio::test]
+async fn a_newer_request_for_the_series_leaves_an_occurrences_request_answerable() {
+    let (r, (work, request)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1", "g2"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let one = Invite {
+            sequence: 1,
+            recurrence_id: Some(";VALUE=DATE:20251008"),
+            recurring: true,
+            ..REQUEST
+        };
+        let request = m.invite("g1", one);
+        let series = Invite {
+            sequence: 2,
+            recurring: true,
+            ..REQUEST
+        };
+        m.invite("g2", series);
+        m.sql("UPDATE messages SET vouched_domains = '[\"example.com\"]';");
+        (work, request)
+    })
+    .await;
+
+    let came = came(&r, &answer(request, Answer::Accepted, "tok-1")).await;
+
+    let queued: Vec<_> = rows(&r, work).iter().map(|row| row.message_id).collect();
+    assert_eq!((queued_or(came), queued), (Ok(()), vec![Some(request)]));
+}
+
+/// The store gives a deleted message's number to the next message: an answer chosen from
+/// the message that held it (by its provider id and account) is refused, and nothing is
+/// queued for the invitation now under that number.
+#[tokio::test]
+async fn an_answer_chosen_from_a_message_whose_number_was_given_again_is_refused() {
+    let (r, (work, first)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let first = m.invite("g1", REQUEST);
+        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        m.deliver_at(work, "t2", &[("g2", BASE_MS)]);
+        assert_eq!(
+            m.message_id("g2"),
+            first,
+            "the store gives the freed number again"
+        );
+        let other = Invite {
+            uid: Some("other@example.net"),
+            organizer: Some("mallory@example.net"),
+            ..REQUEST
+        };
+        m.invite("g2", other);
+        (work, first)
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(first)).await;
+
+    assert_eq!(came, not_found(first));
+    assert!(rows(&r, work).is_empty());
+}
+
+/// The answer the front end chose from work's message `g1`, which held number `message`,
+/// with a note.
+fn chosen_from_g1(message: i64) -> CalendarRespondRequest {
+    CalendarRespondRequest {
+        target: RespondTarget::Invitation {
+            message,
+            series: false,
+            message_remote: Some("g1".into()),
+            account: Some("work".into()),
+        },
+        note: Some("Running late".into()),
+        ..answer(message, Answer::Accepted, "tok-1")
+    }
+}
+
+/// The refusal of message `message` as holding no invitation.
+fn not_found(message: i64) -> Came {
+    Came::Refused(
+        ErrorCode::NotFound,
+        format!("no invitation in message {message}"),
+    )
+}
+
+/// An answer bound to the message that holds the number now is queued as before.
+#[tokio::test]
+async fn an_answer_chosen_from_the_message_holding_the_number_is_queued() {
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        (work, m.invite("g1", REQUEST))
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(message)).await;
+
+    assert!(matches!(came, Came::Queued(_)), "{came:?}");
+    assert_eq!(rows(&r, work).len(), 1);
+}
+
+/// A provider id is unique only within its account: work's freed number given to home's
+/// message of the same provider id still refuses the answer chosen in work.
+#[tokio::test]
+async fn an_answer_chosen_in_one_account_is_refused_for_the_same_message_id_in_another() {
+    let accounts = [work(), account("home", "h@example.com", true)];
+    let (r, (home, first)) = invited(&accounts, |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let first = m.invite("g1", REQUEST);
+        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        let home = m.account("home", "th", &["g1"]);
+        assert_eq!(
+            m.message_id("g1"),
+            first,
+            "the freed number goes to home's g1"
+        );
+        m.calendar(home, primary("h@example.com"), Vec::new());
+        let other = Invite {
+            uid: Some("other@example.net"),
+            organizer: Some("mallory@example.net"),
+            attendee: Some("h@example.com"),
+            ..REQUEST
+        };
+        m.invite("g1", other);
+        (home, first)
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1(first)).await;
+
+    assert_eq!(came, not_found(first));
+    assert!(rows(&r, home).is_empty());
 }
 
 #[tokio::test]

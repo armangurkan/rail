@@ -9,7 +9,10 @@ use crossterm::event::KeyCode;
 use rail_core::store::Store;
 
 use super::super::{push_status, store_event, work_status};
-use super::{CALENDAR_OFF, Fixture, OUTDATED, STARTS, Thread, box_rows, open_with_calendar, press};
+use super::{
+    CALENDAR_OFF, Fixture, NO_INVITATION, OUTDATED, STARTS, Thread, box_rows, open_with_calendar,
+    press,
+};
 use crate::tui::app::{Msg, TaskResult};
 use crate::tui::data::{DaemonEvent, FakeCalendar, MailEvent};
 use crate::tui::modals::Modal;
@@ -116,4 +119,24 @@ async fn after_esc_a_push_turning_the_calendar_off_says_nothing() {
     push_status(&mut f, false).await;
     let line = closed_without_sending(&f, &calendar);
     assert!(!line.starts_with(CALENDAR_OFF), "{line}");
+}
+
+/// The store gives a deleted message's number to the next message: a re-read that finds the
+/// box's number under another provider id closes it, as for a message that is gone.
+#[tokio::test]
+async fn a_reread_that_finds_another_message_under_the_boxs_number_closes_the_box() {
+    let (mut f, calendar) = box_open().await;
+    let id = f
+        .screen
+        .reader()
+        .expect("the reader is open")
+        .detail()
+        .messages[0]
+        .id;
+    let store = Store::open(&f.paths.db_file()).unwrap();
+    let again = "UPDATE messages SET remote_id = remote_id || '-again' WHERE id = ?1";
+    store.conn().execute(again, [id]).unwrap();
+    push_status(&mut f, true).await;
+    let line = closed_without_sending(&f, &calendar);
+    assert!(line.starts_with(NO_INVITATION), "{line}");
 }

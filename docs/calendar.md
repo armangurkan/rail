@@ -1027,8 +1027,14 @@ it sends it, because the meeting may have reached the calendar in the meantime.
     its organizer is the one the invitation names; otherwise it emails the answer to that
     organizer. An invitation to a repeating meeting
     answers the whole series, and an invitation to one occurrence answers that occurrence. When
-    Rail cannot find that occurrence, the answer fails with
+    Google Calendar holds the repeating meeting but not that occurrence, the answer fails with
     `Rail could not find this occurrence in Google Calendar; answer it from the calendar.`
+    When Google Calendar holds other occurrences of the meeting but neither the repeating meeting
+    itself nor that occurrence, Rail emails your answer, with your note, to the organizer, as
+    when the meeting is not there. When the invitation names the occurrence by a date or in a
+    time zone Rail does not know, Rail cannot tell which occurrence it is: the answer fails with
+    the same words when Google Calendar holds the repeating meeting or any occurrence of it, and
+    Rail emails it only when Google Calendar holds neither.
   - When the meeting is not there, Rail emails your answer, with your note, to the organizer from
     the account, in the invitation's thread. Gmail keeps the email in Sent, like any mail you send.
     The meeting is not put on your calendar, in Rail or in Google Calendar: the email only tells
@@ -1043,6 +1049,13 @@ it sends it, because the meeting may have reached the calendar in the meantime.
   the answer). Rail never emails the answer itself. An administrator can stop Microsoft 365 from
   putting invitations on calendars; an answer to one it did not put there fails with
   `Microsoft 365 did not put this invitation on your calendar, so Rail cannot answer it. An administrator may have turned that off; answer it in Outlook.`
+  When Microsoft 365 marks an invitation as replaced by a newer one and Rail learns of the mark
+  only when it sends your answer, the answer fails then, with
+  `A newer invitation for this event has arrived; answer that one.` Rail asks Microsoft 365 for
+  the mark when it sends only if the meeting was not among the events Rail had synced when you
+  answered. An answer to a meeting Rail holds goes to the meeting as it is now, as `y` does. When
+  Rail read the mark when it fetched the message, it refuses the answer at once with the same
+  words (see `rsvp m<id>` in [From the command line](#from-the-command-line)).
 - **Unsigned:** Rail does not sign the email. The standard for answering invitations by email lets
   an organizer's calendar ignore an unsigned answer, and whether Google Calendar and Microsoft 365
   organizers accept Rail's is not confirmed. When the organizer does not see your answer, answer
@@ -1191,7 +1204,14 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
   - An invitation sets what it answers, so `--series` is refused:
     `--series does not apply to an invitation: Rail answers what the invitation covers.` A
     cancelled or replaced invitation, or a message without one, exits 1 with the reason
-    (`This event was cancelled.`, `no invitation in message 4812`).
+    (`This event was cancelled.`, `no invitation in message 4812`). For Microsoft 365, Rail knows
+    that an invitation was replaced only from what it read when it fetched the messages with the
+    account's calendar on: Microsoft 365's mark on this invitation, or a newer invitation for the
+    same event. When Rail read neither, `rsvp` exits 0. If the meeting was not among the events
+    Rail had synced when you answered, Rail asks Microsoft 365 for the mark when it sends the
+    answer, and the queued answer then fails with
+    `A newer invitation for this event has arrived; answer that one.` If Rail holds the meeting,
+    the answer goes to the meeting as it is now, as `y` does.
 
 ## Notes
 

@@ -247,6 +247,8 @@ pub(super) fn answer(message: i64, answer: Answer, token: &str) -> CalendarRespo
         target: RespondTarget::Invitation {
             message,
             series: false,
+            message_remote: None,
+            account: None,
         },
         answer,
         note: None,

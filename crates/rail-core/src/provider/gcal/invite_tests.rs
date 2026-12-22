@@ -473,6 +473,44 @@ fn the_calendar_docs_carry_the_occurrence_refusal_and_the_organizer_rule() {
     }
 }
 
+/// The guide says what `an_occurrence_without_its_series_or_its_start_is_mailed` pins: with only
+/// other occurrences of the meeting listed, the answer and its note are emailed.
+#[test]
+fn the_calendar_docs_say_an_occurrence_google_calendar_does_not_hold_is_emailed() {
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/calendar.md"
+    ))
+    .expect("docs/calendar.md at the workspace root");
+    let emailed = "When Google Calendar holds other occurrences of the meeting but neither the repeating meeting itself nor that occurrence, Rail emails your answer, with your note, to the organizer, as when the meeting is not there.";
+    let unwrapped = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        unwrapped.contains(emailed),
+        "docs/calendar.md lacks `{emailed}`"
+    );
+}
+
+/// The guide quotes, verbatim and on one line, the words Rail itself refuses an occurrence it
+/// cannot find with: those of the refusal, not this file's copy of them.
+#[tokio::test]
+async fn the_calendar_docs_quote_the_occurrence_refusal_rail_gives() {
+    let gcal = Gcal::start().await;
+    serve_lookup(&gcal, json!([series("s1")])).await;
+    take_sends(&gcal).await;
+    let outcome = answer(&gcal, &for_occurrence(";VALUE=DATE:20261210")).await;
+    let words = match &outcome.result {
+        Err(ProviderError::Permanent { message, .. }) => message.clone(),
+        other => panic!("an occurrence named by a date is refused, not {other:?}"),
+    };
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/calendar.md"
+    ))
+    .expect("docs/calendar.md at the workspace root");
+    let quoted = format!("`{words}`");
+    assert!(docs.contains(&quoted), "docs/calendar.md lacks {quoted}");
+}
+
 #[tokio::test]
 async fn a_meeting_organized_by_another_or_by_nobody_is_not_answered_and_the_answer_is_mailed() {
     let unorganized = with(timed_event("e1"), json!({"organizer": {}}));
