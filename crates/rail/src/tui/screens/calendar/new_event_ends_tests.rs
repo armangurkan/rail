@@ -172,7 +172,9 @@ async fn a_file_longer_than_a_request_can_carry_is_refused_in_the_box_before_any
     assert_eq!(flow.files(), [file_of(&flow, 1)]);
 }
 
-/// A file of exactly the bytes a request can carry is read, and its review saves it.
+/// A file of exactly `MAX_FRAME_BYTES` bytes, the read's cap, is read, its review opens and `y`
+/// hands its request to the fake daemon. This pins the cap, not a save: the request's JSON is
+/// longer than the file, so the real client's `encode_frame` refuses it.
 #[tokio::test]
 async fn a_file_at_the_limit_still_opens_its_review() {
     let mut flow = flow(vec![work(None)]).await;
@@ -207,8 +209,8 @@ async fn an_event_file_replaced_by_a_directory_is_refused_in_the_box() {
     assert_eq!(flow.fake.create_requests(), Requests::new());
 }
 
-/// One byte past what a request can carry is already too long: the box says why and nothing
-/// is sent.
+/// One byte past `MAX_FRAME_BYTES`, the read's cap, is already too long: the box says why and
+/// nothing is sent.
 #[tokio::test]
 async fn a_file_one_byte_past_the_limit_is_refused_in_the_box() {
     let mut flow = flow(vec![work(None)]).await;

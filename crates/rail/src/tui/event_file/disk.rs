@@ -16,8 +16,8 @@ use crate::tui::open::{older_than, sweep_dir};
 /// stored base to compare a leftover with, so it is dropped rather than recovered.
 pub const EVENT_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// What Rail says of an event file longer than a request can carry (`MAX_FRAME_BYTES`), in both
-/// front ends: the command line's mistake and the calendar screen's box.
+/// What Rail says of an event file longer than `MAX_FRAME_BYTES`, which no request can carry, in
+/// both front ends: the command line's mistake and the calendar screen's box.
 #[must_use]
 pub fn too_long() -> String {
     let kib = MAX_FRAME_BYTES / 1024;

@@ -182,8 +182,9 @@ fn untouched(text: &str, template: &str) -> bool {
 }
 
 /// The event file at `path` read back through `read_capped`, as a note is: only a regular file
-/// is opened, so nothing swapped in can block the screen, and no more than a byte past what a
-/// request can carry is read. Each refusal is an error `unread` shows in the box.
+/// is opened, so nothing swapped in can block the screen, and no more than a byte past
+/// `MAX_FRAME_BYTES` is read, as no request can carry more. Each refusal is an error `unread`
+/// shows in the box.
 fn read_back(path: &Path) -> io::Result<String> {
     let bytes = match read_capped(path, MAX_FRAME_BYTES as u64) {
         Ok(bytes) => bytes,
@@ -273,8 +274,8 @@ impl CalendarScreen {
     }
 
     /// The saved file read back: a change goes to its own review; a new event's untouched
-    /// file says so, else its review box opens. A file longer than a request can carry, or one
-    /// that is not a regular file, is refused before any review.
+    /// file says so, else its review box opens. A file longer than `MAX_FRAME_BYTES`, which no
+    /// request can carry, or one that is not a regular file, is refused before any review.
     fn review_file(&mut self, opened: Box<Opened>) -> Vec<Effect> {
         let text = match read_back(opened.file.path()) {
             Ok(text) => text,
