@@ -14,6 +14,8 @@ mod calendar_access_race_tests;
 #[cfg(test)]
 mod calendar_access_tests;
 #[cfg(test)]
+mod calendar_create_replay_tests;
+#[cfg(test)]
 mod calendar_disable_tests;
 mod calendar_edit;
 mod calendar_edit_checks;

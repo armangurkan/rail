@@ -6,11 +6,14 @@
 //! any test runs, so it neither stores nor deletes a message (a pass over the mock's empty
 //! mailbox would delete the seeded ones): of the account's tasks, the calendar task alone runs.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::calendar_invite_tests::{Invited, Mail, invited_over};
+use crate::daemon::Connector;
 use crate::ops::SyncNowRequest;
 use crate::ops::op::SyncNow;
+use crate::provider::ProviderError;
 use crate::provider::mock::MockProvider;
 use crate::provider::mock::calendar::{CalendarCall, MockCalendar};
 use crate::test_support::mock_factory;
@@ -43,7 +46,30 @@ pub(super) async fn running<T>(
     (Running { daemon, calendar }, answer)
 }
 
+/// `running`, whose calendar task's first pass is refused for a login. Waits until that pass
+/// began; the task then sends no row queued after this returns until `sync.now` wakes it
+/// (`Running::pass`), so a test can set up the provider for a row before it is sent.
+pub(super) async fn held_for_a_login<T>(
+    accounts: &[String],
+    calendar: MockCalendar,
+    seed: impl FnOnce(&mut Mail) -> T,
+) -> (Running, T) {
+    let login = ProviderError::NeedsAuth { detail: None };
+    calendar.fail_next(CalendarCall::Calendars, login);
+    let (r, answer) = running(accounts, calendar, seed).await;
+    until("the first pass began", || r.passes_begun() > 0).await;
+    (r, answer)
+}
+
 impl Running {
+    /// The client's connection dropped and a new one made, as a client does when it lost a
+    /// reply; the calls after this go over the new one.
+    pub(super) async fn reconnect(&mut self) {
+        let connector = Connector::new(self.daemon.paths.clone(), Arc::new(|| Ok(())));
+        let fresh = connector.connect().await.unwrap();
+        drop(std::mem::replace(&mut self.daemon.client, fresh));
+    }
+
     /// How many passes the calendar task has begun: each begins with a read of the list.
     pub(super) fn passes_begun(&self) -> usize {
         let calls = self.calendar.calls();
