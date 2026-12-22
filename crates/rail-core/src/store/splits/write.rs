@@ -67,6 +67,8 @@ pub enum SplitWrite {
     ApplyPersonalReview {
         page: Box<super::personal_review::PersonalReviewPage>,
     },
+    /// Match the jobs to the recorded local decisions of each account that waits for no review.
+    SettleLocalDecisions,
     PublishRewardModel {
         model: Box<super::reward::Trained>,
     },
@@ -213,6 +215,7 @@ pub fn apply(tx: &Transaction<'_>, command: &SplitWrite, now: i64) -> Result<Spl
         MarkDirty { threads, reason } => schema::mark_dirty(tx, threads, *reason).map(|()| Changed),
         Prepare { input } => schema::prepare(tx, input).map(Prepared),
         ApplyPersonalReview { page } => personal_review::apply_page(tx, page).map(|()| Changed),
+        SettleLocalDecisions => personal_review::settle_jobs(tx).map(|()| Changed),
         PublishRewardModel { model } => reward::publish(tx, model).map(Applied),
         ApplyRewardPoint { point } => reward::apply_point(tx, point).map(Applied),
         ExpireBulkTeachUndo => super::expire_bulk_undo(tx, now).map(Applied),

@@ -11,6 +11,7 @@ use crate::store::splits::{DirtyReason, SplitWrite};
 
 mod retries;
 mod undo;
+mod withdrawn;
 
 #[tokio::test]
 async fn split_service_w05_bounds_concurrency_and_shares_one_daemon_handle() {

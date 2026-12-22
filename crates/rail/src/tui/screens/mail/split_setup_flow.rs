@@ -163,7 +163,10 @@ impl MailScreen {
                     // A later tick must not erase CommitUnknown by applying this disconnect again.
                     setup.client = None;
                 }
-                SetupReply::Committed(_) => self.ctx.split_setup_recorded = true,
+                SetupReply::Committed(_) => {
+                    self.ctx.split_setup_recorded = true;
+                    self.ctx.split_saved_data = true;
+                }
                 _ => {}
             }
         }
@@ -198,6 +201,11 @@ impl MailScreen {
         };
         if setup.screen.model().completed() {
             self.ctx.split_setup_recorded = true;
+            self.ctx.split_saved_data = true;
+        } else if setup.screen.model().error() == Some(SetupFailure::CommitUnknown) {
+            // The settings can be saved although the reply was lost. With sorting off no List
+            // says so.
+            self.ctx.split_saved_data = true;
         }
         let navigation = setup.screen.take_navigation();
         if setup.screen.model().step() != SetupStep::Closed && navigation.is_none() {

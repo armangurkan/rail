@@ -8,6 +8,7 @@ use crate::ops::daemon::SplitTrainingStatus;
 use crate::splits::PreparedInput;
 use crate::store::splits::{
     common::{bump_view, consented, current_input, snapshot_read},
+    schema::{has_local_decision, refresh_background_job},
     thread_ref, view,
 };
 
@@ -336,9 +337,11 @@ pub(crate) fn apply_point(tx: &Transaction<'_>, point: &Point) -> StoreResult<bo
     {
         return Ok(false);
     }
+    let had_decision = has_local_decision(tx, point.id)?;
     if let Some(scores) = &point.scores
         && apply_scores(tx, scores)?
     {
+        refresh_background_job(tx, point.id, had_decision)?;
         bump_view(tx)?;
     }
     Ok(true)

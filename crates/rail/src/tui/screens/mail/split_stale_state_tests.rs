@@ -1,0 +1,310 @@
+//! Config-only List answers from an inactive daemon after a Ready list, with a choice waiting,
+//! palette split toggles that a List landing while the palette is up must not reverse, and the
+//! cleanup entry, offered while saved split data remains.
+
+use rail_core::splits::SplitViewRevision;
+
+use super::*;
+use crate::tui::modals::Modal;
+
+/// Accepts a Ready list at view revision 7, then chooses Jev setup settings, which stores the
+/// choice and sends a List. Returns the Ready list the inactive answers are built from.
+async fn settings_waiting_after_ready() -> (Fixture, SplitListResponse) {
+    let mut f = Fixture::new().await;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let mut ready = f.screen.split.snapshot.clone().unwrap();
+    ready.view_revision.0 = 7;
+    ready.feature_state = SplitFeatureState::Ready;
+    f.screen.ctx.split_setup_recorded = true;
+    drop(f.screen.split_listed(ready.clone()));
+    let before = f.screen.split.latest_list;
+    drop(f.screen.split_action(Action::SplitSetup).unwrap());
+    assert!(
+        matches!(f.screen.split.intent, Some(Intent::Settings)),
+        "the settings choice waits for a List"
+    );
+    assert_ne!(
+        f.screen.split.latest_list, before,
+        "the choice sends a List"
+    );
+    (f, ready)
+}
+
+/// The inactive daemon's answer: configuration only, view revision 0.
+fn inactive(
+    ready: &SplitListResponse,
+    state: SplitFeatureState,
+    reason: SplitPauseReason,
+) -> SplitListResponse {
+    let mut answer = ready.clone();
+    answer.view_revision.0 = 0;
+    answer.feature_state = state;
+    answer.service_status.pause_reason = Some(reason);
+    answer
+}
+
+/// Delivers `list` as the answer to the newest List the screen sent.
+fn answer_list(screen: &mut MailScreen, list: SplitListResponse) {
+    let seq = screen.split.latest_list;
+    drop(screen.split_event(SplitEvent::Command {
+        seq,
+        result: Ok(SplitReply::List(list)),
+    }));
+}
+
+#[tokio::test]
+async fn setup_required_after_ready_opens_settings_and_stops_rereading() {
+    let (mut f, ready) = settings_waiting_after_ready().await;
+    let setup = inactive(
+        &ready,
+        SplitFeatureState::SetupRequired,
+        SplitPauseReason::SetupRequired,
+    );
+    answer_list(&mut f.screen, setup);
+    assert!(f.screen.split.setup.is_some(), "setup opens");
+    assert!(f.screen.split.intent.is_none());
+    assert!(!f.screen.split.snapshot_due, "no reread is scheduled");
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn paused_setup_after_ready_opens_repair_and_stops_rereading() {
+    let (mut f, ready) = settings_waiting_after_ready().await;
+    let paused = inactive(
+        &ready,
+        SplitFeatureState::Paused,
+        SplitPauseReason::UnsupportedSetup,
+    );
+    answer_list(&mut f.screen, paused);
+    assert!(f.screen.split.setup.is_some(), "repair opens");
+    assert!(!f.screen.split.snapshot_due, "no reread is scheduled");
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn inactive_reply_during_a_notification_is_read_again() {
+    let (mut f, ready) = settings_waiting_after_ready().await;
+    drop(f.screen.split_changed(SplitChangedNotice {
+        view_revision: SplitViewRevision(8),
+    }));
+    let setup = inactive(
+        &ready,
+        SplitFeatureState::SetupRequired,
+        SplitPauseReason::SetupRequired,
+    );
+    answer_list(&mut f.screen, setup.clone());
+    assert!(
+        f.screen.split.setup.is_none(),
+        "a reply that a notification overtook is not applied"
+    );
+    assert!(
+        f.screen.split.snapshot_due,
+        "the overtaken reply is read again"
+    );
+    let overtaken = f.screen.split.latest_list;
+    drop(f.screen.refresh_split_snapshot());
+    assert_ne!(
+        f.screen.split.latest_list, overtaken,
+        "the reread sends a List"
+    );
+    answer_list(&mut f.screen, setup);
+    assert!(f.screen.split.setup.is_some(), "the reread opens setup");
+    assert!(
+        !f.screen.split.snapshot_due,
+        "no further reread is scheduled"
+    );
+    f.stop().await;
+}
+
+/// Opens the palette and types `query`, which names the split toggle's entry.
+fn palette_showing(screen: &mut MailScreen, query: &str) {
+    drop(screen.act(Action::GlobalPalette));
+    for c in query.chars() {
+        drop(screen.update(Msg::Key(key(KeyCode::Char(c)))));
+    }
+    assert_first_entry(screen, query);
+}
+
+/// The open palette's first entry starts with `text`.
+fn assert_first_entry(screen: &MailScreen, text: &str) {
+    match &screen.modal {
+        Some(Modal::Palette(p)) => assert!(p.shown()[0].text.starts_with(text), "{text}"),
+        _ => panic!("palette"),
+    }
+}
+
+/// Whether an Enable request for `enabled` is out.
+fn enable_sent(screen: &MailScreen, enabled: bool) -> bool {
+    screen
+        .split
+        .pending
+        .values()
+        .any(|p| matches!(p, Pending::Enable(e) if *e == enabled))
+}
+
+#[tokio::test]
+async fn palette_enable_entry_never_disables_after_a_late_ready_list() {
+    let mut f = Fixture::new().await;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let mut ready = f.screen.split.snapshot.take().unwrap();
+    ready.feature_state = SplitFeatureState::Ready;
+    ready.view_revision.0 = 1;
+    palette_showing(&mut f.screen, "Enable split inboxes");
+    drop(f.screen.split_listed(ready.clone()));
+    assert_first_entry(&f.screen, "Enable split inboxes");
+    drop(f.screen.update(Msg::Key(key(KeyCode::Enter))));
+    drop(f.screen.split_listed(ready));
+    assert!(
+        !f.screen
+            .split
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::Enable(false))),
+        "Enable never disables"
+    );
+    assert!(
+        !f.screen
+            .split
+            .pending
+            .values()
+            .any(|p| matches!(p, Pending::Enable(_))),
+        "nothing is sent while sorting is on"
+    );
+    assert_eq!(f.screen.status.notice(), Some("Split inboxes enabled."));
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn palette_disable_entry_keeps_its_direction() {
+    let mut f = Fixture::new().await;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let mut ready = f.screen.split.snapshot.clone().unwrap();
+    ready.feature_state = SplitFeatureState::Ready;
+    ready.view_revision.0 = 1;
+    drop(f.screen.split_listed(ready.clone()));
+    palette_showing(&mut f.screen, "Disable split inboxes");
+    let mut disabled = ready;
+    disabled.feature_state = SplitFeatureState::Disabled;
+    disabled.view_revision.0 = 0;
+    drop(f.screen.split_listed(disabled.clone()));
+    assert_first_entry(&f.screen, "Disable split inboxes");
+    drop(f.screen.update(Msg::Key(key(KeyCode::Enter))));
+    drop(f.screen.split_listed(disabled));
+    assert!(enable_sent(&f.screen, false), "Disable disables");
+    assert!(!enable_sent(&f.screen, true), "Disable never enables");
+    f.stop().await;
+}
+
+/// A profile with sorting off whose Jev key and saved settings remain: the config keeps the
+/// `[split_inboxes]` accounts, and both startup flags are set as `rail` sets them for a saved key
+/// and saved settings. The config has no setup record, so the daemon's key step deletes nothing.
+async fn disabled_with_saved_key_and_settings() -> Fixture {
+    let mut f = Fixture::new().await;
+    std::fs::write(
+        f.paths.config_file(),
+        format!("{CONFIG}[split_inboxes]\nenabled=false\naccounts=['w@example.com']\n"),
+    )
+    .unwrap();
+    f.screen.ctx.split_setup_recorded = true;
+    f.screen.ctx.split_saved_data = true;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    let snapshot = f.screen.split.snapshot.as_ref().expect("a List");
+    assert_eq!(snapshot.feature_state, SplitFeatureState::Disabled);
+    assert!(snapshot.definitions.is_empty());
+    f
+}
+
+/// Opens the cleanup dialog, selects `items` (`k`, `d`), confirms with `y` and settles the reply.
+async fn clean_up(f: &mut Fixture, items: &str) {
+    let open = f.screen.split_action(Action::SplitCleanup).unwrap();
+    settle(&mut f.screen, open).await;
+    assert!(
+        matches!(f.screen.modal, Some(Modal::SplitCleanup(_))),
+        "the cleanup dialog opens"
+    );
+    for item in items.chars() {
+        assert!(
+            f.screen
+                .update(Msg::Key(key(KeyCode::Char(item))))
+                .is_empty()
+        );
+    }
+    let confirmed = f.screen.update(Msg::Key(key(KeyCode::Char('y'))));
+    settle(&mut f.screen, confirmed).await;
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Selected split items deleted.")
+    );
+}
+
+#[tokio::test]
+async fn split_cleanup_stays_available_after_key_only_cleanup_until_data_is_deleted() {
+    let mut f = disabled_with_saved_key_and_settings().await;
+    clean_up(&mut f, "k").await;
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "split data remains after a key-only cleanup"
+    );
+    clean_up(&mut f, "d").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn split_cleanup_disappears_after_key_and_data_are_deleted_together() {
+    let mut f = disabled_with_saved_key_and_settings().await;
+    clean_up(&mut f, "kd").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
+
+/// A profile with sorting off, with the startup flags as `rail` sets them for a config that holds
+/// only the record of the Jev key (as a data-only cleanup leaves it): the first flag set and the
+/// second one clear. The fixture's config has no `[split_inboxes]` table, so the daemon's key step
+/// deletes nothing.
+async fn disabled_with_only_a_saved_key() -> Fixture {
+    let mut f = Fixture::new().await;
+    f.screen.ctx.split_setup_recorded = true;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    assert!(!f.screen.ctx.split_saved_data);
+    assert!(f.screen.split_action_available(Action::SplitCleanup));
+    f
+}
+
+#[tokio::test]
+async fn split_cleanup_stays_offered_for_a_saved_key_after_the_setup_wizard_is_closed() {
+    let mut f = disabled_with_only_a_saved_key().await;
+    let wizard = f.opening().await;
+    settle(&mut f.screen, wizard).await;
+    assert!(f.screen.split.setup.is_some(), "the wizard opens");
+    let closed = f.screen.update(Msg::Key(key(KeyCode::Esc)));
+    settle(&mut f.screen, closed).await;
+    assert!(f.screen.split.setup.is_none(), "Esc closes the wizard");
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "the key is still saved"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn split_cleanup_disappears_after_the_key_of_a_key_only_config_is_deleted() {
+    let mut f = disabled_with_only_a_saved_key().await;
+    clean_up(&mut f, "k").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}

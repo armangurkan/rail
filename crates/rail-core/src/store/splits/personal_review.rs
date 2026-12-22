@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::common::{atomic, bump_view, consented, current_input, snapshot_read};
 use super::types::StoreResult;
-use super::{personal, reward, runtime, thread_ref, view};
+use super::{personal, reward, runtime, schema, thread_ref, view};
 use crate::splits::{PreparedInput, RuntimeGeneration};
 
 const PAGE: u16 = 4;
@@ -126,6 +126,8 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
         }
         if page.next.is_none() {
             reward::finish_overflow(tx, page.cursor.account)?;
+            // The review did not read a conversation that is too long to compare.
+            settle_jobs(tx)?;
         }
         let mut filed = false;
         for (input, scores) in &page.inputs {
@@ -136,15 +138,45 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
                     .is_some_and(|(dirty, _, _)| dirty == input.expected_dirty_revision)
             {
                 let before = view::resolve_thread(tx, id, &[])?;
+                let had_decision = schema::has_local_decision(tx, id)?;
                 personal::apply_current(tx, input)?;
                 if let Some(scores) = scores {
                     reward::apply_scores(tx, scores)?;
                 }
+                schema::refresh_background_job(tx, id, had_decision)?;
                 filed |= before != view::resolve_thread(tx, id, &[])?;
             }
         }
         if filed {
             bump_view(tx)?;
+        }
+        Ok(())
+    })
+}
+
+/// Moves with every lesson that is saved or removed.
+pub(crate) fn lesson_clock(conn: &Connection) -> StoreResult<i64> {
+    Ok(conn
+        .prepare_cached("SELECT revision FROM split_personal_clock WHERE id=1")?
+        .query_row([], |r| r.get(0))?)
+}
+
+/// Refresh the job of every conversation with a recorded local decision, in the accounts that
+/// wait for no review. A review does not reach all of them: an account without a lesson has no
+/// review, and `personal::bounded_input` refuses a long conversation. A waiting review can still
+/// file a conversation, so it comes first and ends with this check.
+pub(super) fn settle_jobs(tx: &Transaction<'_>) -> StoreResult<()> {
+    atomic(tx, || {
+        let recorded = tx
+            .prepare_cached(
+                "SELECT DISTINCT m.thread_id FROM split_memberships m JOIN threads t ON t.id=m.thread_id
+                WHERE m.personal_revision IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM split_personal_reviews q WHERE q.account_id=t.account_id)",
+            )?
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in recorded {
+            schema::refresh_background_job(tx, id, true)?;
         }
         Ok(())
     })

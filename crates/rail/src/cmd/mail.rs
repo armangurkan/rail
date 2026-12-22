@@ -56,7 +56,7 @@ pub async fn run(paths: &Paths, text: &str, config: &Config) -> color_eyre::Resu
         return Ok(ExitCode::from(2));
     }
     let accounts = AccountEntry::from_config(config);
-    let mail_ctx = context(paths, config, keymap.clone(), depth, choice);
+    let mail_ctx = context(paths, text, config, keymap.clone(), depth, choice);
     let opener = mail_ctx.opener.clone();
     let editor = mail_ctx.editor.clone();
     let mail =
@@ -73,6 +73,7 @@ pub async fn run(paths: &Paths, text: &str, config: &Config) -> color_eyre::Resu
 
 fn context(
     paths: &Paths,
+    text: &str,
     config: &Config,
     keymap: Arc<Keymap>,
     depth: ColorDepth,
@@ -128,7 +129,28 @@ fn context(
         saved_searches: config.saved_searches.clone(),
         saved_search_counts: config.general.saved_search_counts,
         split_setup_recorded: config.split_inboxes.setup.is_some(),
+        split_saved_data: split_saved_data(text),
     }
+}
+
+/// Whether the config text still has split settings other than the Jev key's record. A data
+/// cleanup deletes those settings and a key cleanup deletes the record, which has its own flag,
+/// so the cleanup entry stays offered while either part remains, even when every value left
+/// equals its default.
+fn split_saved_data(text: &str) -> bool {
+    // The loader parsed `text` already, so this cannot fail; the warning names no config content.
+    text.parse::<toml_edit::DocumentMut>().map_or_else(
+        |_| {
+            tracing::warn!("config could not be reread; split cleanup is not offered at start");
+            false
+        },
+        |document| {
+            document
+                .get("split_inboxes")
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|table| table.iter().any(|(key, _)| key != "setup"))
+        },
+    )
 }
 
 /// The calendar screen's settings (it follows the mail screen's once shown), its own link to
@@ -293,6 +315,8 @@ fn asks_terminal(term: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rail_core::config::splits::{SplitEdit, commit};
+    use rail_core::splits::ConfigRevision;
 
     #[test]
     fn reader_pictures_use_a_visible_protocol_in_zellij() {
@@ -366,6 +390,7 @@ mod tests {
         );
         context(
             paths,
+            text,
             &config,
             keymap,
             ColorDepth::TrueColor,
@@ -393,6 +418,145 @@ mod tests {
         assert_eq!(
             unset,
             rail_core::paths::download_dir().unwrap_or_else(|| home.join("Downloads"))
+        );
+    }
+
+    /// A key-only cleanup leaves the split settings, so the next start still offers the cleanup
+    /// that deletes them.
+    #[test]
+    fn context_offers_split_cleanup_while_split_settings_remain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let kept = built(
+            &paths,
+            &format!(
+                "[general]{account}\n[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n"
+            ),
+        );
+        assert!(!kept.split_setup_recorded);
+        assert!(
+            kept.split_saved_data,
+            "settings remain after the key is deleted"
+        );
+        assert!(!built(&paths, &format!("[general]{account}")).split_saved_data);
+    }
+
+    /// `text` written as the config file, then the split cleanup the daemon commits (the key, and
+    /// the data when `delete_data`) applied by the real config writer. Returns the file it leaves.
+    fn cleaned(paths: &Paths, text: &str, delete_data: bool) -> String {
+        cleaned_of(paths, text, true, delete_data)
+    }
+
+    /// `cleaned`, for a cleanup that can also leave the key.
+    fn cleaned_of(paths: &Paths, text: &str, delete_key: bool, delete_data: bool) -> String {
+        let file = paths.config_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let change = SplitEdit::Cleanup {
+            delete_key,
+            delete_data,
+        };
+        commit(&file, &ConfigRevision::from_bytes(text.as_bytes()), &change).unwrap();
+        std::fs::read_to_string(&file).unwrap()
+    }
+
+    /// A Jev setup saved with no accounts while sorting is off: deleting only its key leaves
+    /// `enabled` and the request limit, so the next start still offers the cleanup. Deleting the
+    /// data as well leaves nothing to offer it for.
+    #[test]
+    fn context_offers_split_cleanup_after_the_key_of_a_setup_without_accounts_is_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let saved = format!(
+            "[general]{account}\n{}",
+            concat!(
+                "[split_inboxes]\nenabled = false\naccounts = []\ndaily_request_limit = 100\n",
+                "[split_inboxes.setup]\nsetup_version = 1\ncredential_backend = \"keyring\"\n",
+                "credential_ref = \"00000000-0000-4000-8000-000000000001\"\n",
+            )
+        );
+        let key_deleted = cleaned(&paths, &saved, false);
+        assert!(
+            key_deleted.contains("daily_request_limit") && !key_deleted.contains("setup_version"),
+            "{key_deleted}"
+        );
+        let restarted = built(&paths, &key_deleted);
+        assert!(!restarted.split_setup_recorded);
+        assert!(
+            restarted.split_saved_data,
+            "enabled and the request limit remain after the key is deleted"
+        );
+        let all_deleted = cleaned(&paths, &saved, true);
+        assert!(
+            !built(&paths, &all_deleted).split_saved_data,
+            "nothing is left to delete"
+        );
+    }
+
+    /// A data-only cleanup leaves the record of the Jev key. The next start offers the cleanup for
+    /// that key, and deleting it leaves nothing to offer the cleanup for.
+    #[test]
+    fn context_offers_split_cleanup_for_the_key_alone_after_the_data_is_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let saved = format!(
+            "[general]{account}\n{}",
+            concat!(
+                "[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n",
+                "daily_request_limit = 100\n",
+                "[split_inboxes.setup]\nsetup_version = 1\ncredential_backend = \"keyring\"\n",
+                "credential_ref = \"00000000-0000-4000-8000-000000000001\"\n",
+            )
+        );
+        let data_deleted = cleaned_of(&paths, &saved, false, true);
+        let restarted = built(&paths, &data_deleted);
+        assert!(restarted.split_setup_recorded, "{data_deleted}");
+        assert!(
+            !restarted.split_saved_data,
+            "only the record of the key remains: {data_deleted}"
+        );
+        let key_deleted = cleaned_of(&paths, &data_deleted, true, false);
+        let restarted = built(&paths, &key_deleted);
+        assert!(!restarted.split_setup_recorded && !restarted.split_saved_data);
+    }
+
+    /// The config writer keeps a `[split_inboxes]` that the user wrote as an inline table.
+    #[test]
+    fn context_offers_split_cleanup_for_settings_in_an_inline_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let context = built(
+            &paths,
+            "split_inboxes = { enabled = false, daily_request_limit = 100 }\n",
+        );
+        assert!(context.split_saved_data);
+    }
+
+    /// The usual saved setup: the record of the Jev key next to the split settings. Both flags
+    /// start set, so a key-only cleanup in that session still leaves the cleanup offered for the
+    /// settings.
+    #[test]
+    fn context_offers_split_cleanup_for_settings_saved_with_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let saved = format!(
+            "[general]{account}\n{}",
+            concat!(
+                "[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n",
+                "daily_request_limit = 100\n",
+                "[split_inboxes.setup]\nsetup_version = 1\ncredential_backend = \"keyring\"\n",
+                "credential_ref = \"00000000-0000-4000-8000-000000000001\"\n",
+            )
+        );
+        let started = built(&paths, &saved);
+        assert!(started.split_setup_recorded, "{saved}");
+        assert!(
+            started.split_saved_data,
+            "the settings are saved next to the key: {saved}"
         );
     }
 

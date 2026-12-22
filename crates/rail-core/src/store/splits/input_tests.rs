@@ -1,5 +1,7 @@
 use super::*;
+use crate::ops::splits::SplitTeachReadRequest;
 use crate::splits::{PartialReason, input::canonical_input};
+use crate::splits::{SplitId, SplitScope, SplitSnapshot};
 use crate::store::mark_split_fixture_bodies;
 use crate::store::splits::{test_support::fixture, thread_ref};
 
@@ -550,4 +552,227 @@ fn an_alias_message_in_drafts_is_never_the_routing_anchor() {
         Some(("sender@example.test".into(), "example.test".into())),
         "a message in the account's Drafts is its own mail, as in Sent"
     );
+}
+
+/// Both definitions keep their questions and gain a subject filter, so no split resolves
+/// locally by filter alone.
+fn question_filter_fixture() -> (Connection, SplitSnapshot) {
+    use crate::splits::ConfigRevision;
+    use crate::store::splits::{reconcile, test_support::write};
+
+    let (mut conn, mut snapshot) = fixture();
+    snapshot.revision = ConfigRevision::from_bytes(b"question filters");
+    for split in &mut snapshot.definitions {
+        split.filter = "subject:billing".into();
+    }
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    (conn, snapshot)
+}
+
+/// Thread 1 is prepared and routed into the second split by a `scope` Include rule. Thread 3
+/// then arrives from the same sender about something else, and is projected but not prepared.
+fn arrival_after_address_rule(scope: SplitScope) -> (SplitId, Connection, SplitSnapshot) {
+    use crate::store::splits::{
+        DirtyReason, mark_dirty, prepare, route,
+        test_support::{prepared, request, seed, write},
+    };
+
+    let (mut conn, snapshot) = question_filter_fixture();
+    let destination = snapshot.definitions[1].id;
+    let input = prepared(&conn, 1);
+    assert!(write(&mut conn, |tx| prepare(tx, &input)));
+    let mut change = request(&conn, &snapshot, &[1]);
+    change.scope = scope;
+    write(&mut conn, |tx| route(tx, &change, 1));
+    let ruled: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM split_rules
+             WHERE split_id=?1 AND scope=?2 AND decision='include')",
+            params![
+                destination.to_string(),
+                serde_json::to_value(scope).unwrap().as_str()
+            ],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        ruled,
+        "precondition: the route stored a {scope:?} Include rule"
+    );
+    seed(&conn, 1, 3);
+    conn.execute(
+        "UPDATE messages SET subject='Lunch plans' WHERE thread_id=3",
+        [],
+    )
+    .unwrap();
+    write(&mut conn, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    assert_eq!(prepared_revision(&conn, 3), 0, "precondition: not prepared");
+    (destination, conn, snapshot)
+}
+
+fn membership(conn: &Connection, thread_id: i64, split: SplitId) -> (String, String) {
+    conn.query_row(
+        "SELECT kind,source FROM split_memberships WHERE thread_id=?1 AND split_id=?2",
+        params![thread_id, split.to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn question_split_sender_override_files_new_mail_before_preparation() {
+    let (destination, conn, snapshot) = arrival_after_address_rule(SplitScope::Sender);
+    assert_eq!(
+        membership(&conn, 3, destination),
+        ("included".to_string(), "sender".to_string()),
+        "the sender rule files new mail that the filter alone would exclude"
+    );
+    let taught = crate::store::splits::teach_read(
+        &conn,
+        &SplitTeachReadRequest {
+            thread: thread_ref(&conn, 3).unwrap().unwrap(),
+            expected_revision: snapshot.revision.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        view::resolve_thread(&conn, 3, &[]).unwrap()[&destination].source,
+        taught.rules.resolutions[&destination].source,
+        "the sidebar and Teach me agree"
+    );
+}
+
+#[test]
+fn question_split_domain_override_files_new_mail_before_preparation() {
+    let (destination, conn, snapshot) = arrival_after_address_rule(SplitScope::Domain);
+    assert_eq!(
+        membership(&conn, 3, destination),
+        ("included".to_string(), "domain".to_string()),
+        "the domain rule files new mail that the filter alone would exclude"
+    );
+    let taught = crate::store::splits::teach_read(
+        &conn,
+        &SplitTeachReadRequest {
+            thread: thread_ref(&conn, 3).unwrap().unwrap(),
+            expected_revision: snapshot.revision.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        view::resolve_thread(&conn, 3, &[]).unwrap()[&destination].source,
+        taught.rules.resolutions[&destination].source,
+        "the sidebar and Teach me agree"
+    );
+}
+
+#[test]
+fn question_split_arrival_without_address_rules_stores_no_anchor() {
+    use crate::store::splits::{
+        DirtyReason, mark_dirty,
+        test_support::{seed, write},
+    };
+
+    let (mut conn, _) = question_filter_fixture();
+    seed(&conn, 1, 3);
+    write(&mut conn, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    assert_eq!(
+        anchor_of(&conn, 3),
+        (None, None),
+        "without a sender or domain rule, question splits pin no anchor at projection"
+    );
+}
+
+#[test]
+fn question_split_conversation_rule_pins_no_anchor_on_new_mail() {
+    let (_, conn, _) = arrival_after_address_rule(SplitScope::Conversation);
+    assert_eq!(
+        anchor_of(&conn, 3),
+        (None, None),
+        "a conversation rule never resolves by sender, so it pins no anchor"
+    );
+}
+
+#[test]
+fn question_split_cleared_sender_rule_pins_no_anchor_on_new_mail() {
+    use crate::store::splits::{
+        DirtyReason, mark_dirty, prepare, route,
+        test_support::{prepared, request, seed, write},
+        undo,
+    };
+
+    let (mut conn, snapshot) = question_filter_fixture();
+    let input = prepared(&conn, 1);
+    assert!(write(&mut conn, |tx| prepare(tx, &input)));
+    let mut change = request(&conn, &snapshot, &[1]);
+    change.scope = SplitScope::Sender;
+    let moved = write(&mut conn, |tx| route(tx, &change, 1));
+    write(&mut conn, |tx| undo(tx, moved.undo_token, 2));
+    let decisions: Vec<(String, String)> = conn
+        .prepare("SELECT DISTINCT scope,decision FROM split_rules")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let cleared = vec![("sender".to_string(), "cleared".to_string())];
+    assert_eq!(decisions, cleared, "precondition: undo cleared the rule");
+    seed(&conn, 1, 3);
+    write(&mut conn, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    assert_eq!(
+        anchor_of(&conn, 3),
+        (None, None),
+        "a cleared sender rule no longer resolves anything, so it pins no anchor"
+    );
+}
+
+#[test]
+fn question_split_sender_rule_files_new_mail_during_a_rebuild() {
+    use crate::splits::ConfigRevision;
+    use crate::store::splits::{
+        prepare, reconcile, route,
+        test_support::{prepared, request, seed, write},
+    };
+
+    let (mut conn, mut snapshot) = question_filter_fixture();
+    let destination = snapshot.definitions[1].id;
+    let input = prepared(&conn, 1);
+    assert!(write(&mut conn, |tx| prepare(tx, &input)));
+    let mut change = request(&conn, &snapshot, &[1]);
+    change.scope = SplitScope::Sender;
+    write(&mut conn, |tx| route(tx, &change, 1));
+    seed(&conn, 1, 3);
+    conn.execute(
+        "UPDATE messages SET subject='Lunch plans' WHERE thread_id=3",
+        [],
+    )
+    .unwrap();
+    let projected: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM split_memberships WHERE thread_id=3",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        projected, 0,
+        "precondition: only the rebuild projects thread 3"
+    );
+    // A new configuration revision starts a rebuild, which projects thread 3 through
+    // `view::reproject_rebuilding`.
+    snapshot.revision = ConfigRevision::from_bytes(b"question filters, rebuilt");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    assert_eq!(
+        membership(&conn, 3, destination),
+        ("included".to_string(), "sender".to_string()),
+        "the rebuild files new mail by the sender rule, not by the filter alone"
+    );
+}
+
+fn anchor_of(conn: &Connection, thread_id: i64) -> (Option<String>, Option<String>) {
+    conn.query_row(
+        "SELECT anchor_sender,anchor_domain FROM split_thread_state WHERE thread_id=?1",
+        [thread_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
 }

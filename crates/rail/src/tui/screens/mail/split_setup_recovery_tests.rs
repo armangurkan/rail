@@ -9,7 +9,7 @@ use rail_core::daemon::SplitCredentialVerifier;
 use rail_core::splits::jev::{JevError, JevErrorKind};
 use rail_core::splits::service::{SplitEvaluator, SystemClock};
 use rail_core::splits::setup::{SetupBusy, SetupFailure};
-use rail_core::splits::{EvaluationRequest, ValidatedBatch};
+use rail_core::splits::{CredentialRef, EvaluationRequest, ValidatedBatch};
 
 use super::*;
 use crate::tui::screens::jev_setup::{Focus as SetupFocus, JevSetupScreen};
@@ -86,8 +86,8 @@ fn feature_state(screen: &MailScreen) -> SplitFeatureState {
     screen.split.snapshot.as_ref().unwrap().feature_state
 }
 
-async fn open_on_bridge(fixture: &mut Fixture, bridge: &CutConnection) {
-    let connect = fixture.opening().await;
+/// Runs the parent's connect job, pins the bridge and settles Begin.
+async fn begin_on_bridge(fixture: &mut Fixture, connect: Vec<Effect>, bridge: &CutConnection) {
     let mut connected = execute(connect).await;
     let [TaskResult::Mail(MailEvent::Split(event))] = connected.as_mut_slice() else {
         panic!("actual parent connection reply")
@@ -100,6 +100,11 @@ async fn open_on_bridge(fixture: &mut Fixture, bridge: &CutConnection) {
     *result = Ok(bridge.client.clone());
     let begin = deliver(&mut fixture.screen, connected);
     settle(&mut fixture.screen, begin).await;
+}
+
+async fn open_on_bridge(fixture: &mut Fixture, bridge: &CutConnection) {
+    let connect = fixture.opening().await;
+    begin_on_bridge(fixture, connect, bridge).await;
     assert_eq!(
         setup(&fixture.screen).model().mode(),
         SplitSetupMode::Initial
@@ -476,5 +481,135 @@ async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_rea
     );
     assert_eq!(boundary.verifications.load(Ordering::SeqCst), 1);
     assert_eq!(boundary.evaluations.load(Ordering::SeqCst), 0);
+    f.stop().await;
+}
+
+/// One session through the real setters, from both startup flags false: setup completes,
+/// sorting is disabled and only the Jev key is deleted. The saved settings remain, so the
+/// cleanup entry stays.
+#[tokio::test]
+async fn split_cleanup_stays_offered_after_setup_disable_and_key_only_cleanup_in_one_session() {
+    let (mut f, _) = fixture().await;
+    assert!(!f.screen.ctx.split_setup_recorded && !f.screen.ctx.split_saved_data);
+    let opening = f.opening().await;
+    settle(&mut f.screen, opening).await;
+    review(&mut f).await;
+    let commit = activate(&mut f.screen, SetupFocus::Primary);
+    settle(&mut f.screen, commit).await;
+    let close = activate(&mut f.screen, SetupFocus::Read);
+    settle(&mut f.screen, close).await;
+    let disable = f.screen.split_action(Action::SplitToggle).unwrap();
+    settle(&mut f.screen, disable).await;
+    assert_eq!(feature_state(&f.screen), SplitFeatureState::Disabled);
+    assert!(matches!(
+        f.screen.modal,
+        Some(crate::tui::modals::Modal::SplitCleanup(_))
+    ));
+    assert!(press(&mut f.screen, KeyCode::Char('k')).is_empty());
+    let confirmed = press(&mut f.screen, KeyCode::Char('y'));
+    settle(&mut f.screen, confirmed).await;
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Selected split items deleted.")
+    );
+    let saved = config::load(&f.paths.config_file()).unwrap().split_inboxes;
+    assert!(saved.setup.is_none() && !saved.accounts.is_empty());
+    assert!(!f.screen.ctx.split_setup_recorded);
+    assert!(
+        f.screen
+            .split
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .definitions
+            .is_empty()
+    );
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "the saved settings remain after a key-only cleanup"
+    );
+    f.stop().await;
+}
+
+/// Selects one account in the settings of a profile with sorting off and saves. The daemon writes
+/// the settings, but its reply is lost.
+async fn save_settings_without_a_reply(f: &mut Fixture, bridge: &mut CutConnection) {
+    let list = f.screen.split_action(Action::SplitSetup).unwrap();
+    let connect = f.layer(list).await;
+    begin_on_bridge(f, connect, bridge).await;
+    assert!(!setup(&f.screen).model().enables_splits());
+    assert!(activate(&mut f.screen, SetupFocus::Account(0)).is_empty());
+    assert!(activate(&mut f.screen, SetupFocus::Primary).is_empty());
+    let commit = activate(&mut f.screen, SetupFocus::Primary);
+    let pending = tokio::spawn(execute(commit));
+    tokio::time::timeout(Duration::from_secs(5), bridge.committed.notified())
+        .await
+        .unwrap();
+    bridge.cut().await;
+    let replies = tokio::time::timeout(Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut refresh = deliver(&mut f.screen, replies);
+    assert_unknown(&f.screen);
+    refresh.extend(press(&mut f.screen, KeyCode::Esc));
+    settle(&mut f.screen, refresh).await;
+}
+
+/// With sorting off no List says that settings are saved. So after a save whose reply was lost,
+/// the screen itself keeps the cleanup entry for them.
+#[tokio::test]
+async fn split_cleanup_stays_offered_for_settings_whose_save_lost_its_reply() {
+    let (mut f, _) = fixture().await;
+    // Only the record of the Jev key is saved, as a data-only cleanup leaves the config.
+    let key = CredentialRef::new();
+    let only_the_key = format!(
+        "{CONFIG}[split_inboxes.setup]\nsetup_version=1\ncredential_backend='file'\ncredential_ref='{key}'\n"
+    );
+    std::fs::write(f.paths.config_file(), only_the_key).unwrap();
+    f.screen.ctx.split_setup_recorded = true;
+    let mut bridge = CutConnection::connect(&f.paths.socket_file()).await;
+    save_settings_without_a_reply(&mut f, &mut bridge).await;
+    let open = f.screen.split_action(Action::SplitCleanup).unwrap();
+    settle(&mut f.screen, open).await;
+    assert!(press(&mut f.screen, KeyCode::Char('k')).is_empty());
+    let confirmed = press(&mut f.screen, KeyCode::Char('y'));
+    settle(&mut f.screen, confirmed).await;
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Selected split items deleted.")
+    );
+    let saved = config::load(&f.paths.config_file()).unwrap().split_inboxes;
+    assert!(!saved.enabled && saved.setup.is_none() && !saved.accounts.is_empty());
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "the saved settings remain after a key-only cleanup"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn split_cleanup_is_not_offered_after_setup_lost_its_connection_before_a_save() {
+    let (mut f, _) = fixture().await;
+    let mut bridge = CutConnection::connect(&f.paths.socket_file()).await;
+    open_on_bridge(&mut f, &bridge).await;
+    bridge.cut().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while setup(&f.screen).model().error().is_none() {
+            assert!(f.screen.update(Msg::Tick).is_empty());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        setup(&f.screen).model().error(),
+        Some(SetupFailure::Disconnected)
+    );
+    assert_eq!(feature_state(&f.screen), SplitFeatureState::Disabled);
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing was saved"
+    );
     f.stop().await;
 }

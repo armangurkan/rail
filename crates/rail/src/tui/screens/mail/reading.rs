@@ -689,6 +689,7 @@ impl MailScreen {
             // Only the calendar's palette offers these.
             Target::CalendarOn { .. } | Target::CalendarOff { .. } => Vec::new(),
             Target::Scope(scope) => self.open_palette_scope(scope),
+            Target::SplitEnable(enable) => self.split_set_enabled(enable),
             Target::Action(Action::GlobalQuit) => vec![Effect::Quit],
             Target::Action(action) => {
                 let mut effects = self.focus_for(action);

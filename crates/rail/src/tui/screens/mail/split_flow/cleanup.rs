@@ -53,13 +53,17 @@ impl MailScreen {
                 delete_data,
                 confirm: true,
             }),
-            Pending::Cleanup { delete_key },
+            Pending::Cleanup {
+                delete_key,
+                delete_data,
+            },
         )
     }
 
     pub(super) fn split_cleanup_reply(
         &mut self,
         delete_key: bool,
+        delete_data: bool,
         result: Result<SplitReply, OpError>,
     ) -> Vec<Effect> {
         const UNKNOWN: &str =
@@ -68,6 +72,9 @@ impl MailScreen {
             Ok(SplitReply::Cleanup) => {
                 if delete_key {
                     self.ctx.split_setup_recorded = false;
+                }
+                if delete_data {
+                    self.ctx.split_saved_data = false;
                 }
                 "Selected split items deleted."
             }

@@ -350,7 +350,7 @@ fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survi
     );
 }
 
-fn seed_model_prediction(db: &mut Connection, id: i64, split: SplitId) {
+pub(super) fn seed_model_prediction(db: &mut Connection, id: i64, split: SplitId) {
     let thread = thread_ref(db, id).unwrap().unwrap();
     let input = crate::store::splits::personal::bounded_input(db, &thread)
         .unwrap()
@@ -540,4 +540,64 @@ fn forgetting_a_used_lesson_repairs_only_the_accounts_inbox() {
     let large = inbox_repair_pages(1024);
     eprintln!("teach_count_repair inbox=38 archive=0 pages={small} archive=1024 pages={large}");
     assert_eq!(small, large);
+}
+
+fn has_job(db: &Connection, id: i64) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM split_jobs WHERE thread_id=?1)",
+        [id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// One question split, a lesson taught on conversation 1, then conversation 3 arriving with the
+/// same content. The lesson files 3 locally at arrival, so 3 has no job.
+fn taught_arrival() -> (Connection, SplitSnapshot) {
+    let (mut db, mut snapshot) = fixture();
+    snapshot.definitions[0].question = "Is there an ongoing operational incident?".into();
+    snapshot.definitions.truncate(1);
+    snapshot.revision = ConfigRevision::from_bytes(b"forget then retry");
+    let split = snapshot.definitions[0].id;
+    write(&mut db, |tx| reconcile(tx, &snapshot));
+    contents(&db, 1, "Pager alert INC-1042", ALERT);
+    save(&mut db, &snapshot, 1, RuleDecision::Include, true, false);
+    arrive(&mut db, 1, 3, "Pager alert INC-1044", ALERT);
+    assert_eq!(
+        view::resolve_thread(&db, 3, &[]).unwrap()[&split].source,
+        ResolutionSource::Personal
+    );
+    assert!(
+        !has_job(&db, 3),
+        "a local decision at arrival creates no job"
+    );
+    (db, snapshot)
+}
+
+#[test]
+fn retry_queues_a_matching_arrival_after_its_only_lesson_is_forgotten() {
+    let (mut db, snapshot) = taught_arrival();
+    save(&mut db, &snapshot, 1, RuleDecision::Include, false, true);
+    let b = thread_ref(&db, 3).unwrap().unwrap();
+    let queued = write(&mut db, |tx| retry(tx, Some(&b), 30));
+    assert_eq!(
+        queued, 1,
+        "the withdrawn lesson leaves the question pending"
+    );
+    assert_eq!(
+        due_threads(&db, 30, 100)
+            .unwrap()
+            .iter()
+            .filter(|t| t.thread_id == 3)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn retry_leaves_a_locally_resolved_arrival_without_hosted_work() {
+    let (mut db, _snapshot) = taught_arrival();
+    let b = thread_ref(&db, 3).unwrap().unwrap();
+    assert_eq!(write(&mut db, |tx| retry(tx, Some(&b), 30)), 0);
+    assert!(!has_job(&db, 3), "a local decision needs no hosted request");
 }

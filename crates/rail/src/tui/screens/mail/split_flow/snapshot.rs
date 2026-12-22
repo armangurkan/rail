@@ -228,9 +228,10 @@ impl MailScreen {
     }
 
     pub(super) fn split_listed(&mut self, snapshot: SplitListResponse) -> Vec<Effect> {
-        // The inactive daemon serves configuration without opening the split store. Its
-        // snapshot has no store revision. A concurrent notification still forces a reread.
-        let inactive = snapshot.feature_state == SplitFeatureState::Disabled
+        // The inactive daemon serves configuration without opening the split store, for a
+        // disabled feature, a required setup and a paused setup alike. Its snapshot has no
+        // store revision. A concurrent notification still forces a reread.
+        let inactive = snapshot.feature_state != SplitFeatureState::Ready
             && snapshot.view_revision.0 == 0
             && !self.split.snapshot_due;
         if !inactive && snapshot.view_revision.0 < self.split.known_revision {
@@ -251,10 +252,7 @@ impl MailScreen {
         self.split.known_revision = snapshot.view_revision.0;
         // A lost setup reply does not make a completed wizard. A later authoritative
         // feature state does establish that its saved setup/settings entry exists.
-        self.ctx.split_setup_recorded |= matches!(
-            snapshot.feature_state,
-            SplitFeatureState::Ready | SplitFeatureState::Paused
-        );
+        self.note_saved_setup(snapshot.feature_state);
         if let Some((_, manager)) = self.split.manager.as_mut() {
             manager.refresh_list(snapshot.clone(), self.split.snapshot_due);
         }
@@ -273,6 +271,13 @@ impl MailScreen {
             effects.extend(self.apply_split_intent(intent));
         }
         effects
+    }
+
+    /// A Ready or Paused list proves that the setup record and its saved settings exist.
+    fn note_saved_setup(&mut self, state: SplitFeatureState) {
+        let recorded = matches!(state, SplitFeatureState::Ready | SplitFeatureState::Paused);
+        self.ctx.split_setup_recorded |= recorded;
+        self.ctx.split_saved_data |= recorded;
     }
 
     // Sorting can advance after every List read. Its definitions can seed a guarded

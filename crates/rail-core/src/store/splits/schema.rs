@@ -255,6 +255,7 @@ pub fn prepare(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<bool>
             return Ok(false);
         }
         if prepared == dirty && old_hash.as_deref() == Some(input.canonical.hash.as_str()) {
+            classify_again(tx, input)?;
             return Ok(true);
         }
         if serde_json::to_vec(&input.canonical.state)?.len() > 24 * 1024 {
@@ -270,6 +271,17 @@ pub fn prepare(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<bool>
         bump_view(tx)?;
         Ok(true)
     })
+}
+
+/// The mail is as it was prepared, but the lessons can have changed since then. A Teach me review
+/// skips a long conversation, and for any other one it can still be waiting. So the lessons see
+/// each open question once more before it goes to the hosted model. Every other decision stays.
+fn classify_again(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<()> {
+    if super::personal::classify_open(tx, &input.thread, &input.canonical)? {
+        refresh_job(tx, input.thread.thread_id)?;
+        bump_view(tx)?;
+    }
+    Ok(())
 }
 
 fn write_prepared(
@@ -315,6 +327,57 @@ pub(super) fn refresh_job_with_eligibility(
     if !eligible {
         return suspend_job(conn, id, false);
     }
+    if thread_pending(conn, id)? {
+        conn.prepare_cached(
+            "INSERT INTO split_jobs(thread_id,state) VALUES(?1,'queued')
+            ON CONFLICT(thread_id) DO UPDATE SET suspended=0",
+        )?
+        .execute([id])?;
+    } else {
+        suspend_job(conn, id, true)?;
+    }
+    Ok(())
+}
+
+/// Refresh the job after a background writer (Teach me review, reward recheck, check of recorded
+/// decisions) looked at a conversation. When a recorded lesson or vote no longer holds, its
+/// question goes back to the hosted model: the job is created, or its suspension is cleared.
+/// Without a record a background writer never creates a job and never clears a suspension: other
+/// new provider work starts only from mail, setup or the user. While the model of a recorded vote
+/// still trains, the job stays as it is.
+pub(super) fn refresh_background_job(
+    conn: &Connection,
+    id: i64,
+    had_local_decision: bool,
+) -> StoreResult<()> {
+    if (!had_local_decision || vote_awaits_model(conn, id)?) && thread_pending(conn, id)? {
+        return Ok(());
+    }
+    refresh_job(conn, id)
+}
+
+/// Whether a lesson or a trained vote is recorded for this conversation, current or not.
+pub(super) fn has_local_decision(conn: &Connection, id: i64) -> StoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM split_memberships WHERE thread_id=?1 AND personal_revision IS NOT NULL",
+        )?
+        .exists([id])?)
+}
+
+fn vote_awaits_model(conn: &Connection, id: i64) -> StoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM split_memberships m JOIN threads t ON t.id=m.thread_id
+            JOIN split_reward_models r ON r.account_id=t.account_id AND r.split_id=m.split_id
+            WHERE m.thread_id=?1 AND m.reward_version IS NOT NULL AND r.wanted<>r.active",
+        )?
+        .exists([id])?)
+}
+
+/// Whether an enabled question split still waits for a hosted answer for this conversation:
+/// no manual, filter or current local decision covers it.
+fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
     let pending_sql = "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_definitions d
         ON d.id=m.split_id WHERE m.thread_id=?1 AND d.enabled=1 AND d.question_hash<>'' AND m.source='none'
         AND m.kind IN ('pending','error') AND NOT EXISTS (
@@ -330,16 +393,7 @@ pub(super) fn refresh_job_with_eligibility(
     let pending: bool = conn
         .prepare_cached(pending_sql)?
         .query_row([id], |r| r.get(0))?;
-    if pending {
-        conn.prepare_cached(
-            "INSERT INTO split_jobs(thread_id,state) VALUES(?1,'queued')
-            ON CONFLICT(thread_id) DO UPDATE SET suspended=0",
-        )?
-        .execute([id])?;
-    } else {
-        suspend_job(conn, id, true)?;
-    }
-    Ok(())
+    Ok(pending)
 }
 
 fn suspend_job(conn: &Connection, id: i64, preserve_reserved: bool) -> StoreResult<()> {

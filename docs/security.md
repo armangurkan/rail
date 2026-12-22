@@ -144,6 +144,11 @@ retry can send the same mail again. Exact sender and domain rules, manual
 filing, Teach me examples and CPU training run on your computer. Saving or
 undoing a lesson does not itself send the lesson or its training examples;
 hosted sorting can still evaluate eligible mail while it is enabled.
+A conversation that was filed on your computer can go to Jev once nothing
+local files it any more. This can happen when you undo or reset a filing or a
+rule, forget an example or teach the opposite. It can also happen when an
+example leaves with its deleted conversation or makes room for a newer one, or
+when a newly trained model stops filing the conversation.
 
 TypeSafe says it does not train Jev on customer inputs or outputs. Its standard
 service has no published fixed retention period. Rail cannot see or enforce

@@ -4,10 +4,19 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::{DaemonContext, SplitRuntime, load_key, read_config};
+use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::SplitApplyState;
 use crate::splits::ConfigRevision;
 use crate::store::splits::{RepairContext, SplitWrite, SplitWriteOutcome};
+
+/// What the credential probe left behind.
+enum Probe {
+    /// The store recorded the repair and the actor's revision is cleared.
+    Repaired,
+    /// The probe ended without a repair; this is the state to report.
+    Ended(SplitApplyState),
+}
 
 impl SplitRuntime {
     pub(super) async fn verify_repair(
@@ -25,35 +34,77 @@ impl SplitRuntime {
         let Some(epoch) = self.repair_epoch(ctx, &proof.revision).await? else {
             return Ok(SplitApplyState::SavedPendingReconcile);
         };
+        let probe = self.probe(ctx, proof, &key, epoch).await;
+        match probe {
+            Ok(Probe::Repaired) => {
+                self.reconcile(ctx).await?;
+                Ok(crate::daemon::handlers::splits::mutation_state(ctx).await)
+            }
+            Ok(Probe::Ended(state)) => {
+                self.restore_local(ctx, epoch).await;
+                Ok(state)
+            }
+            Err(error) => {
+                self.restore_local(ctx, epoch).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn probe(
+        self: &Arc<Self>,
+        ctx: &DaemonContext,
+        proof: RepairContext,
+        key: &JevApiKey,
+        epoch: u64,
+    ) -> Result<Probe, OpError> {
         let verifier = ctx.split_verifier()?;
-        let verified = tokio::select! {
+        let answer = tokio::select! {
             biased;
-            () = self.epoch_changed(epoch) => return Ok(SplitApplyState::SavedPendingReconcile),
-            result = verifier.verify(&key) => result,
+            () = self.epoch_changed(epoch) => {
+                return Ok(Probe::Ended(SplitApplyState::SavedPendingReconcile));
+            }
+            result = verifier.verify(key) => result,
         };
-        if verified.is_err() {
-            return Ok(SplitApplyState::RepairRequired);
+        if answer.is_err() {
+            return Ok(Probe::Ended(SplitApplyState::RepairRequired));
         }
         let editing = self.editing.lock().await;
         if self.control_epoch() != epoch || read_config(ctx).await?.1 != proof.revision {
-            return Ok(SplitApplyState::SavedPendingReconcile);
+            return Ok(Probe::Ended(SplitApplyState::SavedPendingReconcile));
         }
         let writer = ctx.sync.writer(ctx).await?;
         let repaired = writer
             .split_at(SplitWrite::RepairVerified { context: proof }, self.now())
             .await?;
         if !matches!(repaired, SplitWriteOutcome::Applied(true)) {
-            return Ok(SplitApplyState::RepairRequired);
+            return Ok(Probe::Ended(SplitApplyState::RepairRequired));
         }
         if self.control_epoch() != epoch {
-            return Ok(SplitApplyState::SavedPendingReconcile);
+            return Ok(Probe::Ended(SplitApplyState::SavedPendingReconcile));
         }
         if let Some(active) = self.running.lock().await.as_mut() {
             active.revision = None;
         }
         drop(editing);
-        self.reconcile(ctx).await?;
-        Ok(crate::daemon::handlers::splits::mutation_state(ctx).await)
+        Ok(Probe::Repaired)
+    }
+
+    /// A probe that ends without a repair leaves the fenced actor closed at its kept revision.
+    /// Reopen local work the way the repaired path does, unless another control change owns it.
+    async fn restore_local(self: &Arc<Self>, ctx: &DaemonContext, epoch: u64) {
+        {
+            let _editing = self.editing.lock().await;
+            if self.control_epoch() != epoch {
+                return;
+            }
+            if let Some(active) = self.running.lock().await.as_mut() {
+                active.revision = None;
+            }
+        }
+        if let Err(error) = self.reconcile(ctx).await {
+            self.report_reconcile_error(&error);
+        }
     }
 
     async fn repair_epoch(

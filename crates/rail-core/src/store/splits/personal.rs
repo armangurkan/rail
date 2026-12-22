@@ -1,6 +1,6 @@
 //! Retained evidence is created only by explicit selected Teach. Readers inspect
 //! a revision on the normal filing row and never classify mail.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
@@ -316,6 +316,7 @@ pub(super) fn prepare_rebuilding(
     Ok(())
 }
 
+/// Decide every split again. The records of older lessons go first.
 pub(super) fn classify(
     conn: &Connection,
     thread: &ThreadRef,
@@ -326,6 +327,33 @@ pub(super) fn classify(
         WHERE thread_id=?1 AND personal_revision IS NOT NULL AND reward_version IS NULL",
     )?
     .execute([thread.thread_id])?;
+    let scopes = lesson_scopes(conn, thread.account_id)?;
+    decide(conn, thread, input, &scopes)?;
+    Ok(())
+}
+
+/// Decide only the splits that nothing else decides, and return whether a lesson decided one.
+/// This clears no record: only a split that a lesson files now gets a new one.
+pub(super) fn classify_open(
+    conn: &Connection,
+    thread: &ThreadRef,
+    input: &CanonicalInput,
+) -> StoreResult<bool> {
+    let mut scopes = lesson_scopes(conn, thread.account_id)?;
+    if scopes.is_empty() {
+        return Ok(false);
+    }
+    let open: BTreeSet<String> = super::view::resolve_thread(conn, thread.thread_id, &[])?
+        .into_iter()
+        .filter(|(_, resolution)| resolution.is_open())
+        .map(|(split, _)| split.to_string())
+        .collect();
+    scopes.retain(|(split, _)| open.contains(split));
+    decide(conn, thread, input, &scopes)
+}
+
+/// The enabled question splits that have a lesson of this account, each with its question.
+fn lesson_scopes(conn: &Connection, account: i64) -> StoreResult<Vec<(String, String)>> {
     let mut scopes = conn.prepare_cached(
         "SELECT p.split_id,d.question FROM split_personal_scopes p
         JOIN split_definitions d ON d.id=p.split_id AND d.enabled=1 AND d.question_hash<>''
@@ -333,28 +361,37 @@ pub(super) fn classify(
           WHERE e.account_id=p.account_id AND e.split_id=p.split_id AND e.shown IS NULL)
         ORDER BY p.split_id LIMIT 20",
     )?;
-    let scopes = scopes
-        .query_map([thread.account_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(scopes
+        .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Let the lessons of these splits decide, and return whether one of them did.
+fn decide(
+    conn: &Connection,
+    thread: &ThreadRef,
+    input: &CanonicalInput,
+    scopes: &[(String, String)],
+) -> StoreResult<bool> {
     if scopes.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(query) = personalization::extract(input) else {
-        return Ok(());
+        return Ok(false);
     };
     conn.prepare_cached(
         "UPDATE split_thread_state SET personal_input_revision=dirty_revision
         WHERE thread_id=?1 AND personal_input_revision IS NOT dirty_revision",
     )?
     .execute([thread.thread_id])?;
+    let mut decided = false;
     for (split, criterion) in scopes {
-        if let Some((choice, ordinal)) = classify_scope(conn, thread, &split, &criterion, &query)? {
-            apply_scope_choice(conn, thread, &split, choice, ordinal)?;
+        if let Some((choice, ordinal)) = classify_scope(conn, thread, split, criterion, &query)? {
+            apply_scope_choice(conn, thread, split, choice, ordinal)?;
+            decided = true;
         }
     }
-    Ok(())
+    Ok(decided)
 }
 
 fn classify_scope(

@@ -1,12 +1,18 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::sync::Notify;
 
 use super::{CONFIG, TestDaemon, definition};
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
 use crate::daemon::DaemonClient;
+use crate::daemon::SplitCredentialVerifier;
 use crate::ops::{op, splits::*};
 use crate::paths::Paths;
 use crate::provider::mock::MockProvider;
+use crate::splits::jev::{JevError, JevErrorKind};
 use crate::splits::{
     ConfigRevision, CredentialRef, ResolutionKind, RuleDecision, SplitId, ThreadRef,
 };
@@ -337,4 +343,196 @@ async fn split_daemon_teaches_selected_conversation_before_any_scan_page() {
     let change = session.exclusion_request(&read, &current);
     session.fence_disconnected_write(&read, change).await;
     session.daemon.stop().await;
+}
+
+/// A credential probe with a fixed answer: `true` accepts the key.
+struct FixedVerifier(bool);
+
+#[async_trait]
+impl SplitCredentialVerifier for FixedVerifier {
+    async fn verify(&self, _: &JevApiKey) -> Result<(), JevError> {
+        if self.0 {
+            Ok(())
+        } else {
+            Err(JevError::new(JevErrorKind::AuthFailed))
+        }
+    }
+}
+
+/// Splits published by a first daemon, then hosted sorting paused by an authentication
+/// failure (`jobs.rs:649-657` writes the same latch). Returns a fresh, unserved context whose
+/// credential probe answers `accepts`, the first split, the selected conversation and the
+/// published revision.
+async fn auth_paused(
+    paths: &Paths,
+    accepts: bool,
+) -> (
+    crate::daemon::DaemonContext,
+    SplitId,
+    ThreadRef,
+    ConfigRevision,
+) {
+    let first = SplitId::new();
+    configure(paths, first, SplitId::new());
+    let (provider, thread_id) = seed_selected(paths);
+    let (ctx, _urls) = daemon_context(paths);
+    let daemon = TestDaemon::start(ctx.with_provider_factory(mock_factory(&provider))).await;
+    let listed = published(&daemon.connect().await).await;
+    daemon.stop().await;
+    let store = Store::open(&paths.db_file()).unwrap();
+    store
+        .conn()
+        .execute(
+            "UPDATE split_runtime SET dispatch_pause='auth_failed',pause_epoch=pause_epoch+1",
+            [],
+        )
+        .unwrap();
+    let thread = splits::thread_ref(store.conn(), thread_id)
+        .unwrap()
+        .unwrap();
+    let (mut ctx, _urls) = daemon_context(paths);
+    ctx.split_verifier = Some(Arc::new(FixedVerifier(accepts)));
+    (
+        ctx.with_provider_factory(mock_factory(&provider)),
+        first,
+        thread,
+        listed.revision,
+    )
+}
+
+#[tokio::test]
+async fn split_daemon_failed_repair_keeps_local_teaching_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (ctx, first, thread, revision) = auth_paused(&paths, false).await;
+    let state = ctx.splits.repair_current(&ctx, &revision).await.unwrap();
+    assert_eq!(state, SplitApplyState::RepairRequired);
+    let daemon = TestDaemon::start(ctx).await; // serve the context the repair left behind
+    let client = daemon.connect().await;
+    let read = SplitTeachReadRequest {
+        thread: thread.clone(),
+        expected_revision: revision.clone(),
+    };
+    let current = client
+        .call::<op::SplitTeachRead>(&read)
+        .await
+        .expect("local Teach me reads after a failed repair");
+    client
+        .call::<op::SplitTeachApply>(&SplitTeachApplyRequest {
+            thread,
+            split_id: first,
+            decision: RuleDecision::Exclude,
+            learn_similar: false,
+            forget_example: false,
+            expected_revision: revision,
+            expected_rules_revision: current.rules.rules_revision,
+            expected_epoch: current.epoch,
+        })
+        .await
+        .expect("local Teach me applies after a failed repair");
+    let store = Store::open_reader(&paths.db_file()).unwrap();
+    let leased: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM split_jobs WHERE state='leased'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leased, 0, "no hosted request leaves the queue");
+    let pause: String = store
+        .conn()
+        .query_row("SELECT dispatch_pause FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pause, "auth_failed", "hosted sorting stays paused");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn split_daemon_failed_repair_write_keeps_local_teaching_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (ctx, _first, _thread, revision) = auth_paused(&paths, true).await;
+    ctx.splits.reconcile(&ctx).await.unwrap();
+    let store = Store::open(&paths.db_file()).unwrap();
+    let ready: i64 = store
+        .conn()
+        .query_row("SELECT ready FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        ready, 1,
+        "repair_verified needs the published runtime (status.rs:47-53)"
+    );
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER reject_split_repair BEFORE UPDATE OF dispatch_pause ON split_runtime
+             WHEN NEW.dispatch_pause IS NULL
+             BEGIN SELECT RAISE(ABORT,'synthetic repair failure'); END;",
+        )
+        .unwrap();
+    assert!(ctx.splits.repair_current(&ctx, &revision).await.is_err());
+    let pause: String = store
+        .conn()
+        .query_row("SELECT dispatch_pause FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        pause, "auth_failed",
+        "the failed write left hosted sorting paused"
+    );
+    assert!(
+        ctx.splits.teach_permit(&revision).await.is_ok(),
+        "local Teach me stays open after a failed repair write"
+    );
+    ctx.splits.shutdown().await;
+    ctx.sync.shutdown(Duration::from_secs(1)).await;
+}
+
+/// A credential probe that answers only after the test releases it.
+#[derive(Default)]
+struct HeldVerifier {
+    entered: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl SplitCredentialVerifier for HeldVerifier {
+    async fn verify(&self, _: &JevApiKey) -> Result<(), JevError> {
+        self.entered.notify_one();
+        self.release.notified().await;
+        Err(JevError::new(JevErrorKind::AuthFailed))
+    }
+}
+
+#[tokio::test]
+async fn split_daemon_close_during_repair_keeps_local_teaching_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    let (mut ctx, _first, _thread, revision) = auth_paused(&paths, false).await;
+    let held = Arc::new(HeldVerifier::default());
+    ctx.split_verifier = Some(held.clone());
+    // A newer control change (the gate a configuration write closes) lands while the probe waits.
+    let close = async {
+        held.entered.notified().await;
+        ctx.splits.close_gate().await.unwrap();
+        held.release.notify_one();
+    };
+    let (state, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(ctx.splits.repair_current(&ctx, &revision), close)
+    })
+    .await
+    .expect("the repair ends once a newer close supersedes it");
+    assert_eq!(state.unwrap(), SplitApplyState::SavedPendingReconcile);
+    assert!(
+        ctx.splits.teach_permit(&revision).await.is_err(),
+        "the newer close keeps local Teach me closed"
+    );
+    let store = Store::open_reader(&paths.db_file()).unwrap();
+    let pause: String = store
+        .conn()
+        .query_row("SELECT dispatch_pause FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pause, "auth_failed", "hosted sorting stays paused");
+    ctx.splits.shutdown().await;
+    ctx.sync.shutdown(Duration::from_secs(1)).await;
 }

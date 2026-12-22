@@ -12,7 +12,7 @@ use super::{BudgetReservation, FailureKind, RequestReservation, SplitStoreError,
 use crate::splits::input::{ACTIVE_QUESTION_TEMPLATE, QuestionTemplate};
 use crate::splits::{
     ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, QuestionHash,
-    ResolutionSource, RuntimeGeneration, SplitId, ThreadRef, ValidatedBatch,
+    RuntimeGeneration, SplitId, ThreadRef, ValidatedBatch,
 };
 
 struct Job {
@@ -308,8 +308,8 @@ fn needs_mail_evidence(
     request: &EvaluationRequest,
     input: &PreparedInput,
 ) -> StoreResult<bool> {
-    // Only enrich an already-scheduled, consented evaluation. A Teach action,
-    // background review or cache miss never creates an additional provider job.
+    // Only enrich an already-scheduled, consented evaluation. A missing answer here
+    // never creates a provider job of its own.
     Ok(request.questions.len() < 20
         && input.canonical.completeness.is_complete()
         && request.state["messages"]
@@ -358,11 +358,7 @@ fn pending_request(
             return Err(SplitStoreError::InvalidInput);
         }
         let resolution = resolutions.get(&id).ok_or(SplitStoreError::Conflict)?;
-        if !enabled
-            || question.is_empty()
-            || resolution.source != ResolutionSource::None
-            || resolution.probability.is_some()
-        {
+        if !enabled || question.is_empty() || !resolution.is_open() {
             continue;
         }
         hashes.insert(id, hash.parse().map_err(|_| SplitStoreError::InvalidInput)?);
@@ -667,6 +663,7 @@ fn apply_provider_failure(
 }
 
 /// Explicit retry resets attempts but never request accounting.
+/// It reports only jobs that can run now: a reset row that stays suspended is not queued work.
 pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> StoreResult<u64> {
     atomic(tx, || {
         let state = runtime(tx)?;
@@ -679,7 +676,14 @@ pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> Stor
                 return Err(SplitStoreError::Conflict);
             }
         }
-        let count=tx.execute("UPDATE split_jobs SET state='queued',attempts=0,next_attempt_at=0,error_code=NULL,
+        // A conversation that a local decision resolved has no job. Work out again whether it
+        // needs one, so a question that is pending again enters the queue.
+        if let Some(thread) = thread
+            && job(tx, thread.thread_id)?.is_none()
+        {
+            refresh_job(tx, thread.thread_id)?;
+        }
+        let reset=tx.execute("UPDATE split_jobs SET state='queued',attempts=0,next_attempt_at=0,error_code=NULL,
             lease_id=NULL,lease_until=NULL,request_reserved=0 WHERE (state<>'leased' OR lease_until<=?2)
             AND (?1 IS NULL OR thread_id=?1)",params![thread.map(|thread|thread.thread_id),now])?;
         let ids=tx.prepare("SELECT thread_id FROM split_jobs WHERE state='queued' AND (?1 IS NULL OR thread_id=?1)")?
@@ -690,9 +694,15 @@ pub fn retry(tx: &Transaction<'_>, thread: Option<&ThreadRef>, now: i64) -> Stor
         for id in &ids {
             refresh_job(tx, *id)?;
         }
-        if count > 0 {
+        if reset > 0 {
             bump_view(tx)?;
         }
-        Ok(count as u64)
+        let runnable: i64 = tx.query_row(
+            "SELECT count(*) FROM split_jobs WHERE state='queued' AND suspended=0
+             AND (?1 IS NULL OR thread_id=?1)",
+            [thread.map(|thread| thread.thread_id)],
+            |r| r.get(0),
+        )?;
+        u64::try_from(runnable).map_err(|_| SplitStoreError::InvalidInput)
     })
 }
