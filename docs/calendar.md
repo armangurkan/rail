@@ -518,9 +518,10 @@ summary, when it is, its calendar and your answer now, then the keys:
   note save is still being sent, and takes nothing back when it was not queued or another answer
   followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless you made
   a new event, change, deletion or note save after that answer and `z` can take it back already:
-  then it does. When a later action changes what `z` takes back, the notice that offered `z` leaves
-  the key bar. Mail's `z` takes back only mail's actions (an answer given from mail's reader is
-  one, see [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
+  then it takes that back at once, and the answer too once it is queued. When a later action
+  changes what `z` takes back, the notice that offered `z` leaves the key bar. Mail's `z` takes
+  back only mail's actions (an answer given from mail's reader is one, see
+  [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
   answers, [new events](#adding-events), [changes and deletions](#changing-and-deleting-events)
   and [note saves](#notes).
 - **Already given:** an answer the occurrence already has, without a note, sends nothing:
