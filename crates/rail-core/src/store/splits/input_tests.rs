@@ -304,7 +304,7 @@ fn prepared_revision(conn: &Connection, thread_id: i64) -> i64 {
     .unwrap()
 }
 
-fn add_message(conn: &Connection, id: i64, date: i64, internal: i64, sender: &str) {
+pub(super) fn add_message(conn: &Connection, id: i64, date: i64, internal: i64, sender: &str) {
     let addresses = serde_json::to_string(&vec![serde_json::json!({"address":sender})]).unwrap();
     let recipients: Vec<_> = (0..24)
         .map(|n| serde_json::json!({"address":format!("person{n}@example.test")}))
