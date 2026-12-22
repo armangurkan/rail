@@ -498,7 +498,9 @@ summary, when it is, its calendar and your answer now, then the keys:
   changes the occurrence you answered from, but occurrences that were answered on their own before
   keep their answers: answer those one by one.
 - **What it shows:** the key bar says `declined · z undoes` (with `for the series` and
-  `with a note` when they apply), the key bar's account part counts the answer waiting
+  `with a note` when they apply), or `declined` alone when the answer is not what `z` takes back:
+  another answer followed it, or a new event, change, deletion or note save you made after it
+  finished first. The key bar's account part counts the answer waiting
   (`work ✓ 1 queued`), and the inspector's line reads `Your answer: declined (queued)`, then
   `(sending)`, and nothing more once it is sent; when it failed, the answer the event had before
   is followed by `(not sent, see :errors)`, so an invitation not answered before reads
