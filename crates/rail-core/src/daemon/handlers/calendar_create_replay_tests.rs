@@ -145,11 +145,13 @@ fn made(r: &Running, remote: &str) -> Vec<String> {
 /// Microsoft 365: the store check does not answer a replay, so the replay is queued again under
 /// the same key, the create's `transactionId`. The mock refuses it as Graph refuses one it
 /// still knows, the lookup by the key finds the event the first try made, and the row settles
-/// on it and clears: two posts under one key, one event, no row left. The mock made that event
-/// under the key's own text, which a Graph id never is, so the store holds an event under the
-/// key: on Microsoft 365 that says nothing, and the replay still goes to Graph.
+/// on it and clears: two posts under one key, one event, no row left. The mock refuses the
+/// second post whatever its key, so the one event is the mock's part and the equal keys are
+/// Rail's. The mock made that event under the key's own text, which a Graph id never is, so the
+/// store holds an event under the key: on Microsoft 365 that says nothing, and the replay still
+/// goes to Graph.
 #[tokio::test]
-async fn a_graph_create_replayed_after_sync_cleared_it_reuses_its_key_and_makes_one_event() {
+async fn a_graph_create_replayed_after_sync_cleared_it_reuses_its_key_and_finds_the_first_event() {
     let (mut r, [account, calendar]) = held(&[CORP.to_string()], "corp", CORP_CALENDAR).await;
     let request = tomorrow(calendar);
     let key = made_and_cleared(&r, account, &request).await;
