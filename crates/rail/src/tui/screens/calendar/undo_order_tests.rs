@@ -124,6 +124,32 @@ async fn a_deletion_queued_while_an_answer_is_out_is_what_z_takes_back() {
     assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
 }
 
+/// The answer is out when Retro review's deletion is sent and queued: the answer's later reply
+/// is not what `z` takes back, so its notice says only what it sent, and `z` takes the deletion
+/// back.
+#[tokio::test]
+async fn an_answers_reply_after_a_newer_deletion_says_only_what_it_sent() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let held = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.fake.set_event(budget_detail(retro()));
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('x')).await;
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\" · z undoes"));
+
+    settle(&mut flow.screen, held).await;
+    assert_eq!(flow.notice(), Some("accepted"));
+
+    flow.press(KeyCode::Char('z')).await;
+    let [deletion] = flow.fake.delete_requests().try_into().unwrap();
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: deletion.client_token,
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
+}
+
 /// The mirror order: Retro review's deletion is sent first and its reply comes after the
 /// answer's. The answer is the newer action: the deletion's notice offers no `z`, and `z`
 /// takes the answer back.
@@ -393,6 +419,30 @@ async fn an_event_saved_while_an_answer_is_out_is_what_z_takes_back() {
     flow.press(KeyCode::Char('z')).await;
     settle(&mut flow.screen, held).await;
 
+    let [create] = flow.fake.create_requests().try_into().unwrap();
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: create.client_token,
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
+}
+
+/// The answer is out when a new event is saved and queued: the answer's later reply is not
+/// what `z` takes back, so its notice says only what it sent, and `z` takes the new event back.
+#[tokio::test]
+async fn an_answers_reply_after_a_newer_event_save_says_only_what_it_sent() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let held = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.editor_writes(TYPED, 0);
+    flow.press(KeyCode::Char('n')).await;
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.notice(), Some("added \"Budget sync\" · z undoes"));
+
+    settle(&mut flow.screen, held).await;
+    assert_eq!(flow.notice(), Some("accepted"));
+
+    flow.press(KeyCode::Char('z')).await;
     let [create] = flow.fake.create_requests().try_into().unwrap();
     let taken = RowToken {
         row: QUEUED_ROW,
