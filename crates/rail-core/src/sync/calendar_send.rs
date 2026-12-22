@@ -287,7 +287,7 @@ impl CalendarTask {
     /// check first; a try that sent nothing leaves no claim (`Unclaimed`), so the next try
     /// is not taken for a repeat. An answer to the invitation in mail `invitation` that
     /// names no event goes to the provider's answer for one; any other answer goes to its
-    /// event through `respond_reached`, which says whether the provider may hold a failed try.
+    /// event. Both routes say whether the provider may hold a failed try (`unsent`).
     async fn send_answer(
         &self,
         row: &CalendarOutboxRow,
@@ -305,14 +305,10 @@ impl CalendarTask {
         };
         let calendar = &self.parts.calendar;
         let sent = calendar.respond_reached(&target, answer, comment, notify, check_first);
-        let result = match sent.await {
-            Ok(()) => Ok(Went::Calendar),
-            Err((error, Reached::Nothing)) => Err(Unsent::NotSent(error)),
-            Err((error, Reached::Maybe)) => Err(Unsent::Refused(error)),
-        };
+        let result = sent.await.map(|()| Went::Calendar);
         Called {
             found: None,
-            result,
+            result: result.map_err(|(error, reached)| unsent(error, reached)),
         }
     }
 
@@ -478,6 +474,17 @@ pub(super) fn event_target(row: &CalendarOutboxRow) -> Option<EventTarget> {
         series_remote: row.series_remote.clone(),
         scope: row.scope,
     })
+}
+
+/// How an answer that failed with `error` did not go out, by whether the provider may hold the
+/// try (`reached`): one that reached nothing sent nothing (`NotSent`), so the next try is not
+/// taken for a repeat; any other may have reached the provider (`Refused`), so the next try
+/// checks first.
+pub(super) fn unsent(error: ProviderError, reached: Reached) -> Unsent {
+    match reached {
+        Reached::Nothing => Unsent::NotSent(error),
+        Reached::Maybe => Unsent::Refused(error),
+    }
 }
 
 /// A send Rail did not make, for `why`.

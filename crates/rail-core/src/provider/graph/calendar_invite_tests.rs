@@ -1,6 +1,6 @@
 //! Answering an invitation in mail through fake Microsoft Graph: the event the message expands
-//! to, the event the invitation named when Graph gives none, and the refusal when neither is
-//! known.
+//! to, the event the invitation named when Graph gives none, the refusal when neither is known,
+//! and whether a failed try may have reached Graph.
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use crate::calendar::model::Answer;
 use crate::error::ErrorClass;
 use crate::provider::ProviderError;
 use crate::provider::calendar::{
-    CalendarProvider, InvitationOutcome, InvitationRequest, InvitationSent,
+    CalendarProvider, InvitationOutcome, InvitationRequest, InvitationSent, Reached,
 };
 use crate::provider::http::Dialect;
 
@@ -347,5 +347,156 @@ async fn a_tentative_answer_with_a_note_posts_both_and_a_response_only_when_aske
         };
         let outcome = writer_at(&server).answer_invitation(&asked).await;
         assert_eq!(outcome, through(EVENT), "notify {notify}");
+    }
+}
+
+/// `reply` accepted with a note, sent the first time, through `answer_invitation_reached`.
+async fn accept_reached(
+    server: &MockServer,
+    reply: &InvitationReply,
+) -> (InvitationOutcome, Reached) {
+    let asked = InvitationRequest {
+        comment: Some("see you"),
+        ..request(reply, Answer::Accepted, false)
+    };
+    writer_at(server).answer_invitation_reached(&asked).await
+}
+
+/// Whether Graph received any post.
+async fn posted(server: &MockServer) -> bool {
+    requests(server)
+        .await
+        .iter()
+        .any(|r| r.starts_with("POST "))
+}
+
+/// The read of the event `EVENT` answered with `status` and `body`.
+async fn serve_event(server: &MockServer, status: StatusCode, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(format!("{ROOT}/me/events/{EVENT}")))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_message_reached_nothing() {
+    let statuses = [
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::BAD_REQUEST,
+    ];
+    for status in statuses {
+        let server = MockServer::start().await;
+        serve_message(&server, status, json!({"error": {"code": "Refused"}})).await;
+        serve_answerable(&server, NAMED).await;
+        let (outcome, reached) = accept_reached(&server, &invitation(Some(NAMED))).await;
+        assert!(outcome.result.is_err(), "{status}: {outcome:?}");
+        assert_eq!(reached, Reached::Nothing, "{status}");
+        assert!(!posted(&server).await, "{status}: nothing was posted");
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_refused_before_its_event_is_known_reached_nothing() {
+    let current = json!({"id": MESSAGE, "event": {"id": EVENT}});
+    let cases = [
+        (
+            "marked out of date",
+            MESSAGE,
+            json!({"id": MESSAGE, "isOutOfDate": true, "event": {"id": EVENT}}),
+        ),
+        (
+            "on no calendar",
+            MESSAGE,
+            json!({"id": MESSAGE, "event": null}),
+        ),
+        ("a message id Rail does not send", "a/b?c", current),
+    ];
+    for (what, message, body) in cases {
+        let server = MockServer::start().await;
+        serve_message(&server, StatusCode::OK, body).await;
+        serve_answerable(&server, EVENT).await;
+        let reply = InvitationReply {
+            message_remote: message.into(),
+            ..invitation(None)
+        };
+        let (outcome, reached) = accept_reached(&server, &reply).await;
+        assert!(outcome.result.is_err(), "{what}: {outcome:?}");
+        assert_eq!(reached, Reached::Nothing, "{what}");
+        assert!(!posted(&server).await, "{what}: nothing was posted");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_of_the_event_found_reached_nothing() {
+    let statuses = [
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::NOT_FOUND,
+        StatusCode::UNAUTHORIZED,
+    ];
+    for status in statuses {
+        let server = MockServer::start().await;
+        let expanded = json!({"id": MESSAGE, "event": {"id": EVENT}});
+        serve_message(&server, StatusCode::OK, expanded).await;
+        serve_event(&server, status, json!({"error": {"code": "Refused"}})).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(StatusCode::ACCEPTED))
+            .mount(&server)
+            .await;
+        let (outcome, reached) = accept_reached(&server, &invitation(None)).await;
+        assert_eq!(
+            outcome.found.as_deref(),
+            Some(EVENT),
+            "{status}: the event found"
+        );
+        assert!(outcome.result.is_err(), "{status}: {outcome:?}");
+        assert_eq!(reached, Reached::Nothing, "{status}");
+        assert!(!posted(&server).await, "{status}: nothing was posted");
+    }
+}
+
+#[tokio::test]
+async fn a_named_event_id_rail_does_not_send_reached_nothing() {
+    let server = MockServer::start().await;
+    serve_message(
+        &server,
+        StatusCode::OK,
+        json!({"id": MESSAGE, "event": null}),
+    )
+    .await;
+    serve_answerable(&server, EVENT).await;
+    let (outcome, reached) = accept_reached(&server, &invitation(Some("bad/id"))).await;
+    assert_eq!(outcome.found.as_deref(), Some("bad/id"), "the event named");
+    assert!(outcome.result.is_err(), "{outcome:?}");
+    assert_eq!(reached, Reached::Nothing);
+    let only_the_message = [format!("GET {ROOT}/me/messages/{MESSAGE}")];
+    assert_eq!(requests(&server).await, only_the_message);
+}
+
+#[tokio::test]
+async fn a_failed_post_of_the_answer_reached_as_its_error_says() {
+    let cases = [
+        (StatusCode::SERVICE_UNAVAILABLE, Reached::Maybe),
+        (StatusCode::CONFLICT, Reached::Maybe),
+        (StatusCode::FORBIDDEN, Reached::Nothing),
+        (StatusCode::NOT_FOUND, Reached::Nothing),
+    ];
+    for (status, expected) in cases {
+        let server = MockServer::start().await;
+        let expanded = json!({"id": MESSAGE, "event": {"id": EVENT}});
+        serve_message(&server, StatusCode::OK, expanded).await;
+        let held = json!({"id": EVENT, "responseStatus": {"response": "notResponded"}});
+        serve_event(&server, StatusCode::OK, held).await;
+        Mock::given(method("POST"))
+            .and(path(format!("{ROOT}/me/events/{EVENT}/accept")))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let (outcome, reached) = accept_reached(&server, &invitation(None)).await;
+        let error = outcome.result.unwrap_err();
+        assert!(posted(&server).await, "{status}: the post was made");
+        assert_eq!(reached, Reached::after(&error), "{status}: {error:?}");
+        assert_eq!(reached, expected, "{status}: {error:?}");
     }
 }

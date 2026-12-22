@@ -202,7 +202,14 @@ impl CalendarProvider for GraphCalendar {
     }
 
     async fn answer_invitation(&self, request: &InvitationRequest<'_>) -> InvitationOutcome {
-        self.invitation(request).await
+        self.invitation_reached(request).await.0
+    }
+
+    async fn answer_invitation_reached(
+        &self,
+        request: &InvitationRequest<'_>,
+    ) -> (InvitationOutcome, Reached) {
+        self.invitation_reached(request).await
     }
 
     async fn create(

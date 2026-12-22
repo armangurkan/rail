@@ -10,7 +10,7 @@ use crate::calendar::change::ChangeScope;
 use crate::calendar::invitation::OUTDATED;
 use crate::provider::ProviderError;
 use crate::provider::calendar::{
-    EventTarget, InvitationOutcome, InvitationRequest, InvitationSent,
+    EventTarget, InvitationOutcome, InvitationRequest, InvitationSent, Reached,
 };
 
 /// The navigation that brings the meeting's event with the message.
@@ -40,14 +40,22 @@ impl GraphCalendar {
     /// Answer `request`'s invitation through the event Graph holds for its message, else the
     /// event the invitation named when it was read. The event found is returned even when the
     /// answer to it then fails. A message Graph marks out of date is refused before any answer.
-    pub(super) async fn invitation(&self, request: &InvitationRequest<'_>) -> InvitationOutcome {
+    /// With the outcome, whether Graph may hold this try: a try that found no event (the message
+    /// refused, its read failed, or no event known) posted nothing (`Reached::Nothing`); the
+    /// answer to the event found says it for itself (`answer_reached`); a sent answer reached
+    /// Graph (`Reached::Maybe`).
+    pub(super) async fn invitation_reached(
+        &self,
+        request: &InvitationRequest<'_>,
+    ) -> (InvitationOutcome, Reached) {
         let found = match self.invited(request).await {
             Ok(found) => found,
             Err(error) => {
-                return InvitationOutcome {
+                let refused = InvitationOutcome {
                     found: None,
                     result: Err(error),
                 };
+                return (refused, Reached::Nothing);
             }
         };
         let target = EventTarget {
@@ -57,7 +65,7 @@ impl GraphCalendar {
             scope: ChangeScope::One,
         };
         let answered = self
-            .answer(
+            .answer_reached(
                 &target,
                 request.answer,
                 request.comment,
@@ -65,12 +73,14 @@ impl GraphCalendar {
                 request.check_first,
             )
             .await;
-        InvitationOutcome {
-            found: Some(found.clone()),
-            result: answered.map(|()| InvitationSent::Calendar {
-                event_remote: found,
-            }),
-        }
+        let (result, reached) = match answered {
+            Ok(()) => (Ok(()), Reached::Maybe),
+            Err((error, reached)) => (Err(error), reached),
+        };
+        let event_remote = found.clone();
+        let result = result.map(|()| InvitationSent::Calendar { event_remote });
+        let found = Some(found);
+        (InvitationOutcome { found, result }, reached)
     }
 
     /// The event of the invitation's message as Graph expands it; with none (the message gone,

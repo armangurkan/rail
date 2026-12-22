@@ -208,6 +208,14 @@ pub trait CalendarProvider: Send + Sync {
     /// Answer `request`'s invitation through the event the provider finds for it now, as
     /// `respond` answers, or by mail where the provider has that route.
     async fn answer_invitation(&self, request: &InvitationRequest<'_>) -> InvitationOutcome;
+    /// `answer_invitation`, and on a failure whether the provider may hold this try. The default
+    /// cannot tell, so every failure may have reached the provider.
+    async fn answer_invitation_reached(
+        &self,
+        request: &InvitationRequest<'_>,
+    ) -> (InvitationOutcome, Reached) {
+        (self.answer_invitation(request).await, Reached::Maybe)
+    }
     /// Make `draft` in `calendar_remote`, its times read in `zone` (an IANA name the daemon
     /// checked when it queued the change), under the create key `key`: Google's event id, and
     /// Microsoft 365's `transactionId` and marker. Every try of one change sends the same key,

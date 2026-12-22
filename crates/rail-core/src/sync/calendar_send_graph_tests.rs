@@ -21,8 +21,8 @@ use crate::provider::graph::fixtures::{ROOT, api_untimed};
 use crate::provider::http::{Dialect, RetryPolicy};
 use crate::store::calendar_outbox::{CalendarOutboxState, CalendarOutboxWrite, NewCalendarWrite};
 
-const EVENT: &str = "AAMkADev1=";
-const NOTE: &str = "running late";
+pub(super) const EVENT: &str = "AAMkADev1=";
+pub(super) const NOTE: &str = "running late";
 
 /// An accept, with the note, of `EVENT`, due `at`.
 fn accept(at: i64) -> NewCalendarWrite {
@@ -66,7 +66,7 @@ async fn graph() -> MockServer {
 
 /// Run the calendar task over Graph at `server` until the board shows `passes` passes, then
 /// stop it.
-async fn turn(rig: &Rig, server: &MockServer, passes: u64) {
+pub(super) async fn turn(rig: &Rig, server: &MockServer, passes: u64) {
     let api = api_untimed(&format!("{}{ROOT}/", server.uri()));
     let calendar = GraphCalendar::new(api.with_dialect(Dialect::GraphCalendar));
     let parts = CalendarParts {
@@ -82,7 +82,7 @@ async fn turn(rig: &Rig, server: &MockServer, passes: u64) {
 }
 
 /// The bodies of the accepts Graph received, in order.
-async fn notes_posted(server: &MockServer) -> Vec<Value> {
+pub(super) async fn notes_posted(server: &MockServer) -> Vec<Value> {
     let requests = server.received_requests().await.unwrap();
     requests
         .iter()
@@ -127,7 +127,7 @@ async fn a_try_cut_short_after_its_claim_still_takes_the_held_answer_as_its_own(
 }
 
 /// The tries of one read refused for a login: the first, then the one after its token refresh.
-const REFUSED_TRIES: u64 = 2;
+pub(super) const REFUSED_TRIES: u64 = 2;
 
 /// Fake Graph: the first read of `EVENT`'s answer is refused for a login on both its tries,
 /// then the read shows the user's answer as accepted; an accept is taken.
@@ -156,7 +156,7 @@ async fn graph_refusing_a_login() -> MockServer {
 }
 
 /// The task's parts for the Microsoft 365 account, over Graph at `server`.
-fn graph_parts(rig: &Rig, server: &MockServer) -> CalendarParts {
+pub(super) fn graph_parts(rig: &Rig, server: &MockServer) -> CalendarParts {
     let api = api_untimed(&format!("{}{ROOT}/", server.uri()));
     let calendar = GraphCalendar::new(api.with_dialect(Dialect::GraphCalendar));
     CalendarParts {
@@ -220,7 +220,7 @@ async fn graph_refusing_the_post(status: StatusCode, times: u64) -> MockServer {
 }
 
 /// The body of an accept with the note.
-fn noted() -> Value {
+pub(super) fn noted() -> Value {
     json!({"sendResponse": true, "comment": NOTE})
 }
 

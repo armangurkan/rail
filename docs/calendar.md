@@ -962,10 +962,11 @@ again: when another change is queued or sent, or when a sync ends.
   to check and send it.` A new event gets the second words only when a try went unanswered or it
   was being sent when the daemon stopped; one whose every try was answered (set aside for a
   login, say) gets the first, and one an earlier try added that was deleted or moved since keeps
-  its own. An answer to an event in a Microsoft 365 calendar gets the first too when no try got as
-  far as sending it (Rail could not read the event first, or Microsoft 365 refused the login) and
-  the daemon did not stop during a try. An answer from mail that you gave before Rail had the
-  event gets the second after any try. A retry gives any of them 7 more days.
+  its own. An answer in Microsoft 365, to an event in its calendar or from mail, gets the first too
+  when no try got as far as sending it (Rail could not read the event, or for an answer from mail
+  the invitation's message, first, or Microsoft 365 refused the login) and the daemon did not stop
+  during a try. In Google, an answer from mail that you gave before Rail had the event gets the
+  second after any try. A retry gives any of them 7 more days.
 
 When a change fails, the Calendar screen's key bar says so
 (`Not sent: your answer to "Budget sync". Google Calendar refused the request (HTTP 403)`), the
