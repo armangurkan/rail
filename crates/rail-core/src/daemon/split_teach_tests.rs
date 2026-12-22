@@ -360,8 +360,8 @@ impl SplitCredentialVerifier for FixedVerifier {
 }
 
 /// Splits published by a first daemon, then hosted sorting paused by an authentication
-/// failure (`jobs.rs:649-657` writes the same latch). Returns a fresh, unserved context whose
-/// credential probe answers `accepts`, the first split, the selected conversation and the
+/// failure (`apply_provider_failure` writes the same latch). Returns a fresh, unserved context
+/// whose credential probe answers `accepts`, the first split, the selected conversation and the
 /// published revision.
 async fn auth_paused(
     paths: &Paths,
@@ -459,10 +459,7 @@ async fn split_daemon_failed_repair_write_keeps_local_teaching_open() {
         .conn()
         .query_row("SELECT ready FROM split_runtime", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(
-        ready, 1,
-        "repair_verified needs the published runtime (status.rs:47-53)"
-    );
+    assert_eq!(ready, 1, "repair_verified needs the published runtime");
     store
         .conn()
         .execute_batch(
