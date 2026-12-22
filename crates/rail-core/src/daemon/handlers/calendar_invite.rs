@@ -5,6 +5,7 @@
 
 use super::calendar_read::{chosen, open};
 use super::calendar_respond::{event_start, not_before};
+use crate::accounts::find_account;
 use crate::calendar::change::{CalendarChange, ChangeScope, InvitationReply};
 use crate::calendar::invitation::{InviteMethod, InviteStart, OUTDATED};
 use crate::config::{AccountConfig, AccountKind, Config};
@@ -21,7 +22,7 @@ const CANCELLED: &str = "This event was cancelled.";
 
 /// What a front end names of the invitation it answers: the message by its store id,
 /// `series` as asked, and, to bind the answer to the message it chose, that message's
-/// provider id and the name `config.toml` gives its account.
+/// provider id and its account's name or address.
 #[derive(Clone, Copy)]
 pub(super) struct Chosen<'a> {
     pub(super) message: i64,
@@ -51,7 +52,7 @@ pub(super) fn plan(
     let missing = || OpError::not_found(format!("no invitation in message {message}"));
     let invitation = store.invitation(message)?.ok_or_else(missing)?;
     let account = visible(&config, &store, invitation.account_id)?.ok_or_else(missing)?;
-    same_message(chosen, &invitation, account)?;
+    same_message(&config, chosen, &invitation, account)?;
     let primary = refusal_or_primary(&store, &invitation, account)?;
     let own = own_rows(&store, &invitation, &request.client_token)?;
     let hit = store.invitation_hit(&invitation, &own)?;
@@ -111,17 +112,21 @@ fn visible<'a>(
 /// `Ok` unless `chosen` names another message than `invitation`, of `account`: a number freed
 /// before migration 18 can name another message, in this account or another, and a provider
 /// id is unique only within its account. The refusal is the one for a message with no
-/// invitation.
+/// invitation; an account `config` does not have is refused as `find_account` words it.
 fn same_message(
+    config: &Config,
     chosen: Chosen<'_>,
     invitation: &StoredInvitation,
     account: &AccountConfig,
 ) -> Result<(), OpError> {
-    let moved = chosen
+    let other_message = chosen
         .message_remote
-        .is_some_and(|remote| remote != invitation.message_remote)
-        || chosen.account.is_some_and(|name| name != account.name);
-    if moved {
+        .is_some_and(|remote| remote != invitation.message_remote);
+    let other_account = match chosen.account {
+        Some(who) => find_account(config, who)?.address != account.address,
+        None => false,
+    };
+    if other_message || other_account {
         return Err(OpError::not_found(format!(
             "no invitation in message {}",
             chosen.message

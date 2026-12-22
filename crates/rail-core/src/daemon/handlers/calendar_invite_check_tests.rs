@@ -524,12 +524,17 @@ async fn an_answer_to_a_number_whose_message_left_goes_to_no_later_invitation() 
 /// The answer the front end chose from work's message `g1`, which held number `message`,
 /// with a note.
 fn chosen_from_g1(message: i64) -> CalendarRespondRequest {
+    chosen_from_g1_of("work", message)
+}
+
+/// `chosen_from_g1`, with `who` naming the account.
+fn chosen_from_g1_of(who: &str, message: i64) -> CalendarRespondRequest {
     CalendarRespondRequest {
         target: RespondTarget::Invitation {
             message,
             series: false,
             message_remote: Some("g1".into()),
-            account: Some("work".into()),
+            account: Some(who.into()),
         },
         note: Some("Running late".into()),
         ..answer(message, Answer::Accepted, "tok-1")
@@ -558,6 +563,50 @@ async fn an_answer_chosen_from_the_message_holding_the_number_is_queued() {
 
     assert!(matches!(came, Came::Queued(_)), "{came:?}");
     assert_eq!(rows(&r, work).len(), 1);
+}
+
+/// The daemon reads `config.toml` for each answer, so a front end can hold the account's name
+/// from before an edit. A name in another letter case and the address still name the account,
+/// as in every other request.
+#[tokio::test]
+async fn an_answer_names_its_account_by_name_or_address_in_any_letter_case() {
+    for who in ["WORK", WORK_ADDRESS] {
+        let (r, (work, message)) = invited(&[work()], |m| {
+            let work = m.account("work", "tg", &["g1"]);
+            m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+            (work, m.invite("g1", REQUEST))
+        })
+        .await;
+
+        let came = came(&r, &chosen_from_g1_of(who, message)).await;
+
+        assert!(matches!(came, Came::Queued(_)), "{who}: {came:?}");
+        assert_eq!(rows(&r, work).len(), 1, "{who}");
+    }
+}
+
+/// An account name that `config.toml` no longer has is the reason the refusal gives: the
+/// message still holds its invitation.
+#[tokio::test]
+async fn an_answer_that_names_an_unknown_account_is_refused_for_the_account() {
+    let (r, (work, message)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        (work, m.invite("g1", REQUEST))
+    })
+    .await;
+
+    let came = came(&r, &chosen_from_g1_of("renamed", message)).await;
+
+    let Came::Refused(code, words) = came else {
+        panic!("not refused: {came:?}");
+    };
+    assert_eq!(code, ErrorCode::NotFound);
+    assert!(
+        words.starts_with("no account named or addressed \"renamed\""),
+        "{words}"
+    );
+    assert!(rows(&r, work).is_empty());
 }
 
 /// A provider id is unique only within its account: work's freed number given to home's
