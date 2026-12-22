@@ -1,13 +1,14 @@
--- Rail schema v17: a calendar's id is never given to another calendar. It was its rowid (13),
--- so once the calendar with the highest id was deleted (its account's calendar turned off, or
--- the calendar gone from the provider's list), the next calendar stored took that id, and a
+-- Rail schema v17: from here on, a calendar's id is given to no other calendar. It was its rowid
+-- (13), so once the calendar with the highest id was deleted (its account's calendar turned off,
+-- or the calendar gone from the provider's list), the next calendar stored took that id, and a
 -- front end still holding it could add an event to that calendar instead. AUTOINCREMENT never
--- hands an id out twice. SQLite cannot add it to a table, so the table is rebuilt the SQLite
--- way: the new shape under a new name, every row copied with its id, the old table dropped and
--- the new one renamed last. The runner turns foreign keys off around a migration, so the drop
--- takes no events with it, and events.calendar_id names the table, the rebuilt one after the
--- rename. The two note triggers of 16 read calendars: they are dropped first and made again
--- last, word for word, so the rebuild never meets them.
+-- hands an id out twice; it counts on from the highest id stored now, so one freed before can
+-- come once more. SQLite cannot add it to a table, so the table is rebuilt the SQLite way: the
+-- new shape under a new name, every row copied with its id, the old table dropped and the new
+-- one renamed last. The runner turns foreign keys off around a migration, so the drop takes no
+-- events with it, and events.calendar_id names the table, the rebuilt one after the rename. The
+-- two note triggers of 16 read calendars: they are dropped first and made again last, word for
+-- word, so the rebuild never meets them.
 
 DROP TRIGGER IF EXISTS event_notes_follow_update;
 DROP TRIGGER IF EXISTS event_notes_follow_insert;
