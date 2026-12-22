@@ -660,3 +660,77 @@ fn a_vote_that_waits_holds_only_its_own_conversation() {
     assert_eq!(second_account(&db, &config), (ResolutionSource::None, true));
     assert_eq!(third(&db, &config), (ResolutionSource::None, false));
 }
+
+/// The model whose vote is recorded for conversation 3.
+fn recorded_vote(db: &Connection) -> Option<i64> {
+    db.query_row(
+        "SELECT reward_version FROM split_memberships WHERE thread_id=3",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Conversation 3 is filed by the vote of a trained model. A lesson of a fifth conversation with
+/// the same text files it too. Also returns the prepared input of conversation 3.
+fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    reject(&mut db, &config, 1);
+    train(&mut db);
+    seed(&db, 1, 5);
+    db.execute(
+        "UPDATE messages SET subject='Database service outage',body_text=
+        'Production checkout is unavailable. Customers cannot place orders. Page the engineer now.'
+        WHERE thread_id=5",
+        [],
+    )
+    .unwrap();
+    crate::store::mark_split_fixture_bodies(&db).unwrap();
+    write(&mut db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
+    let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
+    let lesson = SplitTeachApplyRequest {
+        learn_similar: true,
+        ..choice(&read, config.definitions[0].id)
+    };
+    write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+    let thread = thread_ref(&db, 3).unwrap().unwrap();
+    let input = super::super::personal::bounded_input(&db, &thread)
+        .unwrap()
+        .unwrap();
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    assert_eq!(recorded_vote(&db), Some(1), "a vote wins over a lesson");
+    (db, config, input)
+}
+
+#[test]
+fn a_lesson_files_a_conversation_that_lost_its_vote_before_its_question_is_sent() {
+    let (mut db, config, input) = voted_with_a_lesson();
+    // The next model gives no vote. The review that would read conversation 3 again still waits.
+    reject(&mut db, &config, 4);
+    train(&mut db);
+    let point = reward::pending_point(&db).unwrap().unwrap();
+    assert!(write(&mut db, |tx| reward::apply_point(tx, &point)));
+    assert_eq!(third(&db, &config), (ResolutionSource::None, true));
+    let revision = runtime(&db).unwrap().view_revision.0;
+    // Every request starts with a preparation, here of mail that did not change.
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    assert_eq!(runtime(&db).unwrap().view_revision.0, revision + 1);
+    // With the same lessons a further preparation changes nothing.
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    assert_eq!(runtime(&db).unwrap().view_revision.0, revision + 1);
+}
+
+#[test]
+fn a_preparation_of_unchanged_mail_keeps_a_vote_that_a_lesson_would_replace() {
+    let (mut db, config, input) = voted_with_a_lesson();
+    let revision = runtime(&db).unwrap().view_revision.0;
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    assert_eq!(recorded_vote(&db), Some(1));
+    assert_eq!(runtime(&db).unwrap().view_revision.0, revision);
+}

@@ -209,6 +209,33 @@ async fn split_service_sends_a_withdrawn_conversation_that_is_too_long_for_a_rev
 }
 
 #[tokio::test]
+async fn split_service_keeps_a_long_conversation_that_its_lesson_still_files() {
+    let (fixture, split, _) = taught().await;
+    incident_arrives(&fixture, 7, 24, 1).await;
+    prepare_conversation(&fixture, 7).await;
+    assert!(filed_locally(&fixture, split, 7));
+    // An opposite example ends every recorded decision of the split. No review can read 7 again.
+    teach(&fixture, split, 3, RuleDecision::Exclude, false).await;
+    assert_eq!(answered(&fixture).await, Vec::<i64>::new());
+    assert!(filed_locally(&fixture, split, 7));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn split_service_keeps_a_long_conversation_that_an_older_lesson_files() {
+    let (fixture, split, _) = taught().await;
+    // Conversations 5 and 1 are both examples of 7. The decision for 7 records the newer one.
+    teach(&fixture, split, 1, RuleDecision::Include, false).await;
+    incident_arrives(&fixture, 7, 24, 1).await;
+    prepare_conversation(&fixture, 7).await;
+    assert!(filed_locally(&fixture, split, 7));
+    teach(&fixture, split, 1, RuleDecision::Include, true).await;
+    assert_eq!(answered(&fixture).await, vec![3]);
+    assert!(filed_locally(&fixture, split, 7));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn split_service_drops_a_resolved_job_of_an_older_build_after_a_restart() {
     // No review is left, so only the first check of the new service can find the job.
     let mut fixture = with_a_job_of_an_older_build().await;
