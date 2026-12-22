@@ -37,6 +37,8 @@ mod calendar_invite_check_tests;
 #[cfg(test)]
 mod calendar_invite_listed_tests;
 #[cfg(test)]
+mod calendar_invite_send_tests;
+#[cfg(test)]
 mod calendar_invite_tests;
 mod calendar_notes;
 #[cfg(test)]
@@ -55,6 +57,8 @@ mod calendar_respond;
 mod calendar_respond_check_tests;
 #[cfg(test)]
 mod calendar_respond_tests;
+#[cfg(test)]
+mod calendar_task_fixture;
 mod calendar_write;
 #[cfg(test)]
 mod calendar_write_tests;

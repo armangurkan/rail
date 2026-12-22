@@ -178,6 +178,17 @@ pub(super) async fn invited<T>(
     accounts: &[String],
     seed: impl FnOnce(&mut Mail) -> T,
 ) -> (Invited, T) {
+    // A sync pass over an empty mailbox would delete the seeded messages.
+    let no_engine: ProviderFactory = Arc::new(|_| Err(OpError::invalid_input(NO_ENGINE)));
+    invited_over(accounts, no_engine, seed).await
+}
+
+/// `invited`, with each account's provider made by `factory`.
+pub(super) async fn invited_over<T>(
+    accounts: &[String],
+    factory: ProviderFactory,
+    seed: impl FnOnce(&mut Mail) -> T,
+) -> (Invited, T) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::all_in(tmp.path());
     std::fs::create_dir_all(&paths.config_dir).unwrap();
@@ -190,9 +201,7 @@ pub(super) async fn invited<T>(
     let answer = seed(&mut mail);
     drop(mail);
     let (ctx, _urls) = daemon_context(&paths);
-    // A sync pass over an empty mailbox would delete the seeded messages.
-    let no_engine: ProviderFactory = Arc::new(|_| Err(OpError::invalid_input(NO_ENGINE)));
-    let daemon = start_daemon(ctx.with_provider_factory(no_engine), ServeConfig::default()).await;
+    let daemon = start_daemon(ctx.with_provider_factory(factory), ServeConfig::default()).await;
     let client = Connector::new(paths.clone(), Arc::new(|| Ok(())))
         .connect()
         .await
