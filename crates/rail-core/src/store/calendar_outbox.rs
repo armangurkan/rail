@@ -74,10 +74,10 @@ pub enum CalendarOutboxWrite {
         found: Option<String>,
         doubt: bool,
     },
-    /// A try that sent nothing, of a row claimed for the first time: its first claim goes, so
-    /// the next try is not taken for a repeat; then it fails with `failure` as `Fail` does,
-    /// or, with none, goes back to pending as `Release` does (the account needs a login).
-    /// Nothing marks it in doubt.
+    /// A try that sent nothing (no write left Rail, or the provider refused it outright), of a
+    /// row claimed for the first time: its first claim goes, so the next try is not taken for a
+    /// repeat; then it fails with `failure` as `Fail` does, or, with none, goes back to pending
+    /// as `Release` does (the account needs a login). Nothing marks it in doubt.
     Unclaimed {
         id: i64,
         failure: Option<Failure>,

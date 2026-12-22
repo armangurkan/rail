@@ -296,6 +296,19 @@ fn a_released_row_that_expires_says_its_earlier_try_may_have_reached_the_calenda
     assert_unconfirmed(&store, id);
 }
 
+/// A row put back by a try that sent nothing was never at the provider: its expiry says that it
+/// was not sent.
+#[test]
+fn a_row_whose_only_try_sent_nothing_expires_as_not_sent() {
+    let (store, id) = expired_after_a_claim(|id| CalendarOutboxWrite::Unclaimed {
+        id,
+        failure: None,
+        found: None,
+    });
+    assert_eq!(column::<String>(&store, id, "state"), "failed");
+    assert_eq!(column::<String>(&store, id, "last_error"), EXPIRED);
+}
+
 /// `account`'s failed row on occurrence `event`, written by hand.
 fn insert_failed(store: &Store, account: i64, event: &str) -> i64 {
     store

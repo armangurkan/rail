@@ -495,3 +495,45 @@ async fn a_post_that_fails_may_have_reached_graph() {
         "{sent:?}"
     );
 }
+
+/// A post Graph refuses outright leaves nothing there.
+#[tokio::test]
+async fn a_post_graph_refuses_outright_reports_that_nothing_reached_it() {
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::GONE,
+    ] {
+        let reached = reached_by_a_post_answered(status).await;
+        assert_eq!(reached, Reached::Nothing, "{status}");
+    }
+}
+
+/// A busy, failed or conflicting answer does not say whether Graph took the post.
+#[tokio::test]
+async fn a_post_graph_answers_busy_or_in_conflict_may_have_reached_it() {
+    for status in [
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::CONFLICT,
+        StatusCode::PRECONDITION_FAILED,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let reached = reached_by_a_post_answered(status).await;
+        assert_eq!(reached, Reached::Maybe, "{status}");
+    }
+}
+
+/// What `respond_reached` says of an accept with a note whose post Graph answers with `status`.
+async fn reached_by_a_post_answered(status: StatusCode) -> Reached {
+    let server = fake(EVENT, has("notResponded", Some(true)), status).await;
+    let note = Some("running late");
+    let sent = writer_at(&server)
+        .respond_reached(&target(EVENT), Answer::Accepted, note, true, false)
+        .await;
+    let posted = seen(&server).await.iter().any(|s| s.method == "POST");
+    assert!(posted, "{status}: the answer was posted");
+    sent.expect_err("a refused post is an error").1
+}

@@ -60,7 +60,8 @@ pub(super) enum Unsent {
     Refused(ProviderError),
     /// A refusal that leaves a new event in doubt: the try may have made it.
     InDoubt(ProviderError),
-    /// A refusal that came before any write left Rail: the provider holds nothing of this try.
+    /// A refusal that came before any write left Rail, or of the write itself: the provider
+    /// holds nothing of this try.
     NotSent(ProviderError),
     /// The event changed elsewhere after the change was made; Rail's words for what changed.
     Conflicted(String),
@@ -286,7 +287,7 @@ impl CalendarTask {
     /// check first; a try that sent nothing leaves no claim (`Unclaimed`), so the next try
     /// is not taken for a repeat. An answer to the invitation in mail `invitation` that
     /// names no event goes to the provider's answer for one; any other answer goes to its
-    /// event through `respond_reached`, which says whether a failure came before any write.
+    /// event through `respond_reached`, which says whether the provider may hold a failed try.
     async fn send_answer(
         &self,
         row: &CalendarOutboxRow,

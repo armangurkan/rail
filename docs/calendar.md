@@ -943,7 +943,9 @@ that failed they show the event as Google or Microsoft has it.
   within 7 days, so Rail did not try again. The earlier try may have reached the calendar. Retry
   to check and send it.` A new event gets the second words only when a try went unanswered or it
   was being sent when the daemon stopped; one whose every try was answered (set aside for a
-  login, say) gets the first. A retry gives either one 7 more days.
+  login, say) gets the first. An answer to an event in a Microsoft 365 calendar also gets the
+  first when every try was refused, or failed before Rail sent the answer. A retry gives either
+  one 7 more days.
 
 When a change fails, the Calendar screen's key bar says so
 (`Not sent: your answer to "Budget sync". Google Calendar refused the request (HTTP 403)`), the

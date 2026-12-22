@@ -136,13 +136,30 @@ pub enum KeyLookup {
     Absent,
 }
 
-/// Whether a failed answer may have reached the provider.
+/// Whether a failed write may have reached the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reached {
-    /// It failed before any write left Rail: the provider holds nothing of this try.
+    /// It failed before any write left Rail, or the provider refused the write outright: the
+    /// provider holds nothing of this try.
     Nothing,
-    /// A write may have left Rail, or the provider cannot tell.
+    /// The provider may have taken a write, or its code cannot tell.
     Maybe,
+}
+
+impl Reached {
+    /// Whether a write that ended with `error` may have reached the provider. A transient failure
+    /// (no answer, or a busy server) or a conflict can come after the provider took the write.
+    /// Any other refusal (a refused login, no such event, a permanent one) means it took nothing.
+    pub(crate) fn after(error: &ProviderError) -> Self {
+        match error {
+            ProviderError::Transient { .. } | ProviderError::Conflict => Self::Maybe,
+            ProviderError::NeedsAuth { .. }
+            | ProviderError::NotFound
+            | ProviderError::Permanent { .. }
+            | ProviderError::CursorExpired
+            | ProviderError::PageTokenRejected => Self::Nothing,
+        }
+    }
 }
 
 /// One account's calendars, read, answered and written through its provider's API.
@@ -174,7 +191,7 @@ pub trait CalendarProvider: Send + Sync {
         notify: bool,
         check_first: bool,
     ) -> Result<(), ProviderError>;
-    /// `respond`, and on a failure whether a write may have left Rail. The default cannot
+    /// `respond`, and on a failure whether the provider may hold this try. The default cannot
     /// tell, so every failure may have reached the provider.
     async fn respond_reached(
         &self,

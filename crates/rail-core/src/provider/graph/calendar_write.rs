@@ -52,9 +52,9 @@ impl GraphCalendar {
             .map_err(|(error, _)| error)
     }
 
-    /// `answer`, and on a failure whether a post may have reached Graph: a refused id or a
-    /// failed read comes before any post (`Reached::Nothing`); a failed post may have reached
-    /// it (`Reached::Maybe`).
+    /// `answer`, and on a failure whether Graph may have taken a post: a refused id or a failed
+    /// read comes before any post (`Reached::Nothing`), and a failed post's error tells
+    /// (`Reached::after`).
     pub(super) async fn answer_reached(
         &self,
         target: &EventTarget,
@@ -84,7 +84,10 @@ impl GraphCalendar {
         let requested = held.response_requested.unwrap_or(true);
         self.post_answer(&format!("{path}/{action}"), notify && requested, comment)
             .await
-            .map_err(|error| (error, Reached::Maybe))
+            .map_err(|error| {
+                let reached = Reached::after(&error);
+                (error, reached)
+            })
     }
 
     /// Post Graph's action at `action_path`, telling the organizer when `send` says so, with
