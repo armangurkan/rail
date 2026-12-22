@@ -595,6 +595,8 @@ Rail opens only `http`, `https` and `mailto` links of at most 2,048 bytes.
 
 `a` lists the thread's attachments (name, type, size) with a cursor. Each message's rows sit
 under a `MESSAGE <n>` heading when more than one message carries attachments.
+An attachment sent without a file name is listed as `attachment`. Rail does not show its text
+in the message.
 
 | Key | Action |
 |---|---|

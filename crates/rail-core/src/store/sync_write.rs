@@ -1,8 +1,9 @@
 //! `Store::apply`: one sync batch in one transaction. Only the writer thread calls it.
 
+mod folder_snapshot;
 mod verified_body;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use rusqlite::types::ToSql;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -10,8 +11,9 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use super::invitations::store_invitation;
 use super::snoozes::NOT_SNOOZED;
 use super::{Store, StoreError, rollup};
-use crate::provider::{Body, Envelope, Mailbox, Relabel, RemoteFolder, RemoteId};
+use crate::provider::{Body, Envelope, Mailbox, Relabel, RemoteId};
 use crate::sync::batch::{Batch, BatchOutcome, Origin, Prune, ResumeToken, StateUpdate, Sweep};
+use folder_snapshot::{changed_folders, folder_threads, kind_action_threads, store_folders};
 
 const UPSERT: &str = "INSERT INTO messages (account_id, thread_id, remote_id, message_id,
     in_reply_to, references_ids, subject, from_json, to_json, cc_json, bcc_json, date, snippet,
@@ -141,11 +143,13 @@ fn apply_message_changes(
     let account = batch.account_id;
     let mut threads = AffectedThreads::default();
     let mut folder_touched = BTreeSet::new();
-    if let Some(folders) = &batch.folders
-        && !folders_match(tx, account, folders, batch.partial_folders)?
-    {
-        folder_threads(tx, account, &mut folder_touched)?;
-        store_folders(tx, account, folders, batch.partial_folders)?;
+    if let Some(folders) = &batch.folders {
+        let changed = changed_folders(tx, account, folders, batch.partial_folders)?;
+        if !changed.is_empty() {
+            folder_threads(tx, account, &changed, &mut folder_touched)?;
+            kind_action_threads(tx, account, folders, &changed, &mut folder_touched)?;
+            store_folders(tx, account, folders, batch.partial_folders)?;
+        }
     }
     upsert_messages(tx, batch, now, &mut threads, track_semantic)?;
     outcome.upserted = batch.upserts.len();
@@ -157,8 +161,9 @@ fn apply_message_changes(
     // What the server said about these threads settles their failed actions (a body
     // fetched for the reader, a sweep or a prune does not).
     outcome.failed_cleared = super::outbox::clear_failed(tx, account, &threads.touched)?;
-    // Folder metadata affects local rollups and split eligibility, but contains
-    // no server message state that could settle a failed action.
+    // A folder's kind and links, and the folders queued actions name or find by kind, decide
+    // snooze settling, queued-action replay and split eligibility, but carry no server message
+    // state that could settle a failed action.
     threads.touched.extend(folder_touched);
     store_bodies(tx, batch, now, &mut threads, track_semantic)?;
     mark_searched(tx, account, &batch.searched, now)?;
@@ -215,67 +220,6 @@ fn upsert_messages(
             threads.semantic.extend(old);
             threads.semantic.insert(new);
         }
-    }
-    Ok(())
-}
-
-/// Each sync pass supplies its folder snapshot. Only changed metadata can invalidate
-/// every folder-linked thread, so compare the account's folders before visiting its mail.
-fn folders_match(
-    tx: &Transaction,
-    account: i64,
-    folders: &[RemoteFolder],
-    partial: bool,
-) -> Result<bool, StoreError> {
-    if !partial {
-        let count: i64 = tx.query_row(
-            "SELECT count(*) FROM folders WHERE account_id = ?1",
-            [account],
-            |row| row.get(0),
-        )?;
-        if usize::try_from(count) != Ok(folders.len()) {
-            return Ok(false);
-        }
-    }
-    let mut matches = tx.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM folders f
-         WHERE f.account_id = ?1 AND f.remote_id = ?2 AND f.name = ?3 AND f.kind = ?4
-         AND ((?5 IS NULL AND f.parent_id IS NULL) OR f.parent_id =
-              (SELECT id FROM folders WHERE account_id = ?1 AND remote_id = ?5)))",
-    )?;
-    let mut seen = HashSet::with_capacity(folders.len());
-    for folder in folders {
-        if !seen.insert(&folder.remote_id) {
-            return Ok(false);
-        }
-        let same: bool = matches.query_row(
-            params![
-                account,
-                folder.remote_id,
-                folder.name,
-                folder.kind.as_str(),
-                folder.parent
-            ],
-            |row| row.get(0),
-        )?;
-        if !same {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn folder_threads(
-    tx: &Transaction,
-    account: i64,
-    ids: &mut BTreeSet<i64>,
-) -> Result<(), StoreError> {
-    let mut statement = tx.prepare(
-        "SELECT DISTINCT m.thread_id FROM messages m
-        JOIN message_folders mf ON mf.message_id=m.id WHERE m.account_id=?1",
-    )?;
-    for id in statement.query_map([account], |row| row.get::<_, i64>(0))? {
-        ids.insert(id?);
     }
     Ok(())
 }
@@ -338,46 +282,6 @@ fn begin_delta_inventory(tx: &Transaction, account: i64, start: i64) -> Result<(
          WHERE account_id = ?1 AND origin = 'sync' AND synced_at >= ?2",
         params![account, start],
     )?;
-    Ok(())
-}
-
-fn store_folders(
-    tx: &Transaction,
-    account: i64,
-    folders: &[RemoteFolder],
-    partial: bool,
-) -> Result<(), StoreError> {
-    for folder in folders {
-        tx.execute(
-            "INSERT INTO folders (account_id, remote_id, name, kind) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(account_id, remote_id) DO UPDATE SET name = excluded.name, kind = excluded.kind",
-            params![account, folder.remote_id, folder.name, folder.kind.as_str()],
-        )?;
-    }
-    // A second pass: a child may be listed before its parent.
-    for folder in folders {
-        tx.execute(
-            "UPDATE folders SET parent_id = (SELECT p.id FROM folders p
-                 WHERE p.account_id = ?1 AND p.remote_id = ?3)
-             WHERE account_id = ?1 AND remote_id = ?2",
-            params![account, folder.remote_id, folder.parent],
-        )?;
-    }
-    if partial {
-        return Ok(());
-    }
-    let keep: HashSet<&str> = folders.iter().map(|f| f.remote_id.as_str()).collect();
-    let mut stmt = tx.prepare("SELECT id, remote_id FROM folders WHERE account_id = ?1")?;
-    let rows: Vec<(i64, String)> = stmt
-        .query_map(params![account], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
-    let stale = rows
-        .into_iter()
-        .filter(|(_, remote)| !keep.contains(remote.as_str()));
-    for (id, _) in stale {
-        // `message_folders` rows cascade; the messages stay.
-        tx.execute("DELETE FROM folders WHERE id = ?1", params![id])?;
-    }
     Ok(())
 }
 

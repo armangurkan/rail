@@ -139,3 +139,90 @@ async fn a_long_host_shows_its_real_end_and_a_flood_of_recipients_is_counted() {
     assert!(text.contains("more recipients"), "{text}");
     assert!(text.contains("y yes"), "{text}");
 }
+
+#[test]
+fn the_fixture_html_reads_as_its_stored_body() {
+    let text: String = rail_core::provider::html::html_styled(super::HTML)
+        .runs
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(text, super::BODY);
+}
+
+/// m1 as a Rail whose scanner still read `iframe` content could have stored it: the HTML as it
+/// came, a text that numbers the link inside the iframe `[1]`, and its links in that order.
+fn set_legacy_iframe_body(f: &Fixture) {
+    let html = "<p>Hi Dana,</p><iframe><a href=\"https://first.example/\">first</a></iframe>\
+                <p>Read <a href=\"https://second.example/\">second</a>.</p>";
+    let text = "Hi Dana,\n\nfirst[1]\n\nRead second[2].";
+    let links = r#"["https://first.example/","https://second.example/"]"#;
+    Store::open(&f.paths.db_file())
+        .unwrap()
+        .conn()
+        .execute(
+            "UPDATE messages SET body_html = ?1, body_text = ?2, links = ?3 WHERE remote_id = 'm1'",
+            [html, text, links],
+        )
+        .unwrap();
+}
+
+/// The symbols of the cells that carry an OSC 8 sequence when the screen is drawn at 120x40.
+fn linked_symbols(f: &Fixture) -> Vec<String> {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| f.screen.view(frame, &Theme::default()))
+        .unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol().to_string())
+        .filter(|s| s.starts_with("\u{1b}]8;;"))
+        .collect()
+}
+
+#[tokio::test]
+async fn rich_markers_open_the_links_of_the_scan_that_drew_them() {
+    let mut f = fixture(true).await;
+    store_bodies_on_fetch(&f);
+    set_legacy_iframe_body(&f);
+    press(&mut f, KeyCode::Enter).await;
+    super::open_toms_card(&mut f).await;
+    assert_eq!(
+        linked_symbols(&f),
+        ["\u{1b}]8;;https://second.example/\u{1b}\\[1]\u{1b}]8;;\u{1b}\\"]
+    );
+    cursor_to(&mut f, "Hi Dana,").await;
+    keys(&mut f, "gx").await;
+    let prompt = draw(&f, 90, 30);
+    assert!(prompt.contains("Open link number (1-1)"), "{prompt}");
+    press(&mut f, KeyCode::Esc).await;
+    cursor_to(&mut f, "second[1]").await;
+    keys(&mut f, "gx").await;
+    let text = draw(&f, 90, 30);
+    assert!(text.contains("https://second.example/"), "{text}");
+    assert!(!text.contains("first.example"), "{text}");
+}
+
+#[tokio::test]
+async fn the_plain_reader_keeps_the_numbers_stored_with_its_text() {
+    let mut f = fixture(false).await;
+    store_bodies_on_fetch(&f);
+    set_legacy_iframe_body(&f);
+    press(&mut f, KeyCode::Enter).await;
+    super::open_toms_card(&mut f).await;
+    press(&mut f, KeyCode::Char(':')).await;
+    keys(&mut f, "rich-html").await;
+    press(&mut f, KeyCode::Enter).await;
+    cursor_to(&mut f, "first[1]").await;
+    keys(&mut f, "gx").await;
+    let text = draw(&f, 90, 30);
+    assert!(text.contains("https://first.example/"), "{text}");
+    press(&mut f, KeyCode::Esc).await;
+    cursor_to(&mut f, "second[2]").await;
+    keys(&mut f, "gx").await;
+    let text = draw(&f, 90, 30);
+    assert!(text.contains("https://second.example/"), "{text}");
+}

@@ -545,3 +545,114 @@ async fn results_a_sender_wrote_itself_vouch_for_nothing() {
     let none = body_of(&gmail, with_headers(json!([]))).await.unwrap();
     assert!(none.vouched_domains.is_empty());
 }
+
+/// A `text/plain` part `id` holding `data`, with `Content-Disposition: <value>` when given.
+fn text_part(id: &str, data: &[u8], disposition: Option<&str>) -> serde_json::Value {
+    let mut part = part_json("text/plain", "text/plain", data);
+    part["partId"] = json!(id);
+    if let Some(value) = disposition {
+        part["headers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "Content-Disposition", "value": value}));
+    }
+    part
+}
+
+/// A `multipart/mixed` message payload of `parts`.
+fn mixed(parts: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({"partId": "", "mimeType": "multipart/mixed", "filename": "", "headers": [],
+           "body": {"size": 0}, "parts": parts})
+}
+
+/// Each listed attachment's part id, name, type and size.
+fn listed(body: &crate::provider::Body) -> Vec<(&str, &str, &str, i64)> {
+    body.attachments
+        .iter()
+        .map(|a| {
+            (
+                a.part_id.as_str(),
+                a.filename.as_str(),
+                a.mime_type.as_str(),
+                a.size,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_unnamed_attachment_is_listed_as_attachment_and_kept_out_of_the_body() {
+    let gmail = Gmail::start().await;
+    let body = body_as(
+        &gmail,
+        "m1",
+        text_part("", b"report text", Some("attachment")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed(&body), [("", "attachment", "text/plain", 11)]);
+    assert_eq!(body.text, "");
+    assert_eq!(
+        gmail.provider().attachment_bytes("m1", "").await.unwrap(),
+        b"report text"
+    );
+}
+
+#[tokio::test]
+async fn an_unnamed_attachment_beside_the_message_text_is_listed_and_fetched() {
+    let gmail = Gmail::start().await;
+    let payload = mixed(vec![
+        text_part("0", b"Real body", None),
+        text_part("1", b"report text", Some("attachment")),
+    ]);
+    let body = body_as(&gmail, "m1", payload).await.unwrap();
+    assert_eq!(body.text, "Real body");
+    assert_eq!(listed(&body), [("1", "attachment", "text/plain", 11)]);
+    assert_eq!(
+        gmail.provider().attachment_bytes("m1", "1").await.unwrap(),
+        b"report text"
+    );
+}
+
+#[tokio::test]
+async fn the_parts_of_a_multipart_marked_as_an_attachment_are_listed() {
+    let gmail = Gmail::start().await;
+    let payload = mixed(vec![
+        json!({"partId": "0", "mimeType": "multipart/alternative", "filename": "",
+               "headers": [{"name": "Content-Disposition", "value": "attachment"}],
+               "body": {"size": 0},
+               "parts": [text_part("0.0", b"attachment contents", None)]}),
+        text_part("1", b"Real body", None),
+    ]);
+    let body = body_as(&gmail, "m1", payload).await.unwrap();
+    assert_eq!(body.text, "Real body");
+    assert_eq!(listed(&body), [("0.0", "attachment", "text/plain", 19)]);
+}
+
+#[tokio::test]
+async fn an_unnamed_attachment_below_the_root_without_a_part_id_is_not_listed() {
+    let gmail = Gmail::start().await;
+    let payload = mixed(vec![
+        json!({"mimeType": "text/plain", "filename": "",
+               "headers": [{"name": "Content-Disposition", "value": "attachment"}],
+               "body": {"size": 19, "attachmentId": "ANGjdJ_x"}}),
+        text_part("1", b"Real body", None),
+    ]);
+    let body = body_as(&gmail, "m1", payload).await.unwrap();
+    assert!(listed(&body).is_empty(), "{:?}", listed(&body));
+    assert_eq!(body.text, "Real body");
+    assert_eq!(gmail.server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unnamed_parts_without_an_attachment_disposition_are_not_listed() {
+    let gmail = Gmail::start().await;
+    let payload = mixed(vec![
+        text_part("0", b"Real body", None),
+        text_part("1", b"-- sig", None),
+        text_part("2", b"note", Some("inline")),
+    ]);
+    let body = body_as(&gmail, "m1", payload).await.unwrap();
+    assert!(listed(&body).is_empty(), "{:?}", listed(&body));
+    assert_eq!(body.text, "Real body");
+}

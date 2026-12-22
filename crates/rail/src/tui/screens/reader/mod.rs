@@ -277,7 +277,7 @@ impl Reader {
         let Some(mut body) = body else { return };
         let stored = self.detail.messages.iter().find(|m| m.id == id);
         if let Some(BodyState::Text { text, .. }) = stored.map(|m| &m.body) {
-            body = body.noting_cut(text);
+            body = body.noting_cut(text).keeping_stored_links(text);
         }
         let (line, anchor) = (self.line_anchor(), self.anchor());
         self.rich_bodies.insert(id, Rc::new(body));
@@ -600,20 +600,31 @@ impl Reader {
     /// The links of the cursor's message and the marker numbers on the cursor line.
     pub fn links_at_cursor(&self) -> Option<(Vec<String>, Vec<usize>)> {
         let line = self.cursor_line()?;
-        let message = self.detail.messages.get(line.kind.message()?)?;
-        if message.links.is_empty() {
+        let links = self.message_links(line.kind.message()?)?;
+        if links.is_empty() {
             return None;
         }
         let numbers = match line.kind {
-            LineKind::Body { .. } | LineKind::Quote { .. } => {
-                markers(line.text(), message.links.len())
-                    .into_iter()
-                    .map(|m| m.number)
-                    .collect()
-            }
+            LineKind::Body { .. } | LineKind::Quote { .. } => markers(line.text(), links.len())
+                .into_iter()
+                .map(|m| m.number)
+                .collect(),
             _ => Vec::new(),
         };
-        Some((message.links.clone(), numbers))
+        Some((links.to_vec(), numbers))
+    }
+
+    /// The addresses message `index`'s `[n]` markers stand for: when the message is drawn from
+    /// its HTML (rich mode, its text stored, its HTML read) and that scan kept its own list
+    /// (`RichBody::links`), that list; otherwise the stored list.
+    fn message_links(&self, index: usize) -> Option<&[String]> {
+        let message = self.detail.messages.get(index)?;
+        let drawn_rich = self.rich && matches!(message.body, BodyState::Text { .. });
+        let own = drawn_rich
+            .then(|| self.rich_bodies.get(&message.id))
+            .flatten()
+            .and_then(|body| body.links.as_deref());
+        Some(own.unwrap_or(message.links.as_slice()))
     }
 
     pub fn act(&mut self, action: Action) -> ReaderOutcome {
