@@ -74,6 +74,16 @@ fn a_name_the_system_has_is_read_from_its_own_file() {
 }
 
 #[test]
+fn the_names_of_utc_need_no_zone_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = system_with(dir.path(), &[("America/Nuuk", 2)]);
+
+    for utc in ["UTC", "Etc/UTC", "Etc/Zulu", "GMT0"] {
+        assert_eq!(behind(zone_in(&system, utc)), Some(0), "{utc:?}");
+    }
+}
+
+#[test]
 fn a_name_that_leads_to_no_zone_file_stays_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let system = system_with(dir.path(), &[("America/Nuuk", 2)]);

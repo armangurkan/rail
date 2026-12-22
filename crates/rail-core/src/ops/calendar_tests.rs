@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::calendar::{
     AttendeeInfo, BODY_REPLY_BYTES, CalendarEventRequest, CalendarEventsRequest,
     CalendarEventsResponse, CalendarInfo, CalendarListRequest, CalendarListResponse, EventDetail,
-    EventSummary, EventWhen, MAX_EVENT_DAYS, MAX_LINE_CHARS, cut_body, day_synced,
+    EventSummary, EventWhen, MAX_EVENT_DAYS, MAX_LINE_CHARS, UNKNOWN_ZONE, cut_body, day_synced,
 };
 use super::{ErrorCode, OpError, Untrusted};
 use crate::calendar::model::{Attendee, EventStatus, EventTime, Response, Role};
@@ -139,6 +139,13 @@ fn a_bad_date_a_backward_span_a_long_span_and_an_unknown_zone_are_invalid_input(
     for zone in ["Mars/Olympus_Mons", "", "PST8PDT,M3.2.0,M11.1.0"] {
         refused_without_echo(&span("2026-11-01", "2026-11-02", zone), zone);
     }
+}
+
+/// A change in such a zone is refused in the same words.
+#[test]
+fn a_span_in_an_unknown_zone_says_what_a_zone_name_looks_like() {
+    let error = refused(&span("2026-11-01", "2026-11-02", "Mars/Olympus_Mons"));
+    assert_eq!(error, OpError::invalid_input(UNKNOWN_ZONE));
 }
 
 /// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
