@@ -4,12 +4,13 @@
 //! there is a grid: the body is `Events` and the daemon is connected. Any other `Body` and a lost
 //! daemon read nothing, and the grid's coming (or return) reads. A read is also sent when the
 //! shown range changes; when an account's calendar pass completes, or an account's calendar
-//! status goes away, or this screen's disable is answered, while the grid is shown (while it is
-//! hidden, each of these marks the reads stale, and the next showing reads); and on the first
-//! showing. One counter numbers these requests, and an answer to any but the newest request of
-//! its kind is dropped. The range never depends on the terminal size, so a resize reads no
-//! range. Each range read also reads the chosen event again (`choice.rs`, which numbers its
-//! own requests).
+//! status goes away, or the counts of the changes waiting to be sent move, or this screen's save
+//! takes a queued change's place (which moves no count), or this screen's disable is answered,
+//! while the grid is shown (while it is hidden, each of these marks the reads stale, and the next
+//! showing reads); and on the first showing. One counter numbers these requests, and an answer to
+//! any but the newest request of its kind is dropped. The range never depends on the terminal
+//! size, so a resize reads no range. Each range read also reads the chosen event again
+//! (`choice.rs`, which numbers its own requests).
 
 use std::collections::BTreeMap;
 
@@ -76,9 +77,9 @@ pub(super) struct Reads {
     /// Each account's `passes_completed` as last seen; an account not seen yet counts 0.
     passes: BTreeMap<String, u64>,
     shown: bool,
-    /// The grid's reads are current. False until the first read, after a pass completes, after
-    /// an account's calendar status goes away or this screen's disable is answered, and
-    /// whenever the grid goes: the next time it is up and shown, it reads.
+    /// The grid's reads are current. False until the first read, after each change that the
+    /// module's summary names (a completed pass, say), and whenever the grid goes: the next time
+    /// it is up and shown, it reads.
     fresh: bool,
 }
 
@@ -107,7 +108,7 @@ impl CalendarScreen {
         }
     }
 
-    /// The calendar is shown: the first time, or after a pass completed or the grid came
+    /// The calendar is shown: the first time, or after its reads went stale or the grid came
     /// while it was hidden, it reads; a `calendar.writes` still owed (one that failed while it
     /// was hidden) is asked again.
     pub fn showing(&mut self) -> Vec<Effect> {
