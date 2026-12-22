@@ -21,6 +21,11 @@ const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
     JOIN folders f ON f.id=mf.folder_id
     WHERE mf.message_id=messages.id AND f.kind IN ('sent','drafts'))";
 
+// One conversation's messages, found through the conversation. Without table statistics SQLite
+// rates the account's index as highly as the conversation's, and it took that one: a walk over
+// all mail of the account each time. The `+` keeps it off that index.
+const IN_THREAD: &str = "thread_id=?1 AND +account_id=?2 AND is_draft=0";
+
 /// A consistent, bounded classification read, independent of reader display truncation.
 /// Internal dates remain milliseconds; provider dates are Unix seconds.
 pub fn raw_conversation(conn: &Connection, thread: &ThreadRef) -> StoreResult<RawConversation> {
@@ -51,14 +56,28 @@ pub(super) fn checked_raw_snapshot(
         (None, None) => find_anchor(conn, thread)?,
         _ => return Err(SplitStoreError::InvalidInput),
     };
-    // Read one extra valid row to witness older-message omission, plus an invalid-time row
-    // to preserve the compiler's headers_truncated reason. Neither enters its state.
-    // The compiler inspects a bounded window at each end. Cut BLOBs to preserve NULs
-    // and leave room for a split UTF-8 character and an upstream truncation marker.
+    let mut statement = conn.prepare(&snapshot_sql())?;
+    let messages = statement
+        .query_map(params![thread.thread_id, thread.account_id], raw_message)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RawConversation {
+        thread: thread.clone(),
+        dirty_revision: dirty,
+        owner: thread.account_address.clone(),
+        anchor,
+        messages,
+    })
+}
+
+// Read one extra valid row to witness older-message omission, plus an invalid-time row
+// to preserve the compiler's headers_truncated reason. Neither enters its state.
+// The compiler inspects a bounded window at each end. Cut BLOBs to preserve NULs
+// and leave room for a split UTF-8 character and an upstream truncation marker.
+fn snapshot_sql() -> String {
     let head_bytes = MAX_BODY_BYTES + 4;
     let tail_bytes = head_bytes + TRUNCATED_MARKER.len();
-    let sql=format!("WITH timed AS (SELECT id,{EFFECTIVE_TIMESTAMP} AS stamp FROM messages
-        WHERE thread_id=?1 AND account_id=?2 AND is_draft=0),
+    format!("WITH timed AS (SELECT id,{EFFECTIVE_TIMESTAMP} AS stamp FROM messages
+        WHERE {IN_THREAD}),
         newest AS (SELECT id FROM timed WHERE stamp IS NOT NULL ORDER BY stamp DESC,id DESC LIMIT 25),
         invalid AS (SELECT id FROM timed WHERE stamp IS NULL ORDER BY id LIMIT 1)
         SELECT id,remote_id,from_json,to_json,cc_json,coalesce(substr(CAST(subject AS BLOB),1,516),X''),
@@ -70,18 +89,7 @@ pub(super) fn checked_raw_snapshot(
         CASE WHEN octet_length(body_text) > {head_bytes}+{tail_bytes}
              THEN substr(CAST(body_text AS BLOB),-{tail_bytes}) END,{SENT_BY_ACCOUNT}
         FROM messages WHERE id IN (SELECT id FROM newest UNION ALL SELECT id FROM invalid)
-        ORDER BY {EFFECTIVE_TIMESTAMP},id");
-    let mut statement = conn.prepare(&sql)?;
-    let messages = statement
-        .query_map(params![thread.thread_id, thread.account_id], raw_message)?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(RawConversation {
-        thread: thread.clone(),
-        dirty_revision: dirty,
-        owner: thread.account_address.clone(),
-        anchor,
-        messages,
-    })
+        ORDER BY {EFFECTIVE_TIMESTAMP},id")
 }
 
 fn raw_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
@@ -210,14 +218,7 @@ pub(super) fn find_anchor(
     let owner = normalize_sender(&thread.account_address)
         .map_err(|_| SplitStoreError::InvalidInput)?
         .address;
-    // The other party: never the account's own mail, by its Sent or Drafts folder (an alias
-    // reply) or by its From (checked below).
-    let sql = format!(
-        "SELECT from_json FROM messages WHERE thread_id=?1 AND account_id=?2
-        AND is_draft=0 AND NOT {SENT_BY_ACCOUNT}
-        AND ({EFFECTIVE_TIMESTAMP}) IS NOT NULL ORDER BY {EFFECTIVE_TIMESTAMP},id"
-    );
-    let mut statement = conn.prepare_cached(&sql)?;
+    let mut statement = conn.prepare_cached(&anchor_sql())?;
     let mut rows = statement.query(params![thread.thread_id, thread.account_id])?;
     while let Some(row) = rows.next()? {
         let raw = address_list(&row.get::<_, String>(0)?);
@@ -230,6 +231,19 @@ pub(super) fn find_anchor(
     Ok(None)
 }
 
+// The other party: never the account's own mail, by its Sent or Drafts folder (an alias
+// reply) or by its From (which `find_anchor` checks).
+fn anchor_sql() -> String {
+    format!(
+        "SELECT from_json FROM messages WHERE {IN_THREAD} AND NOT {SENT_BY_ACCOUNT}
+        AND ({EFFECTIVE_TIMESTAMP}) IS NOT NULL ORDER BY {EFFECTIVE_TIMESTAMP},id"
+    )
+}
+
 #[cfg(test)]
 #[path = "input_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "input_read_tests.rs"]
+mod read_tests;
