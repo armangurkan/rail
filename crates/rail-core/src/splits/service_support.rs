@@ -16,7 +16,7 @@ use crate::ops::splits::{SplitPauseReason, SplitServiceStatus};
 use crate::ops::{ErrorCode, OpError};
 use crate::splits::jev::{JevClient, JevError, JevErrorKind, JevTransport};
 use crate::splits::{
-    EvaluationRequest, ResolutionSource, SplitDefinition, SplitSnapshot, ValidatedBatch,
+    EvaluationRequest, SplitDefinition, SplitResolution, SplitSnapshot, ValidatedBatch,
 };
 use crate::store::Store;
 use crate::store::splits::{self as repository, FailureKind, RuntimeState, SplitStoreError};
@@ -386,10 +386,9 @@ pub(super) async fn pending_definitions(
             .filter(|definition| {
                 definition.enabled
                     && !definition.is_filter_only()
-                    && resolutions.get(&definition.id).is_some_and(|resolution| {
-                        resolution.source == ResolutionSource::None
-                            && resolution.probability.is_none()
-                    })
+                    && resolutions
+                        .get(&definition.id)
+                        .is_some_and(SplitResolution::is_open)
             })
             .collect())
     })

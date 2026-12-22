@@ -4,6 +4,9 @@ use crate::ops::splits::{
 };
 use crate::store::splits::reward;
 
+#[path = "last_look.rs"]
+mod last_look;
+
 pub(super) fn setup(db: &mut Connection, snapshot: &mut SplitSnapshot) {
     snapshot.definitions.truncate(1);
     snapshot.definitions[0].question = "Active operational incidents".into();
@@ -558,14 +561,19 @@ fn a_withdrawn_lesson_does_not_wait_for_a_model_that_trains() {
 /// Conversation 3 keeps the vote of the first split and has the second question open.
 fn voted_with_a_second_split() -> (Connection, SplitSnapshot) {
     let (mut db, mut config) = voted();
+    ask_a_second_question(&mut db, &mut config);
+    (db, config)
+}
+
+/// Adds a second split. The first one still has the vote for conversation 3.
+fn ask_a_second_question(db: &mut Connection, config: &mut SplitSnapshot) {
     let mut second = definition();
     second.name = "Outages".into();
     second.question = "Active customer outages".into();
     config.definitions.push(second);
     config.revision = ConfigRevision::from_bytes(b"second question");
-    write(&mut db, |tx| reconcile(tx, &config));
-    assert_eq!(third(&db, &config), (ResolutionSource::Personal, true));
-    (db, config)
+    write(db, |tx| reconcile(tx, config));
+    assert_eq!(third(db, config), (ResolutionSource::Personal, true));
 }
 
 #[test]
@@ -671,14 +679,9 @@ fn recorded_vote(db: &Connection) -> Option<i64> {
     .unwrap()
 }
 
-/// Conversation 3 is filed by the vote of a trained model. A lesson of a fifth conversation with
-/// the same text files it too. Also returns the prepared input of conversation 3.
-fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
-    let (mut db, mut config) = fixture();
-    setup(&mut db, &mut config);
-    reject(&mut db, &config, 1);
-    train(&mut db);
-    seed(&db, 1, 5);
+/// Teaches one split with a fifth conversation that has the text of the other ones.
+fn teach_with_a_fifth(db: &mut Connection, config: &SplitSnapshot, split: SplitId) {
+    seed(db, 1, 5);
     db.execute(
         "UPDATE messages SET subject='Database service outage',body_text=
         'Production checkout is unavailable. Customers cannot place orders. Page the engineer now.'
@@ -686,14 +689,24 @@ fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
         [],
     )
     .unwrap();
-    crate::store::mark_split_fixture_bodies(&db).unwrap();
-    write(&mut db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
-    let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
+    crate::store::mark_split_fixture_bodies(db).unwrap();
+    write(db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
+    let read = teach_read(db, &read_request(db, config, 5)).unwrap();
     let lesson = SplitTeachApplyRequest {
         learn_similar: true,
-        ..choice(&read, config.definitions[0].id)
+        ..choice(&read, split)
     };
-    write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+    write(db, |tx| rules::teach_apply(tx, &lesson, 9));
+}
+
+/// Conversation 3 is filed by the vote of a trained model. A lesson of a fifth conversation with
+/// the same text files it too. Also returns the prepared input of conversation 3.
+fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    reject(&mut db, &config, 1);
+    train(&mut db);
+    teach_with_a_fifth(&mut db, &config, config.definitions[0].id);
     let thread = thread_ref(&db, 3).unwrap().unwrap();
     let input = super::super::personal::bounded_input(&db, &thread)
         .unwrap()

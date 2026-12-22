@@ -236,6 +236,26 @@ async fn split_service_keeps_a_long_conversation_that_an_older_lesson_files() {
 }
 
 #[tokio::test]
+async fn split_service_files_a_long_conversation_again_after_the_undo_of_a_forget() {
+    for with_a_second_lesson in [false, true] {
+        let (fixture, split, _) = taught().await;
+        if with_a_second_lesson {
+            teach(&fixture, split, 3, RuleDecision::Exclude, false).await;
+        }
+        incident_arrives(&fixture, 7, 24, 1).await;
+        prepare_conversation(&fixture, 7).await;
+        assert!(filed_locally(&fixture, split, 7));
+        let forget = teach(&fixture, split, 5, RuleDecision::Include, true).await;
+        assert!(answered(&fixture).await.contains(&7));
+        undo(&fixture, forget).await;
+        // No review reads 7 again, so only its recorded decision can file it.
+        let filed = filed_locally(&fixture, split, 7);
+        assert!(filed, "with a second lesson: {with_a_second_lesson}");
+        fixture.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn split_service_drops_a_resolved_job_of_an_older_build_after_a_restart() {
     // No review is left, so only the first check of the new service can find the job.
     let mut fixture = with_a_job_of_an_older_build().await;

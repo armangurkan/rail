@@ -352,6 +352,14 @@ pub struct SplitResolution {
     pub removal_safe: bool,
 }
 
+impl SplitResolution {
+    /// Whether nothing decides yet: no rule, filter, lesson or vote, and no answer. In an enabled
+    /// question split of an eligible conversation, that question can go to the hosted model.
+    pub(crate) fn is_open(&self) -> bool {
+        self.source == ResolutionSource::None && self.probability.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResolveInput {

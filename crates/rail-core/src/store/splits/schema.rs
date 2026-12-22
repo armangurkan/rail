@@ -274,18 +274,11 @@ pub fn prepare(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<bool>
 }
 
 /// The mail is as it was prepared, but the lessons can have changed since then. A Teach me review
-/// skips a long conversation, and for any other one it can still be waiting. So the lessons decide
-/// once more before the question goes to the hosted model. A recorded vote stays, because a vote
-/// wins over a lesson.
+/// skips a long conversation, and for any other one it can still be waiting. So the lessons see
+/// each open question once more before it goes to the hosted model. Every other decision stays.
 fn classify_again(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<()> {
-    let id = input.thread.thread_id;
-    if has_vote(tx, id)? {
-        return Ok(());
-    }
-    let before = view::resolve_thread(tx, id, &[])?;
-    super::personal::classify(tx, &input.thread, &input.canonical)?;
-    if view::resolve_thread(tx, id, &[])? != before {
-        refresh_job(tx, id)?;
+    if super::personal::classify_open(tx, &input.thread, &input.canonical)? {
+        refresh_job(tx, input.thread.thread_id)?;
         bump_view(tx)?;
     }
     Ok(())
@@ -368,14 +361,6 @@ pub(super) fn has_local_decision(conn: &Connection, id: i64) -> StoreResult<bool
     Ok(conn
         .prepare_cached(
             "SELECT 1 FROM split_memberships WHERE thread_id=?1 AND personal_revision IS NOT NULL",
-        )?
-        .exists([id])?)
-}
-
-fn has_vote(conn: &Connection, id: i64) -> StoreResult<bool> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT 1 FROM split_memberships WHERE thread_id=?1 AND reward_version IS NOT NULL",
         )?
         .exists([id])?)
 }

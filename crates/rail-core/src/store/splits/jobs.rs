@@ -12,7 +12,7 @@ use super::{BudgetReservation, FailureKind, RequestReservation, SplitStoreError,
 use crate::splits::input::{ACTIVE_QUESTION_TEMPLATE, QuestionTemplate};
 use crate::splits::{
     ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, QuestionHash,
-    ResolutionSource, RuntimeGeneration, SplitId, ThreadRef, ValidatedBatch,
+    RuntimeGeneration, SplitId, ThreadRef, ValidatedBatch,
 };
 
 struct Job {
@@ -358,11 +358,7 @@ fn pending_request(
             return Err(SplitStoreError::InvalidInput);
         }
         let resolution = resolutions.get(&id).ok_or(SplitStoreError::Conflict)?;
-        if !enabled
-            || question.is_empty()
-            || resolution.source != ResolutionSource::None
-            || resolution.probability.is_some()
-        {
+        if !enabled || question.is_empty() || !resolution.is_open() {
             continue;
         }
         hashes.insert(id, hash.parse().map_err(|_| SplitStoreError::InvalidInput)?);
