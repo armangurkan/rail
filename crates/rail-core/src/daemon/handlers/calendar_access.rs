@@ -95,22 +95,25 @@ async fn finish_enable(
     }
     #[cfg(any(test, feature = "test-gates"))]
     ctx.save_gate.pass().await;
-    let address = account.address.clone();
     let saved = ctx
         .write_locked(move |ctx| save_enabled(ctx, &account.address, &tokens))
         .await;
-    if saved.is_ok() {
-        // The flag is part of the engine's key: the engine restarts, and its new token
-        // source reads the tokens just saved instead of the mail-only ones it held.
+    let (account, was_on) = match saved {
+        Ok(saved) => saved,
+        Err(error) => return Some(failed(error)),
+    };
+    // One of the two, never both: each may build the provider (which may run `op read`) and
+    // starts a calendar pass.
+    if was_on {
+        // The engine keeps its key: wake it, as a login does, so a calendar task paused for a
+        // login reads the tokens just saved.
+        ctx.sync.logged_in(&ctx, &account.address).await;
+    } else {
+        // The flag is part of the engine's key: the engine restarts, and its new token source
+        // reads the tokens just saved instead of the mail-only ones it held.
         ctx.sync.reconcile(&ctx).await;
-        // A flag that was on already keeps the engine and its key: wake it, as a login does,
-        // so a calendar task paused for a login reads the tokens just saved.
-        ctx.sync.logged_in(&ctx, &address).await;
     }
-    Some(match saved {
-        Ok(account) => done(PendingOutcome::LoggedIn { account }),
-        Err(error) => failed(error),
-    })
+    Some(done(PendingOutcome::LoggedIn { account }))
 }
 
 /// The new tokens, once the calendar scopes are seen granted and one read of the calendar
@@ -171,12 +174,13 @@ fn refused_read(error: ProviderError) -> OpError {
 }
 
 /// Under the config lock: the tokens and the store row first, then `calendar = true`. The
-/// other order could leave the flag on with mail-only tokens.
+/// other order could leave the flag on with mail-only tokens. Answers with the account and
+/// whether its calendar was on already.
 fn save_enabled(
     ctx: &DaemonContext,
     address: &str,
     tokens: &TokenSet,
-) -> Result<SavedAccount, OpError> {
+) -> Result<(SavedAccount, bool), OpError> {
     // Config may have changed while the user was in the browser: save against it.
     let path = ctx.paths.config_file();
     let (text, config) = load_text_or_empty(&path)?;
@@ -184,7 +188,7 @@ fn save_enabled(
     let saved = persist_login(&ctx.paths, &ctx.op_ids, &config, current, tokens)?;
     let text = set_account_calendar(&text, &path, &current.name, true)?;
     write_config_text(&path, &text)?;
-    Ok(saved)
+    Ok((saved, current.calendar))
 }
 
 /// Remove the key, stop the account's calendar sync, then delete its calendar rows. Reads

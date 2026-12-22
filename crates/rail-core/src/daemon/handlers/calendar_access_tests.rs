@@ -2,6 +2,7 @@
 //! token endpoint, the mailbox check and the calendar list, and the test plays the browser by
 //! calling the loopback redirect itself.
 
+mod enable_once_tests;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
