@@ -465,3 +465,13 @@ async fn a_status_of_an_account_whose_calendar_was_never_on_reads_nothing() {
     daemon(&mut screen, DaemonEvent::Progress(Box::new(home))).await;
     assert_eq!(reads(&fake).len(), 2, "{:?}", reads(&fake));
 }
+
+#[tokio::test]
+async fn a_calendar_turned_off_reads_once_and_its_next_status_reads_nothing() {
+    let (mut screen, fake) = both_shown().await;
+    let home_off = || status("home", "h@example.com", SyncPhase::Idle);
+    daemon(&mut screen, DaemonEvent::Progress(Box::new(home_off()))).await;
+    assert_eq!(reads(&fake).len(), 4, "turning it off reads again");
+    daemon(&mut screen, DaemonEvent::Progress(Box::new(home_off()))).await;
+    assert_eq!(reads(&fake).len(), 4, "still off: {:?}", reads(&fake));
+}
