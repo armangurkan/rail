@@ -376,3 +376,7 @@ impl CalendarScreen {
         Vec::new()
     }
 }
+
+#[cfg(test)]
+#[path = "editing_tests.rs"]
+mod tests;
