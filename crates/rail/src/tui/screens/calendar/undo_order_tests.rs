@@ -2,11 +2,13 @@
 //! kind: an answer whose reply comes after a later note save or deletion leaves `z` on
 //! that later action, and a deletion whose reply comes after a later answer leaves `z` on
 //! the answer and offers no `z` itself. `z` waits for an answer still out only while no
-//! later deletion or note save is out.
+//! later deletion or note save is out. A `z` that waited takes that answer back once queued,
+//! spends a record older than it and leaves a newer one, and says `undoing…` again then.
+//! An older answer queued after a newer one that was not queued leaves nothing for `z`.
 
 use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
-use rail_core::ops::{EventSummary, NoteTarget, RowToken, WriteState};
+use rail_core::ops::{EventSummary, NoteTarget, RespondOutcome, RowToken, WriteState};
 
 use super::delete_tests::{NEW_ROW, QUEUED_ROW, provisional, retro, undone};
 use super::edit_tests::{BUDGET, budget, budget_detail, work_calendar};
@@ -15,6 +17,7 @@ use super::new_event_tests::{Flow, flow_with};
 use super::note_outcome_tests::BUDGET_NOTE;
 use crate::tui::app::Msg;
 use crate::tui::screen::Screen;
+use crate::tui::screens::mail::status::NOTICE_TICKS;
 use crate::tui::test_util::{key, settle};
 
 /// Budget sync, as a guest who has not answered: `y` answers it, `a` writes its note.
@@ -206,4 +209,147 @@ async fn z_with_an_older_answer_and_a_newer_removal_out_waits_for_the_answer() {
     }];
     let undos = flow.fake.undo_requests();
     assert!(undos.contains(&taken), "{undos:?}");
+}
+
+/// Retro review's deletion out, then an answer out: the answer is the newest action out, so
+/// `z` waits for it and takes it back once it is queued.
+#[tokio::test]
+async fn z_with_an_older_deletion_and_a_newer_answer_out_waits_for_the_answer() {
+    let mut flow = friday().await;
+    flow.fake.set_event(budget_detail(retro()));
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('x')).await;
+    let deletion = flow.screen.update(Msg::Key(key(KeyCode::Char('y'))));
+    flow.press(KeyCode::Char('K')).await;
+    assert_eq!(flow.screen.choice.id, Some(BUDGET));
+    flow.press(KeyCode::Char('y')).await;
+    let answer = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    settle(&mut flow.screen, deletion).await;
+    settle(&mut flow.screen, answer).await;
+
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: answer_token(&flow),
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
+    assert_eq!(flow.notice(), Some("undone"));
+}
+
+/// `z` waits for the answer out; Retro review's deletion is sent and queued meanwhile. The
+/// answer's reply takes the answer back and leaves the newer deletion for the next `z`.
+#[tokio::test]
+async fn a_z_that_waited_for_an_answer_leaves_a_newer_deletion_for_the_next_z() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let answer = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    flow.fake.set_event(budget_detail(retro()));
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('x')).await;
+    flow.press(KeyCode::Char('y')).await;
+
+    settle(&mut flow.screen, answer).await;
+    flow.press(KeyCode::Char('z')).await;
+
+    let [deletion] = flow.fake.delete_requests().try_into().unwrap();
+    let row = |client_token: String| RowToken {
+        row: QUEUED_ROW,
+        client_token,
+    };
+    let taken = [
+        vec![row(answer_token(&flow))],
+        vec![row(deletion.client_token)],
+    ];
+    assert_eq!(flow.fake.undo_requests(), taken);
+}
+
+/// Retro review's deletion is queued, then an answer is out when `z` comes: `z` waits for the
+/// newer answer, takes it back, and spends the deletion's record with it.
+#[tokio::test]
+async fn the_record_before_an_answer_z_waited_for_is_spent_with_it() {
+    let mut flow = friday().await;
+    flow.fake.set_event(budget_detail(retro()));
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('x')).await;
+    flow.press(KeyCode::Char('y')).await;
+    flow.press(KeyCode::Char('K')).await;
+    flow.press(KeyCode::Char('y')).await;
+    let answer = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+
+    flow.press(KeyCode::Char('z')).await;
+    settle(&mut flow.screen, answer).await;
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: answer_token(&flow),
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
+}
+
+/// `z` waits for the answer out until its notice runs out; when the answer is queued, the key
+/// bar says `undoing…` again until the undo is answered.
+#[tokio::test]
+async fn undoing_shows_again_when_the_answer_z_waited_for_is_queued() {
+    let mut flow = friday().await;
+    flow.fake.hold_responds();
+    flow.press(KeyCode::Char('y')).await;
+    flow.press(KeyCode::Char('a')).await;
+    flow.press(KeyCode::Char('z')).await;
+    for _ in 0..NOTICE_TICKS {
+        flow.screen.update(Msg::Tick);
+    }
+    assert_eq!(flow.notice(), None);
+
+    let row = RowToken {
+        row: QUEUED_ROW,
+        client_token: answer_token(&flow),
+    };
+    let queued = Ok(RespondOutcome::Queued {
+        row: row.clone(),
+        occurrence: None,
+    });
+    let replies = flow.fake.answer_held(&queued);
+    assert_eq!(replies.len(), 1);
+    for reply in replies {
+        let undo = flow.screen.update(Msg::Task(reply));
+        assert_eq!(flow.notice(), Some("undoing…"));
+        settle(&mut flow.screen, undo).await;
+    }
+
+    assert_eq!(flow.fake.undo_requests(), [vec![row]]);
+    assert_eq!(flow.notice(), Some("undone"));
+}
+
+/// A decline out, then an acceptance out whose reply comes first and says it was already
+/// given: the decline queued after it is not the newest answer, so `z` has nothing to undo.
+#[tokio::test]
+async fn an_older_answer_queued_after_a_newer_one_not_queued_leaves_nothing_for_z() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let older = flow.screen.update(Msg::Key(key(KeyCode::Char('d'))));
+    flow.press(KeyCode::Char('y')).await;
+    let newer = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.fake.respond_answer(Ok(RespondOutcome::Already));
+    settle(&mut flow.screen, newer).await;
+    let row = RowToken {
+        row: QUEUED_ROW,
+        client_token: "older".into(),
+    };
+    let queued = RespondOutcome::Queued {
+        row,
+        occurrence: None,
+    };
+    flow.fake.respond_answer(Ok(queued));
+    settle(&mut flow.screen, older).await;
+
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
 }
