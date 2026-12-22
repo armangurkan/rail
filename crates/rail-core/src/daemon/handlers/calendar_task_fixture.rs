@@ -4,7 +4,8 @@
 //! calendar is the test's `MockCalendar`, which records every read and every answer, create,
 //! update and delete it receives. Mail's first pass waits in its first listing for longer than
 //! any test runs, so it neither stores nor deletes a message (a pass over the mock's empty
-//! mailbox would delete the seeded ones): of the account's tasks, the calendar task alone runs.
+//! mailbox would delete the seeded ones), and mail's outbox has nothing queued: of the account's
+//! tasks, only the calendar task acts on what a test seeds and reads.
 
 use std::sync::Arc;
 use std::time::Duration;
