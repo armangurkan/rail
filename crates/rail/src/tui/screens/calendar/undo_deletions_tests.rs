@@ -1,9 +1,10 @@
 //! What `z` over the calendar takes back while deletions of events are out. The removal of a new
 //! event, which leaves nothing for `z`, hides no earlier deletion from it, and neither does a
 //! later deletion that was refused. A deletion queued while a later one is still out leaves
-//! nothing for `z` either: not itself, and nothing older. A deletion queued while a later answer
-//! is out offers no `z`, because `z` waits for that answer. And `z` pressed again goes on
-//! waiting for the answer the first one waits for.
+//! nothing for `z` either: not itself, and nothing older, also when the later one is then
+//! refused. A deletion queued while a later answer is out offers no `z`, because `z` waits for
+//! that answer, unless a note save is out too. And `z` pressed again goes on waiting for the
+//! answer the first one waits for.
 
 use crossterm::event::KeyCode;
 use rail_core::ops::{
@@ -21,6 +22,8 @@ use crate::tui::test_util::{key, settle};
 
 /// The day's third event, after Retro review, which the account organizes too.
 const PLANNING: i64 = 33;
+/// The day's fourth event, after Planning, which the account organizes too.
+const HIRING: i64 = 34;
 
 /// Planning, today 18:00 to 18:30 UTC.
 pub(super) fn planning() -> EventSummary {
@@ -28,6 +31,15 @@ pub(super) fn planning() -> EventSummary {
     EventSummary {
         when: at.when,
         ..organized(PLANNING, "Planning")
+    }
+}
+
+/// Hiring, today 19:00 to 19:30 UTC.
+fn hiring() -> EventSummary {
+    let at = timed(HIRING, "UTC", "2025-10-10T19:00", "2025-10-10T19:30", "");
+    EventSummary {
+        when: at.when,
+        ..organized(HIRING, "Hiring")
     }
 }
 
@@ -180,6 +192,40 @@ async fn a_deletion_queued_while_a_later_one_is_out_is_not_what_z_takes_back() {
     took_back(&flow, deleted.client_token);
 }
 
+/// Three deletions are out and the middle one is queued first: the last one is still out, so `z`
+/// takes back none of them.
+#[tokio::test]
+async fn a_deletion_queued_between_two_still_out_is_not_what_z_takes_back() {
+    let mut flow = friday_with(vec![guest(), retro(), planning(), hiring()]).await;
+    let _first = deletion_out(&mut flow, retro()).await;
+    let middle = deletion_out(&mut flow, planning()).await;
+    let _last = deletion_out(&mut flow, hiring()).await;
+    settle(&mut flow.screen, middle).await;
+
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+}
+
+/// Retro review's deletion is queued while Planning's is still out, and Planning's is then
+/// refused: the refusal brings nothing back to `z`, which the later deletion had taken.
+#[tokio::test]
+async fn a_refused_later_deletion_brings_no_queued_one_back_to_z() {
+    let mut flow = friday_with(vec![guest(), retro(), planning()]).await;
+    let earlier = deletion_out(&mut flow, retro()).await;
+    let later = deletion_out(&mut flow, planning()).await;
+    settle(&mut flow.screen, earlier).await;
+    let refusal = OpError::invalid_input("The event changed since Rail read it.");
+    flow.fake.delete_answer(Err(refusal));
+    settle(&mut flow.screen, later).await;
+
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+}
+
 /// A note is saved, then Retro review's deletion is queued while Planning's is still out: the
 /// note save is older than a queued deletion, so `z` does not write the note back.
 #[tokio::test]
@@ -212,6 +258,27 @@ async fn a_deletion_queued_while_a_later_answer_is_out_offers_no_z() {
     flow.press(KeyCode::Char('z')).await;
 
     took_back(&flow, answer_token(&flow));
+}
+
+/// Retro review's deletion out, then an answer, then a note save: `z` does not wait for the
+/// answer while the note save is out, so the deletion's reply offers `z`, which takes it back.
+#[tokio::test]
+async fn a_deletion_queued_while_an_answer_and_a_note_save_are_out_offers_z() {
+    let mut flow = friday().await;
+    let deletion = deletion_out(&mut flow, retro()).await;
+    flow.press(KeyCode::Char('K')).await;
+    let _answer = answer_out(&mut flow).await;
+    flow.fake.hold_note_set();
+    flow.editor_writes(CHANGED, 0);
+    flow.press(KeyCode::Char('a')).await;
+    assert!(flow.screen.saving_note(), "the note save is out");
+
+    settle(&mut flow.screen, deletion).await;
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\" · z undoes"));
+    flow.press(KeyCode::Char('z')).await;
+
+    let [deleted] = flow.fake.delete_requests().try_into().unwrap();
+    took_back(&flow, deleted.client_token);
 }
 
 /// Retro review's deletion is queued while a later answer is out, and the answer turns out to be
@@ -316,6 +383,28 @@ async fn a_second_z_goes_on_waiting_while_a_note_save_is_out() {
     flow.editor_writes(CHANGED, 0);
     flow.press(KeyCode::Char('a')).await;
     assert!(flow.screen.saving_note(), "the note save is out");
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    settle(&mut flow.screen, answer).await;
+
+    took_back(&flow, answer_token(&flow));
+}
+
+/// `z` waits for an answer out, and a kept note is removed, which `z` cannot take back: `z`
+/// pressed again still waits for the answer.
+#[tokio::test]
+async fn a_second_z_goes_on_waiting_after_a_kept_notes_removal() {
+    let mut flow = friday().await;
+    let answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    flow.editor_writes("", 0);
+    flow.press(KeyCode::Char('a')).await;
+    let gone = OpError::not_found("no calendar event #30");
+    flow.fake.note_set_answer(Err(gone));
+    flow.press(KeyCode::Char('y')).await;
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.notice(), Some("removed your note on \"Budget sync\""));
 
     flow.press(KeyCode::Char('z')).await;
     assert_eq!(flow.notice(), Some("undoing…"));
