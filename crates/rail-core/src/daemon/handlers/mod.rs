@@ -39,6 +39,8 @@ mod calendar_invite_listed_tests;
 #[cfg(test)]
 mod calendar_invite_send_tests;
 #[cfg(test)]
+mod calendar_invite_sequence_tests;
+#[cfg(test)]
 mod calendar_invite_tests;
 mod calendar_notes;
 #[cfg(test)]
