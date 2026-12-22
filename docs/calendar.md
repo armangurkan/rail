@@ -516,10 +516,10 @@ summary, when it is, its calendar and your answer now, then the keys:
   of the calendar's writes named below, so a later change or note save takes the answer's place:
   pressed before the daemon has queued the answer, `z` waits for it, unless a later deletion or
   note save is still being sent, and takes nothing back when it was not queued or another answer
-  followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless a later
-  change or note save was queued since: then it takes back that one. When a later action changes
-  what `z` takes back, the notice that offered `z` leaves the key bar. Mail's `z` takes back only
-  mail's actions (an answer given from mail's reader is one, see
+  followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless a new
+  event, change, deletion or note save that `z` can take back was queued since: then it takes back
+  that one. When a later action changes what `z` takes back, the notice that offered `z` leaves the
+  key bar. Mail's `z` takes back only mail's actions (an answer given from mail's reader is one, see
   [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
   answers, [new events](#adding-events),
   [changes and deletions](#changing-and-deleting-events) and [note saves](#notes).
@@ -765,12 +765,14 @@ of a change, a deletion or a removal of a new event that fails says why in the k
   guests are told it is cancelled. On a repeating event `s` switches between deleting
   `this occurrence` and `the whole series`. `y`, `Y` or `Enter` deletes it, and `n`, `N`, `q` or
   `Esc` keeps it. Deleted, the key bar says `deleted "Budget sync" · z undoes`, or
-  `deleted "Budget sync"` alone when an answer you gave after the deletion is still on its way, or
-  when an answer, change or note save you made after it finished first: `z` takes back only the
-  newest.
+  `deleted "Budget sync"` alone when `z` would not take the deletion back: `z` waits for an answer
+  you gave after it, or an answer, new event, change or note save you made after it finished
+  first (see [Answering invitations](#answering-invitations)).
 - **A deletion on its way:** while a deletion waits to be sent, the event can be neither edited
-  nor deleted again (`This event is waiting to be deleted; undo the delete first.`); `z`, or
-  `rail calendar undo`, takes the deletion back.
+  nor deleted again (`This event is waiting to be deleted; undo the delete first.`).
+  `rail calendar undo` takes the deletion back, and so does `z` for the first 10 seconds while the
+  deletion is the newest of the calendar's writes. When the daemon queues it while a second deletion
+  is still being sent, `z` leaves it alone, even if the second one is then refused.
 - **A new event not sent yet:** `e` opens its file again as you saved it (see
   [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
   elsewhere), and saving it takes the queued one's place
@@ -1501,8 +1503,9 @@ then `undone`, and the note is as it was before the save, so an added note is re
 removed one comes back. `too late to undo` says the note changed or went since, and
 `Could not undo: …` says why `z` failed. After the 10 seconds `z` says `Too late to undo.`
 (`Nothing to undo.` once a `z` has been used). A kept note's removal says
-`removed your note on "Weekly sync"` with no `z`, and `z` then says `Nothing to undo.` A later
-calendar change or note save takes `z` from an earlier one.
+`removed your note on "Weekly sync"` with no `z`, and `z` then says `Nothing to undo.`, unless a
+`z` pressed before still waits for an answer: it goes on waiting. A later calendar change or note
+save takes `z` from an earlier one.
 
 ## Turning it off
 
