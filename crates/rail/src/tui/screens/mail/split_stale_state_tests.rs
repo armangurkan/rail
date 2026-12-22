@@ -268,8 +268,10 @@ async fn split_cleanup_disappears_after_key_and_data_are_deleted_together() {
     f.stop().await;
 }
 
-/// A profile with sorting off whose config holds only the record of the Jev key, as a data-only
-/// cleanup leaves it: `rail` starts with the first flag set and the second one clear.
+/// A profile with sorting off, with the startup flags as `rail` sets them for a config that holds
+/// only the record of the Jev key (as a data-only cleanup leaves it): the first flag set and the
+/// second one clear. The fixture's config has no `[split_inboxes]` table, so the daemon's key step
+/// deletes nothing.
 async fn disabled_with_only_a_saved_key() -> Fixture {
     let mut f = Fixture::new().await;
     f.screen.ctx.split_setup_recorded = true;
