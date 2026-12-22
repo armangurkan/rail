@@ -1229,9 +1229,10 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
     `More invitations exist; use --account to see one account's.`
 - **`rsvp m<id>`:** answers the invitation `invitations` lists as `m<id>`, as `rsvp` answers an
   event (see [Answering invitations](#answering-invitations)): it is sent at once, and
-  `rail calendar undo` takes it back while it still waits. An `m<id>` never passes to another
-  message: when its message has left Rail's store, `rsvp` says `no invitation in message <id>`
-  and answers nothing.
+  `rail calendar undo` takes it back while it still waits. Rail's store gives the number of a
+  message that has left it to no other message: `rsvp` then says `no invitation in message <id>`
+  and answers nothing. After you put an older copy of the store back, list the invitations again
+  before you answer one: that copy gives out the numbers after its own again.
 
   ```text
   Accepted "Budget sync" (m4812). Queued as r14: rail calendar queue shows it, rail calendar undo r14 takes it back while it waits.
