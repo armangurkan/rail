@@ -26,13 +26,18 @@ const NOTE_LABEL: &str = "Note: ";
 const NOTE_HINT: &str = "Enter send · Esc cancel";
 
 /// The event the open answer box, or the note prompt after it, answers, the newest write or
-/// note save `z` can take back, and the newest answer still waiting for its reply.
+/// note save `z` can take back, the newest answer still waiting for its reply, and the order of
+/// the actions `z` may take back.
 #[derive(Default)]
 pub(super) struct Answers {
     target: Option<i64>,
     pub(super) last: Option<UndoRecord>,
-    /// How many answers were sent: the newest one's number.
-    sent: u64,
+    /// How many actions `z` may take back were sent or installed, of every kind: the newest
+    /// one's place in send order. An answer's number is its place.
+    pub(super) stamps: u64,
+    /// The place of the newest action whose record was installed or spent: an older action's
+    /// reply never becomes what `z` takes back.
+    pub(super) installed: u64,
     /// The number of the newest answer sent, until its reply comes back.
     pub(super) waiting: Option<u64>,
     /// `z` came while `waiting`: that answer, once queued, is taken back at once.
@@ -99,16 +104,16 @@ impl CalendarScreen {
             grace: true,
             client_token: client_token(),
         };
-        self.answers.sent += 1;
-        self.answers.waiting = Some(self.answers.sent);
+        let seq = self.answers.stamp();
+        self.answers.waiting = Some(seq);
         self.answers.undo_wanted = false;
-        vec![self.ctx.link.respond(request, self.answers.sent)]
+        vec![self.ctx.link.respond(request, seq)]
     }
 
-    /// `calendar.respond` number `seq` answered. Only the newest answer's reply, once queued,
-    /// becomes the one `z` takes back, at once when `z` came while it was out; an older one's
-    /// reply only says what it did. The marks follow from the re-read the new queue depth
-    /// brings.
+    /// `calendar.respond` number `seq` answered. Only the newest answer's reply, once queued
+    /// and newer than every record installed, becomes the one `z` takes back; one `z` waited
+    /// for is taken back at once, installed or not. An older one's reply only says what it
+    /// did. The marks follow from the re-read the new queue depth brings.
     pub(super) fn responded(
         &mut self,
         seq: u64,
@@ -124,12 +129,12 @@ impl CalendarScreen {
         }
         match result {
             Ok(RespondOutcome::Queued { row, occurrence }) => {
-                if newest {
-                    self.answers
-                        .set_write(LastWrite::new(row, occurrence, self.tick));
-                }
+                let last = LastWrite::new(row, occurrence, self.tick);
                 if undo_wanted {
-                    return self.take_back();
+                    return self.undo_waited(seq, last.rows);
+                }
+                if newest {
+                    self.answers.install(seq, UndoRecord::Write(last));
                 }
                 let key = self.ctx.keymap.label(Action::GlobalUndo);
                 let text = format!("{} · {key} undoes", done(sent));

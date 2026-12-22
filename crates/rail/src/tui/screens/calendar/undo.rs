@@ -1,6 +1,9 @@
-//! `z` over the calendar: the newest queued answer or change, while its grace lasts, goes back
-//! with `calendar.undo`, and its answer gets mail's words; the newest note save goes back as
-//! `note_undo` says. While an answer is still out, `z` waits for its reply. Mail keeps its own
+//! `z` over the calendar: the newest action by when it was sent, of every kind (an answer, a
+//! deletion, an event save, a note save), goes back while its grace lasts. A calendar write
+//! goes with `calendar.undo`, and an answer gets mail's words; a note save goes as
+//! `note_undo` says. A late reply from an older action never takes the newer one's place.
+//! While the newest action still out is an answer, `z` waits for its reply; a newer deletion
+//! or note save still out makes it take back the record it holds instead. Mail keeps its own
 //! record, so each screen's `z` takes back its own.
 
 use std::time::Instant;
@@ -11,6 +14,7 @@ use super::CalendarScreen;
 use super::answer::Answers;
 use super::note_undo::NoteRecord;
 use crate::tui::app::Effect;
+use crate::tui::keys::Action;
 use crate::tui::screens::mail::UNDO_TICKS;
 use crate::tui::screens::mail::status::error_line;
 
@@ -37,14 +41,44 @@ impl UndoRecord {
 }
 
 impl Answers {
-    /// A calendar write `z` can take back, in place of any record.
-    pub(super) fn set_write(&mut self, last: LastWrite) {
-        self.last = Some(UndoRecord::Write(last));
+    /// The next action's place in send order.
+    pub(super) fn stamp(&mut self) -> u64 {
+        self.stamps += 1;
+        self.stamps
     }
 
-    /// A note save `z` can take back, in place of any record.
+    /// `record`, from the action at `stamp`, becomes what `z` takes back when that action is
+    /// newer than every record installed or spent before; whether it did.
+    pub(super) fn install(&mut self, stamp: u64, record: UndoRecord) -> bool {
+        if stamp <= self.installed {
+            return false;
+        }
+        self.installed = stamp;
+        self.last = Some(record);
+        true
+    }
+
+    /// The action at `stamp` spends the record when it is newer than it.
+    pub(super) fn spend(&mut self, stamp: u64) {
+        if stamp > self.installed {
+            self.installed = stamp;
+            self.last = None;
+        }
+    }
+
+    /// A calendar write `z` can take back, from the action that is the newest now: an event
+    /// save, whose review box holds every key until its answer comes, so nothing newer was sent
+    /// meanwhile.
+    pub(super) fn set_write(&mut self, last: LastWrite) {
+        let stamp = self.stamp();
+        self.install(stamp, UndoRecord::Write(last));
+    }
+
+    /// A note save `z` can take back, the newest action now: while a note save is out, every key
+    /// that could send another action waits (`holds_for_save`).
     pub(super) fn set_note(&mut self, note: NoteRecord) {
-        self.last = Some(UndoRecord::Note(note));
+        let stamp = self.stamp();
+        self.install(stamp, UndoRecord::Note(note));
     }
 
     /// The calendar write `z` would take back; none when the record is a note save's.
@@ -80,10 +114,10 @@ impl LastWrite {
 }
 
 impl CalendarScreen {
-    /// `z`: while an answer is out, wait for its reply, which takes it back once queued; else
-    /// take back the newest queued answer.
+    /// `z`: while the newest action still out is an answer newer than the record, wait for its
+    /// reply, which takes it back once queued; else take back the record now.
     pub(super) fn undo(&mut self) -> Vec<Effect> {
-        if self.answers.waiting.is_some() {
+        if self.waits_for_answer() {
             self.answers.undo_wanted = true;
             self.status.notify(UNDOING, self.tick);
             return Vec::new();
@@ -108,6 +142,45 @@ impl CalendarScreen {
             UndoRecord::Write(last) => vec![self.ctx.link.undo(last.rows)],
             UndoRecord::Note(note) => self.undo_note(note),
         }
+    }
+
+    /// Whether `z` waits for the answer still out: it is the newest action still out and newer
+    /// than the record. A deletion of a stored event still out (`editing.waiting`) is newer when
+    /// sent after it; the removal of a new event has no stamp and leaves no record, so it never
+    /// is. A note save still out is always newer: no key sends an answer while it is out
+    /// (`holds_for_save`).
+    fn waits_for_answer(&self) -> bool {
+        let Some(seq) = self.answers.waiting else {
+            return false;
+        };
+        let deletion = self
+            .editing
+            .waiting
+            .as_ref()
+            .and_then(|waiting| waiting.stamp);
+        seq > self.answers.installed
+            && !self.saving_note()
+            && deletion.is_none_or(|stamp| stamp < seq)
+    }
+
+    /// The rows of answer `seq`, which `z` waited for, taken back now that it is queued; a
+    /// record older than it is spent with it.
+    pub(super) fn undo_waited(&mut self, seq: u64, rows: Vec<RowToken>) -> Vec<Effect> {
+        self.answers.spend(seq);
+        self.status.notify(UNDOING, self.tick);
+        vec![self.ctx.link.undo(rows)]
+    }
+
+    /// The notice for a queued change, `words`: with ` · z undoes` (the bound key) for
+    /// `UNDO_TICKS` when its record is what `z` takes back, else the words alone.
+    pub(super) fn queued_notice(&mut self, words: String, undoable: bool) {
+        if !undoable {
+            self.status.notify(words, self.tick);
+            return;
+        }
+        let key = self.ctx.keymap.label(Action::GlobalUndo);
+        self.status
+            .notify_for(format!("{words} · {key} undoes"), self.tick, UNDO_TICKS);
     }
 
     /// `calendar.undo` answered: mail's words for what came back.

@@ -512,8 +512,9 @@ summary, when it is, its calendar and your answer now, then the keys:
   had gone. After that `z` says `Too late to undo.` (`Nothing to undo.` once a `z` has been used),
   and `rail calendar undo` still takes it back until it is sent. `z` takes back only the newest
   of the calendar's writes named below, so a later change or note save takes the answer's place:
-  pressed before the daemon has queued the answer, `z` waits for it, and takes nothing back when
-  it was not queued or another answer followed. Mail's `z` takes back only mail's actions (an
+  pressed before the daemon has queued the answer, `z` waits for it, unless a later deletion or
+  note save is still being sent, and takes nothing back when it was not queued or another answer
+  followed. Mail's `z` takes back only mail's actions (an
   answer given from mail's reader is one, see
   [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
   answers, [new events](#adding-events),

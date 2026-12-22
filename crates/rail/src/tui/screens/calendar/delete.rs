@@ -14,12 +14,10 @@ use super::CalendarScreen;
 use super::details::{title, when_line};
 use super::edit::Next;
 use super::editing::Stage;
-use super::undo::LastWrite;
+use super::undo::{LastWrite, UndoRecord};
 use crate::tui::app::Effect;
 use crate::tui::event_file::summary::{delete_rows, guests_told};
-use crate::tui::keys::Action;
 use crate::tui::modals::{DeleteBox, Modal};
-use crate::tui::screens::mail::UNDO_TICKS;
 
 /// `x` on a new event Rail is sending now, and a removal that came too late.
 const TOO_LATE: &str =
@@ -40,6 +38,10 @@ pub(super) struct Waiting {
     title: String,
     /// A deletion of the whole series.
     series: bool,
+    /// A deletion of a stored event: its place in send order, which `z` compares with an answer
+    /// still out. `None` for the removal of a new event Rail is still adding, which leaves no
+    /// record for `z` (`removed`) and so is never newer for it.
+    pub(super) stamp: Option<u64>,
 }
 
 impl CalendarScreen {
@@ -118,7 +120,7 @@ impl CalendarScreen {
         };
         self.editing.sent += 1;
         let seq = self.editing.sent;
-        let (effect, title, series) = match doomed {
+        let (effect, title, series, stamp) = match doomed {
             Doomed::Stored(shown) => {
                 let request = CalendarDeleteRequest {
                     event: shown.event.id,
@@ -128,11 +130,17 @@ impl CalendarScreen {
                 };
                 let series = scope == WriteScope::Series;
                 let title = title(&shown.event.summary);
-                (self.ctx.link.delete(request, seq), title, series)
+                let stamp = Some(self.answers.stamp());
+                (self.ctx.link.delete(request, seq), title, series, stamp)
             }
-            Doomed::New { row, title } => (self.ctx.link.remove_new(row, seq), title, false),
+            Doomed::New { row, title } => (self.ctx.link.remove_new(row, seq), title, false, None),
         };
-        self.editing.waiting = Some(Waiting { seq, title, series });
+        self.editing.waiting = Some(Waiting {
+            seq,
+            title,
+            series,
+            stamp,
+        });
         vec![effect]
     }
 
@@ -149,15 +157,19 @@ impl CalendarScreen {
             Ok(written) => written,
             Err(error) => return self.change_failed("Could not delete the event", &error),
         };
-        let Some(Waiting { title, series, .. }) = newest else {
+        let Some(Waiting {
+            title,
+            series,
+            stamp,
+            ..
+        }) = newest
+        else {
             return;
         };
-        self.answers
-            .set_write(LastWrite::new(written.row, None, self.tick));
-        let key = self.ctx.keymap.label(Action::GlobalUndo);
+        let record = UndoRecord::Write(LastWrite::new(written.row, None, self.tick));
+        let undoable = stamp.is_some_and(|stamp| self.answers.install(stamp, record));
         let series = if series { " for the series" } else { "" };
-        let text = format!("deleted \"{title}\"{series} · {key} undoes");
-        self.status.notify_for(text, self.tick, UNDO_TICKS);
+        self.queued_notice(format!("deleted \"{title}\"{series}"), undoable);
     }
 
     /// `calendar.undo` for a new event answered. When an earlier try may have added it,

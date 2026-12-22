@@ -69,7 +69,8 @@ impl CalendarScreen {
     ) {
         let target = &saving.open.target;
         if saving.text.is_empty() && matches!(target, NoteTarget::Note { .. }) {
-            self.answers.last = None;
+            let stamp = self.answers.stamp();
+            self.answers.spend(stamp);
             self.status.notify(words, self.tick);
             return;
         }
