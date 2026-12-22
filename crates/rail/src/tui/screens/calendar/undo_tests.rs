@@ -3,7 +3,8 @@
 //! `undoing…` until the daemon answers, then mail's words for the answer; past the grace, by
 //! the clock or by the ticks, it is too late and sends nothing, and the notice lasts as long.
 //! Each answer has its own token; only the newest queued answer is taken back, and an answer
-//! already given or failed leaves the one before. `z` while an answer is out waits for its
+//! already given or failed leaves the one before. An older answer's reply, after or while a
+//! newer one is out, says only what it sent. `z` while an answer is out waits for its
 //! reply, takes nothing back when it was not queued, and is not for an answer sent after it.
 //! And the marks a queued answer brings come from the re-read the new queue depth starts.
 
