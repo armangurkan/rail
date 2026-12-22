@@ -516,13 +516,13 @@ summary, when it is, its calendar and your answer now, then the keys:
   of the calendar's writes named below, so a later change or note save takes the answer's place:
   pressed before the daemon has queued the answer, `z` waits for it, unless a later deletion or
   note save is still being sent, and takes nothing back when it was not queued or another answer
-  followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless a new
-  event, change, deletion or note save that `z` can take back was queued since: then it takes back
-  that one. When a later action changes what `z` takes back, the notice that offered `z` leaves the
-  key bar. Mail's `z` takes back only mail's actions (an answer given from mail's reader is one, see
-  [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
-  answers, [new events](#adding-events),
-  [changes and deletions](#changing-and-deleting-events) and [note saves](#notes).
+  followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless you made
+  a new event, change, deletion or note save after that answer and `z` can take it back already:
+  then it does. When a later action changes what `z` takes back, the notice that offered `z` leaves
+  the key bar. Mail's `z` takes back only mail's actions (an answer given from mail's reader is
+  one, see [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
+  answers, [new events](#adding-events), [changes and deletions](#changing-and-deleting-events)
+  and [note saves](#notes).
 - **Already given:** an answer the occurrence already has, without a note, sends nothing:
   `You already accepted.` (`answered tentative`, `declined`). A series answer is always queued.
 - **Refused:** an event you organize says
@@ -765,14 +765,15 @@ of a change, a deletion or a removal of a new event that fails says why in the k
   guests are told it is cancelled. On a repeating event `s` switches between deleting
   `this occurrence` and `the whole series`. `y`, `Y` or `Enter` deletes it, and `n`, `N`, `q` or
   `Esc` keeps it. Deleted, the key bar says `deleted "Budget sync" · z undoes`, or
-  `deleted "Budget sync"` alone when `z` would not take the deletion back: `z` waits for an answer
-  you gave after it, or an answer, new event, change or note save you made after it finished
-  first (see [Answering invitations](#answering-invitations)).
+  `deleted "Budget sync"` alone when `z` would not take the deletion back: `z` waits for a later
+  answer, or a later write of the calendar's, such as a change or a note save, went through first
+  (see [Answering invitations](#answering-invitations)). This notice is left out when you delete
+  or remove another event before it comes.
 - **A deletion on its way:** while a deletion waits to be sent, the event can be neither edited
   nor deleted again (`This event is waiting to be deleted; undo the delete first.`).
-  `rail calendar undo` takes the deletion back, and so does `z` for the first 10 seconds while the
-  deletion is the newest of the calendar's writes. When the daemon queues it while a second deletion
-  is still being sent, `z` leaves it alone, even if the second one is then refused.
+  `rail calendar undo` takes the deletion back, and so does `z`, for 10 seconds, while it is the
+  newest of the calendar's writes you made on this screen. When the daemon queues it while a second
+  deletion is still being sent, `z` leaves it alone, even if the second one is then refused.
 - **A new event not sent yet:** `e` opens its file again as you saved it (see
   [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
   elsewhere), and saving it takes the queued one's place
@@ -1229,10 +1230,10 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
     `More invitations exist; use --account to see one account's.`
 - **`rsvp m<id>`:** answers the invitation `invitations` lists as `m<id>`, as `rsvp` answers an
   event (see [Answering invitations](#answering-invitations)): it is sent at once, and
-  `rail calendar undo` takes it back while it still waits. Rail's store gives the number of a
-  message that has left it to no other message: `rsvp` then says `no invitation in message <id>`
-  and answers nothing. After you put an older copy of the store back, list the invitations again
-  before you answer one: that copy gives out the numbers after its own again.
+  `rail calendar undo` takes it back while it still waits. When a message leaves Rail's store, its
+  number goes to no other message: `rsvp` then says `no invitation in message <id>` and answers
+  nothing. After you put an older copy of the store back, or let Rail make a new store, list the
+  invitations again before you answer one: the numbers can belong to other messages there.
 
   ```text
   Accepted "Budget sync" (m4812). Queued as r14: rail calendar queue shows it, rail calendar undo r14 takes it back while it waits.

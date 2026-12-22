@@ -1,5 +1,6 @@
-//! A message's id is never given to another message (migration 18): `rail calendar rsvp m<id>`
-//! can be typed from an earlier listing, and a message stored since must not answer to it.
+//! The id of a message deleted since migration 18 is given to no other message:
+//! `rail calendar rsvp m<id>` can be typed from an earlier listing, and a message stored since
+//! must not answer to it.
 
 use rusqlite::OptionalExtension;
 
