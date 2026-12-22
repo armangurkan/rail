@@ -2,7 +2,9 @@
 //! palette split toggles that a List landing while the palette is up must not reverse, and the
 //! cleanup entry, offered while saved split data remains.
 
-use rail_core::splits::SplitViewRevision;
+use rail_core::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
+use rail_core::ops::op;
+use rail_core::splits::{CredentialRef, SplitId, SplitViewRevision, hosted_consent};
 
 use super::*;
 use crate::cmd::mail::tests::built;
@@ -197,6 +199,106 @@ async fn palette_disable_entry_keeps_its_direction() {
     drop(f.screen.split_listed(disabled));
     assert!(enable_sent(&f.screen, false), "Disable disables");
     assert!(!enable_sent(&f.screen, true), "Disable never enables");
+    f.stop().await;
+}
+
+/// Sorting on in the fixture's files: the setup record, its key, consent and one split without a
+/// question, so no conversation ever waits for a hosted answer.
+fn sorting_on(paths: &Paths) {
+    let credential = CredentialRef::new();
+    FileJevKeyStore::new(&paths.data_dir)
+        .put(
+            &credential,
+            &JevApiKey::new("synthetic-palette-key").unwrap(),
+        )
+        .unwrap();
+    let split = SplitId::new();
+    let text = format!(
+        "{CONFIG}[split_inboxes]\nenabled=true\naccounts=['w@example.com']\n[split_inboxes.setup]\nsetup_version=1\ncredential_backend='file'\ncredential_ref='{credential}'\n[[split_inboxes.splits]]\nid='{split}'\nname='Senders'\nquestion=''\nfilter='from:<sender@example.com>'\n"
+    );
+    std::fs::write(paths.config_file(), text).unwrap();
+    let config = rail_core::config::load(&paths.config_file()).unwrap();
+    hosted_consent::record_fixture_consent(paths, &config.split_inboxes).unwrap();
+}
+
+/// Whether the config file still has sorting on. A disable request writes it off before the daemon
+/// answers.
+fn sorting_on_in_config(paths: &Paths) -> bool {
+    let config = rail_core::config::load(&paths.config_file()).unwrap();
+    config.split_inboxes.enabled
+}
+
+/// Starts the fixture's daemon again over its files with sorting on, and waits until the daemon
+/// itself lists sorting as Ready. The screen has sent nothing yet.
+async fn restart_daemon_with_sorting_on(f: &mut Fixture) {
+    f.stop().await;
+    sorting_on(&f.paths);
+    let context = DaemonContext::new(f.paths.clone(), Arc::new(|_, _| Ok(())))
+        .unwrap()
+        .with_token_url(Some("http://127.0.0.1:9/token".into()))
+        .with_gmail_url(Some("http://127.0.0.1:9/gmail/".into()))
+        .with_graph_url(Some("http://127.0.0.1:9/graph/".into()));
+    let server = Server::bind(context, ServeConfig::default()).await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    f.stop = Some(stop);
+    f.task = Some(tokio::spawn(server.run_until(async {
+        let _ = stopped.await;
+    })));
+    let connector = Connector::new(
+        f.paths.clone(),
+        Arc::new(|| Err(OpError::internal("fixture daemon stopped"))),
+    );
+    let list = SplitListRequest::default();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while connector
+            .call::<op::SplitList>(&list)
+            .await
+            .unwrap()
+            .feature_state
+            != SplitFeatureState::Ready
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the daemon lists sorting as Ready");
+}
+
+/// The issue's steps: sorting is on, the screen's first List is held, the palette opens on
+/// "Enable split inboxes", the daemon's Ready answer lands while it is up, and Enter selects the
+/// entry. The end checks the daemon's side, and the palette's Disable shows that check can fail.
+#[tokio::test]
+async fn palette_enable_never_disables_when_the_delayed_first_reply_lands_while_it_is_open() {
+    let mut f = Fixture::new().await;
+    restart_daemon_with_sorting_on(&mut f).await;
+    let held = f.screen.read_split_snapshot();
+    palette_showing(&mut f.screen, "Enable split inboxes");
+    let answer = execute(held).await;
+    drop(deliver(&mut f.screen, answer));
+    assert!(
+        f.screen.split_enabled(),
+        "the delayed reply says sorting is on"
+    );
+    assert_first_entry(&f.screen, "Enable split inboxes");
+    let read = f.screen.update(Msg::Key(key(KeyCode::Enter)));
+    assert!(!enable_sent(&f.screen, false), "Enter sends no disable");
+    let answer = execute(read).await;
+    let rest = deliver(&mut f.screen, answer);
+    assert!(!enable_sent(&f.screen, false), "Enable never disables");
+    assert!(
+        !enable_sent(&f.screen, true),
+        "nothing is sent while sorting is on"
+    );
+    settle(&mut f.screen, rest).await;
+    assert!(sorting_on_in_config(&f.paths), "sorting stays on");
+    assert_eq!(f.screen.status.notice(), Some("Split inboxes enabled."));
+    palette_showing(&mut f.screen, "Disable split inboxes");
+    let disable = f.screen.update(Msg::Key(key(KeyCode::Enter)));
+    settle(&mut f.screen, disable).await;
+    assert!(
+        !sorting_on_in_config(&f.paths),
+        "the palette's Disable reaches the daemon"
+    );
     f.stop().await;
 }
 
