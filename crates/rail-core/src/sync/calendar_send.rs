@@ -284,11 +284,11 @@ impl CalendarTask {
 
     /// Send `row`'s `(answer, comment, notify)`. A row whose earlier claim is recorded
     /// (`inflight_at`) may have reached the provider before, so it asks the provider to
-    /// check first; a try that sent nothing leaves the claim as it found it (`Unclaimed` when
-    /// there was none), so it never makes the next try a repeat. An answer to the invitation in
-    /// mail `invitation` that names no event goes to the provider's answer for one; any other
-    /// answer goes to its event. Both routes say whether the provider may hold a failed try
-    /// (`unsent`).
+    /// check first. A try that reached nothing (`NotSent`) gives back the claim it made once its
+    /// outcome is recorded (`Unclaimed`), so it does not make the next try a repeat. An answer to
+    /// the invitation in mail `invitation` that names no event goes to the provider's answer for
+    /// one; any other answer goes to its event. Both routes say whether the provider may hold a
+    /// failed try (`unsent`).
     async fn send_answer(
         &self,
         row: &CalendarOutboxRow,
@@ -478,9 +478,10 @@ pub(super) fn event_target(row: &CalendarOutboxRow) -> Option<EventTarget> {
 }
 
 /// How an answer that failed with `error` did not go out, by whether the provider may hold the
-/// try (`reached`): one that reached nothing sent nothing (`NotSent`) and leaves the row's claim
-/// as it found it, so the next try checks first only when an earlier one may have reached the
-/// provider; any other may have reached it (`Refused`), so the next try checks first.
+/// try (`reached`): one that reached nothing sent nothing (`NotSent`), and once that is recorded
+/// the row's claim is as this try found it, so the next try checks first only when an earlier one
+/// may have reached the provider; any other may have reached it (`Refused`), so the next try
+/// checks first.
 pub(super) fn unsent(error: ProviderError, reached: Reached) -> Unsent {
     match reached {
         Reached::Nothing => Unsent::NotSent(error),
