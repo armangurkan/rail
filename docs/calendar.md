@@ -1166,7 +1166,9 @@ Your answer: none in Rail yet (y answers)
   `Too late to undo.`, and `rail calendar undo` still takes it back until it is sent. `z` pressed
   before the daemon has queued the answer says `undoing…` and takes it back as soon as it is
   queued. `z` takes back the newest of mail's actions only, so after an answer it takes back the
-  answer, not a message sent before it, and that message's review does not open again.
+  answer, not a message sent before it, and that message's review does not open again. When a
+  later mail action comes before the daemon has queued the answer, the status bar says
+  `accepted` alone: `z` then takes back that later action.
 - **Already given or refused:** an answer the invitation already has, without a note, sends
   nothing: `You already accepted.` (`answered tentative`, `declined`); one with a note is always
   queued. One the daemon cannot take says `Could not answer: …` with the reason.
