@@ -1,9 +1,10 @@
 //! The calendar task's lookups of a new event by its create key. A try of a create that ended
 //! without Rail learning the answer leaves the row in doubt: the event may exist. So a resend
 //! looks the key up first, a failure about to give up on a row in doubt looks once, and so does
-//! a create whose answer named no usable id or said the key was used. A found event settles the
-//! row as sent; one deleted or moved since fails it, and no retry sends it again. A lookup
-//! counts no attempt of its own and sends nothing.
+//! a create whose answer said the key was used. A found event settles the row as sent; one
+//! deleted or moved since fails it, and no retry sends it again. A create whose answer named no
+//! usable id did make the event: the row is sent whatever its lookup finds, which only names the
+//! event. A lookup counts no attempt of its own and sends nothing.
 
 use super::calendar::CalendarTask;
 use super::calendar_send::{Called, Unsent};

@@ -77,9 +77,11 @@ pub(super) struct Reads {
     /// Each account's `passes_completed` as last seen; an account not seen yet counts 0.
     passes: BTreeMap<String, u64>,
     shown: bool,
-    /// The grid's reads are current. False until the first read, after each change that the
-    /// module's summary names (a completed pass, say), and whenever the grid goes: the next time
-    /// it is up and shown, it reads.
+    /// The grid's reads are current. False until the first read, whenever the grid goes, and
+    /// after what makes them stale: a completed pass, a calendar status that went away, a move of
+    /// the counts of the changes waiting to be sent, this screen's save in a queued change's
+    /// place, and this screen's disable. The next time the grid is up and shown, it reads. A new
+    /// shown range is none of these: `range_moved` reads it.
     fresh: bool,
 }
 
