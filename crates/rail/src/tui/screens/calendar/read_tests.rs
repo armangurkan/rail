@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crossterm::event::KeyCode;
 use jiff::civil::{Date, date};
 use jiff::tz::{Offset, TimeZone};
+use rail_core::ops::EventSummary;
 use rail_core::ops::{
     AccountSyncStatus, CalendarEventsResponse, CalendarQueueDepth, CalendarSyncStatus, OpError,
     SyncPhase,
@@ -362,4 +363,105 @@ async fn a_truncated_answer_says_how_many_came_and_an_empty_range_says_no_events
     fake.set_events(Vec::new(), false);
     press(&mut screen, KeyCode::PageDown).await;
     assert_eq!(screen.read_note(), Some("no events"));
+}
+
+/// Work's and home's calendars both on and synced, `passes` passes in each.
+fn both_on(passes: u64) -> Vec<AccountSyncStatus> {
+    let on = |name: &str, address: &str| AccountSyncStatus {
+        calendar: Some(CalendarSyncStatus {
+            calendars: 1,
+            passes_completed: passes,
+            last_success_at: Some(NOW - 60),
+            ..CalendarSyncStatus::default()
+        }),
+        ..status(name, address, SyncPhase::Idle)
+    };
+    vec![on("work", "w@example.com"), on("home", "h@example.com")]
+}
+
+/// The answer to the `calendar.events` read `id` of October.
+fn answered(id: u64, events: Vec<EventSummary>) -> Msg {
+    Msg::Task(TaskResult::Calendar(CalendarEvent::Events {
+        id,
+        range: OCTOBER,
+        result: Ok(CalendarEventsResponse {
+            events,
+            truncated: false,
+        }),
+    }))
+}
+
+fn on_the_30th(id: i64, summary: &str) -> EventSummary {
+    all_day(id, "2025-10-30", "2025-10-31", summary)
+}
+
+/// Work and home both on, the screen shown with its reads held, and the first range read
+/// (`Events { id: 2 }`) answered with an event of each.
+async fn both_shown() -> (CalendarScreen, Arc<FakeCalendar>) {
+    let fake = Arc::new(FakeCalendar::default());
+    let mut screen = CalendarScreen::new(calendar_ctx(fake.clone()), work_and_home());
+    screen.daemon(&DaemonEvent::Connected(both_on(1)));
+    fake.hold_reads();
+    let effects = screen.start();
+    settle(&mut screen, effects).await;
+    screen.update(answered(
+        2,
+        vec![on_the_30th(1, "Work's"), on_the_30th(2, "Home's")],
+    ));
+    (screen, fake)
+}
+
+#[tokio::test]
+async fn turning_one_of_two_calendars_off_reads_again_and_drops_its_events() {
+    let (mut screen, fake) = both_shown().await;
+    daemon(
+        &mut screen,
+        DaemonEvent::Progress(Box::new(both_on(2).remove(0))),
+    )
+    .await;
+    let home_off = status("home", "h@example.com", SyncPhase::Idle);
+    daemon(&mut screen, DaemonEvent::Progress(Box::new(home_off))).await;
+    assert_eq!(
+        reads(&fake)[4..],
+        [FakeRead::List { id: 5 }, events_read(6, OCTOBER)],
+        "turning home's calendar off reads again"
+    );
+    screen.update(answered(
+        4,
+        vec![on_the_30th(1, "Work's"), on_the_30th(2, "Home's")],
+    ));
+    screen.update(answered(6, vec![on_the_30th(1, "Work's")]));
+    let drawn: Vec<&str> = screen
+        .drawn_events()
+        .iter()
+        .map(|e| e.summary.get().as_str())
+        .collect();
+    assert_eq!(drawn, ["Work's"], "home's event is gone, work's stays");
+}
+
+#[tokio::test]
+async fn a_calendar_turned_off_while_hidden_reads_on_the_next_showing() {
+    let (mut screen, fake) = both_shown().await;
+    screen.hidden();
+    let home_off = status("home", "h@example.com", SyncPhase::Idle);
+    daemon(&mut screen, DaemonEvent::Progress(Box::new(home_off))).await;
+    assert_eq!(reads(&fake).len(), 2, "hidden: marked stale only");
+    let effects = screen.showing();
+    settle(&mut screen, effects).await;
+    assert_eq!(
+        reads(&fake)[2..],
+        [FakeRead::List { id: 3 }, events_read(4, OCTOBER)],
+        "the next showing reads again"
+    );
+}
+
+#[tokio::test]
+async fn a_status_of_an_account_whose_calendar_was_never_on_reads_nothing() {
+    let (mut screen, fake) = screen();
+    fake.hold_reads();
+    let effects = screen.start();
+    settle(&mut screen, effects).await;
+    let home = status("home", "h@example.com", SyncPhase::Idle);
+    daemon(&mut screen, DaemonEvent::Progress(Box::new(home))).await;
+    assert_eq!(reads(&fake).len(), 2, "{:?}", reads(&fake));
 }
