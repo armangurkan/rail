@@ -308,13 +308,15 @@ async fn palette_enable_never_disables_when_the_delayed_first_reply_lands_while_
 const SETUP_WITHOUT_SPLITS: &str = "[split_inboxes]\nenabled=false\naccounts=['w@example.com']\ndaily_request_limit=100\n[split_inboxes.setup]\nsetup_version=1\ncredential_backend='file'\ncredential_ref='00000000-0000-4000-8000-000000000001'\n";
 
 /// Starts Rail again: a new screen, with the context `rail` builds from the config file as it is
-/// now, and the daemon's answer to its first List. The links and the opener stay the fixture's.
+/// now, and the daemon's answer to its first List. The links, the opener and the clock stay the
+/// fixture's.
 async fn restart(f: &mut Fixture) {
     let text = std::fs::read_to_string(f.paths.config_file()).unwrap();
     let ctx = MailContext {
         link: f.screen.ctx.link.clone(),
         calendar: f.screen.ctx.calendar.clone(),
         opener: f.screen.ctx.opener.clone(),
+        clock: f.screen.ctx.clock.clone(),
         ..built(&f.paths, &text)
     };
     f.screen = MailScreen::new(ctx, work_and_home());

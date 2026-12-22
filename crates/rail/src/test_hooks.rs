@@ -62,9 +62,10 @@ pub fn mail_panic() -> bool {
 }
 
 /// Do not ask the terminal how it draws pictures: a pseudo-terminal in a test answers
-/// nothing, and the question would wait out its timeout reading stdin.
+/// nothing, and the question would wait out its timeout reading stdin. A unit test never asks:
+/// the question would go to the terminal that `cargo test` runs in.
 pub fn no_image_query() -> bool {
-    var("RAIL_TEST_NO_IMAGE_QUERY").is_some()
+    cfg!(test) || var("RAIL_TEST_NO_IMAGE_QUERY").is_some()
 }
 
 /// How long `run_app` waits after the terminal is restored, in seconds, so a binary test can
