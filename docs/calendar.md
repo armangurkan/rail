@@ -911,8 +911,9 @@ refused with the reason; `rail calendar retry` looks for it before sending it ag
 
 ### A new event saved in another time zone
 
-A new event still waiting can have been saved while the system was in another time zone. The
-calendar screen and `rail calendar edit --change` open it so that a save keeps its times:
+A new event still waiting, or one that failed, can have been saved while the system was in
+another time zone. The calendar screen and `rail calendar edit --change` open it so that a save
+keeps its times:
 
 - **Once, or on whole days:** `Start` and `End` are moved to the system's zone, at the same times.
   Whole days are the same dates.
@@ -946,9 +947,10 @@ that failed they show the event as Google or Microsoft has it.
   within 7 days, so Rail did not try again. The earlier try may have reached the calendar. Retry
   to check and send it.` A new event gets the second words only when a try went unanswered or it
   was being sent when the daemon stopped; one whose every try was answered (set aside for a
-  login, say) gets the first. An answer to an event in a Microsoft 365 calendar also gets the
-  first when every try was refused, or failed before Rail sent the answer. A retry gives either
-  one 7 more days.
+  login, say) gets the first. So does an answer to an event in a Microsoft 365 calendar when no
+  try got as far as sending it: Rail could not read the event first, or Microsoft 365 refused the
+  login. An answer from mail that you gave before Rail had the event gets the second after any
+  try. A retry gives either one 7 more days.
 
 When a change fails, the Calendar screen's key bar says so
 (`Not sent: your answer to "Budget sync". Google Calendar refused the request (HTTP 403)`), the
