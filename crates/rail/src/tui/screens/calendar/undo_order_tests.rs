@@ -4,11 +4,12 @@
 //! the answer and offers no `z` itself. `z` waits for an answer still out only while no
 //! later deletion or note save is out. A `z` that waited takes that answer back once queued,
 //! spends a record older than it and leaves a newer one, and says `undoing…` again then.
-//! An older answer queued after a newer one that was not queued leaves nothing for `z`.
+//! An older answer queued after a newer one that was not queued, or after a kept note's
+//! removal, leaves nothing for `z`.
 
 use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
-use rail_core::ops::{EventSummary, NoteTarget, RespondOutcome, RowToken, WriteState};
+use rail_core::ops::{EventSummary, NoteTarget, OpError, RespondOutcome, RowToken, WriteState};
 
 use super::delete_tests::{NEW_ROW, QUEUED_ROW, provisional, retro, undone};
 use super::edit_tests::{BUDGET, budget, budget_detail, work_calendar};
@@ -375,4 +376,30 @@ async fn an_event_saved_while_an_answer_is_out_is_what_z_takes_back() {
         client_token: create.client_token,
     };
     assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
+}
+
+/// The answer is out when Budget sync's note is removed and Rail no longer has the event: the
+/// removal goes to the kept note, is the newer action and offers no `z`. So `z` does not wait
+/// for the answer, and after the answer's reply `z` still has nothing to undo.
+#[tokio::test]
+async fn a_kept_notes_removal_while_an_answer_is_out_leaves_nothing_for_z() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let held = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.editor_writes("", 0);
+    flow.press(KeyCode::Char('a')).await;
+    let gone = OpError::not_found("no calendar event #30");
+    flow.fake.note_set_answer(Err(gone));
+    flow.press(KeyCode::Char('y')).await;
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.notice(), Some("removed your note on \"Budget sync\""));
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    settle(&mut flow.screen, held).await;
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.notice(), Some("Nothing to undo."));
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+    assert_eq!(flow.fake.note_sets().len(), 2, "z sent no note save");
 }
