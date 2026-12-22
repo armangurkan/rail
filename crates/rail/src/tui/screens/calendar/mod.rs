@@ -463,6 +463,8 @@ mod nav_tests;
 #[cfg(test)]
 mod new_event_context_tests;
 #[cfg(test)]
+mod new_event_daemon_tests;
+#[cfg(test)]
 mod new_event_ends_tests;
 #[cfg(test)]
 mod new_event_snapshot_tests;
@@ -470,6 +472,8 @@ mod new_event_snapshot_tests;
 mod new_event_tests;
 #[cfg(test)]
 mod note_box_tests;
+#[cfg(test)]
+mod note_cli_overlap_tests;
 #[cfg(test)]
 mod note_details_tests;
 #[cfg(test)]

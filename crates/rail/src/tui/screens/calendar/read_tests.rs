@@ -1,7 +1,8 @@
 //! The grid's reads against the scripted daemon: what the first showing reads, a read per
 //! range change and none within a range, a stale answer dropped, a pass, an account's calendar
 //! status going away or a change in the changes waiting to be sent re-reading when shown and
-//! marking stale when hidden, this screen's disable answer re-reading on its own, the failure,
+//! marking stale when hidden, this screen's disable answer re-reading on its own (a chosen event
+//! of that calendar then goes with the answer, and a late answer brings nothing back), the failure,
 //! truncated and empty answers, a zone with no IANA name reading nothing, and no read without a
 //! grid (any other `Body`, a lost daemon) until the grid comes.
 
@@ -14,7 +15,7 @@ use rail_core::ops::{
     AccountSyncStatus, CalendarEventsResponse, CalendarQueueDepth, CalendarSyncStatus, OpError,
     SyncPhase,
 };
-use rail_core::ops::{CalendarDisableResponse, EventSummary};
+use rail_core::ops::{CalendarDisableResponse, EventDetail, EventSummary};
 
 use super::CalendarScreen;
 use super::fixtures::all_day;
@@ -501,4 +502,117 @@ async fn turning_a_calendar_off_here_reads_again_on_its_answer_alone() {
         .map(|e| e.summary.get().as_str())
         .collect();
     assert_eq!(drawn, ["Work's"], "home's event is gone, work's stays");
+}
+
+/// The summaries of the events the grid draws.
+fn drawn(screen: &CalendarScreen) -> Vec<&str> {
+    let events = screen.drawn_events().iter();
+    events.map(|event| event.summary.get().as_str()).collect()
+}
+
+/// `:calendar-off <account>` and yes to its question: the user turns the calendar off here.
+async fn turn_off(screen: &mut CalendarScreen, account: &str) {
+    press(screen, KeyCode::Char(':')).await;
+    for c in format!("calendar-off {account}").chars() {
+        press(screen, KeyCode::Char(c)).await;
+    }
+    press(screen, KeyCode::Enter).await;
+    press(screen, KeyCode::Char('y')).await;
+}
+
+/// The event whose details the screen holds.
+fn detailed(screen: &CalendarScreen) -> Option<i64> {
+    let held = screen.choice.detail.held.as_ref();
+    held.map(|detail| detail.event.id)
+}
+
+/// Home's event on the 30th chosen in `both_shown`'s month, and its details read.
+async fn choose_homes_event(screen: &mut CalendarScreen, fake: &FakeCalendar) {
+    for code in [KeyCode::Char('j'); 3] {
+        press(screen, code).await;
+    }
+    for code in [KeyCode::Char('h'), KeyCode::Char('K'), KeyCode::Enter] {
+        press(screen, code).await;
+    }
+    assert_eq!(screen.choice.id, Some(2), "home's event is chosen");
+    assert_eq!(reads(fake)[2..], [FakeRead::Event { id: 1, event: 2 }]);
+    let detail = EventDetail {
+        event: on_the_30th(2, "Home's"),
+        body: None,
+        body_cut: false,
+        attendees: Vec::new(),
+        attendees_left_out: 0,
+        etag: None,
+    };
+    let result = Ok(Box::new(detail));
+    screen.update(Msg::Task(TaskResult::Calendar(CalendarEvent::Event {
+        id: 1,
+        result,
+    })));
+    assert_eq!(detailed(screen), Some(2), "its details hold it");
+}
+
+/// Home's event chosen and its details read; then home's calendar turned off here. The list,
+/// the month and the chosen event are read again at once. The month's answer comes first:
+/// until then the grid, the choice and the details keep home's event; with it, the choice and
+/// its details go and work's event stays.
+#[tokio::test]
+async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_the_month_answers() {
+    let (mut screen, fake) = both_shown().await;
+    choose_homes_event(&mut screen, &fake).await;
+
+    turn_off(&mut screen, "home").await;
+
+    assert_eq!(
+        reads(&fake)[3..],
+        [
+            FakeRead::List { id: 3 },
+            events_read(4, OCTOBER),
+            FakeRead::Event { id: 2, event: 2 }
+        ],
+        "turning home's calendar off reads the list, the month and the chosen event at once"
+    );
+    assert_eq!(
+        drawn(&screen),
+        ["Work's", "Home's"],
+        "until the month answers"
+    );
+    assert_eq!(screen.choice.id, Some(2), "until the month answers");
+    assert_eq!(detailed(&screen), Some(2), "until the month answers");
+    screen.update(answered(4, vec![on_the_30th(1, "Work's")]));
+    assert_eq!(
+        drawn(&screen),
+        ["Work's"],
+        "home's event is gone, work's stays"
+    );
+    assert_eq!(screen.choice.id, None, "the choice goes with it");
+    assert_eq!(detailed(&screen), None, "and so do its details");
+}
+
+/// A pass of work's sends a read; before it is answered, home's calendar is turned off here,
+/// which reads again. The newer answer comes first, then the late one of the read sent before:
+/// after each, home's event is gone and work's stays.
+#[tokio::test]
+async fn a_late_answer_of_a_read_sent_before_turning_a_calendar_off_brings_back_nothing() {
+    let (mut screen, fake) = both_shown().await;
+    let work_pass = DaemonEvent::Progress(Box::new(both_on(2).remove(0)));
+    daemon(&mut screen, work_pass).await;
+
+    turn_off(&mut screen, "home").await;
+
+    assert_eq!(
+        reads(&fake)[2..],
+        [
+            FakeRead::List { id: 3 },
+            events_read(4, OCTOBER),
+            FakeRead::List { id: 5 },
+            events_read(6, OCTOBER)
+        ],
+        "work's pass reads, then turning home's calendar off reads again"
+    );
+    screen.update(answered(6, vec![on_the_30th(1, "Work's")]));
+    assert_eq!(drawn(&screen), ["Work's"], "after the newer answer");
+    let late = vec![on_the_30th(1, "Work's"), on_the_30th(2, "Home's")];
+    screen.update(answered(4, late));
+    assert_eq!(drawn(&screen), ["Work's"], "after the late answer");
 }

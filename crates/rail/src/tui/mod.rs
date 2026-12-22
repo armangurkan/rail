@@ -31,6 +31,8 @@ pub mod screens;
 pub mod snooze;
 pub mod terminal;
 #[cfg(test)]
+pub mod test_daemon;
+#[cfg(test)]
 pub mod test_util;
 pub mod text;
 #[cfg(test)]
