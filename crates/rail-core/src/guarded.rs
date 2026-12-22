@@ -107,8 +107,15 @@ pub fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>, GuardedReadError> {
     if !file.metadata().map_err(GuardedReadError::Io)?.is_file() {
         return Err(GuardedReadError::NotRegular);
     }
+    read_up_to(file, cap)
+}
+
+/// The whole of `source`, at most `cap` bytes: it is read no further than one byte past `cap`,
+/// which tells a longer source apart.
+fn read_up_to(source: impl Read, cap: u64) -> Result<Vec<u8>, GuardedReadError> {
     let mut bytes = Vec::new();
-    file.take(cap + 1)
+    source
+        .take(cap + 1)
         .read_to_end(&mut bytes)
         .map_err(GuardedReadError::Io)?;
     if bytes.len() as u64 > cap {
@@ -139,5 +146,37 @@ mod tests {
             read_capped(&tmp.path().join("nope"), 5),
             Err(GuardedReadError::Io(_))
         ));
+    }
+
+    /// A source of `left` bytes, then its end, that counts the bytes it hands out.
+    struct Counted {
+        left: usize,
+        handed: usize,
+    }
+
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = buf.len().min(self.left);
+            buf[..count].fill(b'a');
+            (self.left, self.handed) = (self.left - count, self.handed + count);
+            Ok(count)
+        }
+    }
+
+    /// A source far longer than the cap, though not endless, is too large, and is read no
+    /// further than a byte past the cap.
+    #[test]
+    fn a_source_far_past_the_cap_is_read_no_further_than_a_byte_past_it() {
+        const CAP: usize = 4096;
+        let mut source = Counted {
+            left: 64 * CAP,
+            handed: 0,
+        };
+
+        let read = read_up_to(&mut source, CAP as u64);
+
+        assert!(matches!(read, Err(GuardedReadError::TooLarge)));
+        let handed = source.handed;
+        assert!(handed <= CAP + 1, "{handed} bytes were read");
     }
 }
