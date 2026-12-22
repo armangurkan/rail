@@ -361,10 +361,71 @@ async fn queued_by_a_retry(fixture: &Fixture) -> u64 {
     }
 }
 
+/// The issue's steps: two prepared retries in one account with one question, A (thread 1) due at
+/// NOW+2 and B (thread 3) due at NOW+3; a lesson files A locally before A is due; the clock passes
+/// both deadlines and the service runs several cycles. B's request is held while the cycles run,
+/// so a cycle that picked A would start a second call.
+#[tokio::test]
+async fn split_service_runs_b_once_and_sends_nothing_for_a_after_a_lesson_files_a() {
+    const CYCLES: usize = 3;
+    const A_WORDS: &str = "Production checkout is unavailable.";
+    const B_WORDS: &str = "Community newsletter";
+    let (mut fixture, split) = held_retries_with_prepared(&[1, 3]).await;
+    assert!(
+        state_of(&fixture, 1).contains(A_WORDS),
+        "a request for A would carry A's words"
+    );
+    teach_similar_conversation(&fixture, split).await;
+    fixture.clock.set(NOW + 30);
+    for _ in 0..CYCLES {
+        fixture.service.wake().await.unwrap();
+    }
+    assert_eq!(
+        fixture.dispatch_counts(),
+        (1, 1),
+        "one request after several cycles"
+    );
+    let call = fixture.call().await;
+    let state = call.request.state.to_string();
+    assert!(state.contains(B_WORDS), "the request is B's");
+    assert!(!state.contains(A_WORDS), "A's mail is not sent");
+    assert_eq!(attempts(&fixture), (0, 1), "A has no attempt; B has one");
+    assert!(call.complete());
+    fixture.no_call().await;
+    assert_eq!(fixture.dispatch_counts(), (1, 1), "B runs once");
+    fixture.shutdown().await;
+}
+
+/// The state, as text, that a request for conversation `id` carries: the canonical input of its
+/// classification read, as the service builds it.
+fn state_of(fixture: &Fixture, id: i64) -> String {
+    fixture.read(|c| {
+        let thread = repository::thread_ref(c, id).unwrap().unwrap();
+        let raw = repository::raw_conversation(c, &thread).unwrap();
+        canonical_input(&raw).unwrap().state.to_string()
+    })
+}
+
+/// The attempts of A's and B's jobs. A reserved request counts one; a finished one starts again
+/// at 0.
+fn attempts(fixture: &Fixture) -> (i64, i64) {
+    let sql = "SELECT attempts FROM split_jobs WHERE thread_id=";
+    (
+        fixture.scalar(&format!("{sql}1")),
+        fixture.scalar(&format!("{sql}3")),
+    )
+}
+
 /// Account 1 holds A (thread 1, prepared, an incident) due at NOW+2 and B (thread 3, a
 /// newsletter) due at NOW+3, both as retries, and thread 5, an incident like A. A provider
 /// cooldown until NOW+20 holds dispatch without a failed hosted call.
 pub(super) async fn held_retries_in_one_account() -> (Fixture, SplitId) {
+    held_retries_with_prepared(&[1]).await
+}
+
+/// `held_retries_in_one_account`, with the input of each conversation in `prepared` prepared
+/// and current before the retry deadlines are set.
+async fn held_retries_with_prepared(prepared: &[i64]) -> (Fixture, SplitId) {
     let mut fixture = Fixture::with_seed(5, 100, |conn| {
         conn.execute_batch(
             "UPDATE messages SET subject='Alert INC-' || id, body_text='Production checkout is unavailable. Customers cannot place orders. Page the on-call engineer.';
@@ -393,8 +454,11 @@ pub(super) async fn held_retries_in_one_account() -> (Fixture, SplitId) {
         reason: DirtyReason::Semantic,
     };
     fixture.writer.split_at(dirty, NOW).await.unwrap();
-    // A (thread 1) had an earlier hosted attempt: its input is prepared and current.
-    prepare_conversation(&fixture, 1).await;
+    // Each conversation in `prepared` had an earlier hosted attempt: its input is prepared and
+    // current. Every caller prepares A (thread 1).
+    for &id in prepared {
+        prepare_conversation(&fixture, id).await;
+    }
     assert_eq!(
         sql.execute(
             "UPDATE split_jobs SET state='retry', next_attempt_at=CASE thread_id WHEN 1 THEN ?1 ELSE ?2 END WHERE thread_id IN (1,3)",
