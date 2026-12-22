@@ -8,6 +8,8 @@ pub mod invitation_rsvp;
 pub mod invitations;
 pub mod notes;
 mod notes_editor;
+#[cfg(test)]
+pub(crate) mod notes_editor_rig;
 pub mod notes_list;
 pub mod queue;
 pub mod read;

@@ -473,6 +473,8 @@ mod new_event_tests;
 #[cfg(test)]
 mod note_box_tests;
 #[cfg(test)]
+mod note_cli_overlap_tests;
+#[cfg(test)]
 mod note_details_tests;
 #[cfg(test)]
 mod note_edit_tests;
