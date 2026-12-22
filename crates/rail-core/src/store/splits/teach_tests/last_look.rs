@@ -1,6 +1,7 @@
 //! The last look before a question goes to the hosted model: a preparation of mail that did not
 //! change. The lessons answer the questions that are still open, and every other decision stays.
 
+use super::super::personal::seed_model_prediction;
 use super::*;
 use crate::store::splits::personal_review::settle_jobs;
 
@@ -60,6 +61,38 @@ fn a_lesson_answers_the_open_question_beside_the_vote_of_another_split() {
     let resolved = view::resolve_thread(&db, 3, &[]).unwrap();
     assert_eq!(resolved[&second].source, ResolutionSource::Personal);
     assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+}
+
+#[test]
+fn a_lesson_answers_the_open_question_beside_the_hosted_answer_of_another_split() {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    let mut outages = definition();
+    outages.name = "Outages".into();
+    outages.question = "Active customer outages".into();
+    config.definitions.push(outages);
+    config.revision = ConfigRevision::from_bytes(b"two questions");
+    write(&mut db, |tx| reconcile(tx, &config));
+    let (first, second) = (config.definitions[0].id, config.definitions[1].id);
+    let sources = |db: &Connection| {
+        let resolved = view::resolve_thread(db, 3, &[]).unwrap();
+        (resolved[&first].source, resolved[&second].source)
+    };
+    let input = input_of_three(&db);
+    seed_model_prediction(&mut db, 3, first);
+    // Both splits have a lesson that fits conversation 3.
+    teach_with_a_fifth(&mut db, &config, first);
+    let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
+    let lesson = SplitTeachApplyRequest {
+        learn_similar: true,
+        ..choice(&read, second)
+    };
+    write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+    let before = (ResolutionSource::Model, ResolutionSource::None);
+    assert_eq!(sources(&db), before);
+    assert!(write(&mut db, |tx| prepare(tx, &input)));
+    let after = (ResolutionSource::Model, ResolutionSource::Personal);
+    assert_eq!(sources(&db), after);
 }
 
 #[test]

@@ -350,7 +350,7 @@ fn opposite_lesson_per_account_new_arrivals_decoys_and_ordinary_correction_survi
     );
 }
 
-fn seed_model_prediction(db: &mut Connection, id: i64, split: SplitId) {
+pub(super) fn seed_model_prediction(db: &mut Connection, id: i64, split: SplitId) {
     let thread = thread_ref(db, id).unwrap().unwrap();
     let input = crate::store::splits::personal::bounded_input(db, &thread)
         .unwrap()
