@@ -32,6 +32,7 @@ pub(super) async fn respond(
     let note = request.checked()?;
     // The writer opens (and migrates) the store before the reader does.
     call.ctx.sync.writer(&call.ctx).await?;
+    let _planning = call.ctx.calendar_gate.read().await;
     let paths = call.ctx.paths.clone();
     let now = unix_now();
     let planned = call
@@ -41,6 +42,8 @@ pub(super) async fn respond(
     let Some(rows) = planned else {
         return Ok(RespondOutcome::Already);
     };
+    #[cfg(any(test, feature = "test-gates"))]
+    call.ctx.queue_gate.pass().await;
     let row = enqueue(&call, rows.answer).await?;
     let occurrence = match rows.occurrence {
         Some(new) => Some(enqueue(&call, new).await),

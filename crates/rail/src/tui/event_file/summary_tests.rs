@@ -8,13 +8,13 @@ use rail_core::ops::{
     RoleChange, TextChange, TimesChange,
 };
 
-use super::FileMode;
 use super::changes::draft;
 use super::summary::{
-    REVIEW_LIST, ReviewRow, create_note, create_rows, delete_rows, guests_told, update_notes,
-    update_rows,
+    REVIEW_LIST, ReviewRow, create_note, create_notes, create_rows, delete_rows, guests_told,
+    update_notes, update_rows,
 };
 use super::tests::{OWN, ZONE, at, ctx};
+use super::{FileContext, FileMode};
 
 const CALENDAR: &str = "Work (work)";
 const WHEN: &str = "Wed 8 Oct 2025, 08:30 to 09:00";
@@ -245,6 +245,28 @@ fn rooms_and_the_organizer_get_no_invitation_and_none_leaves_the_note_out() {
     ]);
     assert_eq!(create_note(&none, OWN), None);
     assert_eq!(create_note(&bare("Lunch"), OWN), None);
+}
+
+/// Only times need their zone named, and only one that is not the reader's own.
+#[test]
+fn the_notes_name_another_zone_for_times_and_then_the_guests() {
+    let tokyo = FileContext {
+        zone: "Asia/Tokyo".into(),
+        ..ctx(FileMode::Create)
+    };
+    let zone = "The times are in Asia/Tokyo, the time zone this event was saved in.";
+    let told = "Saving emails an invitation to 1 guest.";
+    let invited = with_guests(vec![guest("sam@example.com", Role::Required)]);
+    assert_eq!(create_notes(&invited, &tokyo, ZONE), [zone, told]);
+    assert_eq!(create_notes(&invited, &tokyo, "Asia/Tokyo"), [told]);
+    let days = EventDraft {
+        times: EventTimes::AllDay {
+            start_date: "2025-10-08".into(),
+            end_date: "2025-10-09".into(),
+        },
+        ..bare("Offsite")
+    };
+    assert_eq!(create_notes(&days, &tokyo, ZONE), NO_NOTES);
 }
 
 fn text(before: &str, after: &str) -> TextChange {

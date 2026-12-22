@@ -10,7 +10,7 @@ use crate::paths::Paths;
 use crate::store::Store;
 
 /// Turn off the calendar of the account "work".
-async fn disable(client: &DaemonClient) -> CalendarDisableResponse {
+pub(super) async fn disable(client: &DaemonClient) -> CalendarDisableResponse {
     let request = CalendarDisableRequest {
         account: "work".into(),
     };
@@ -18,7 +18,7 @@ async fn disable(client: &DaemonClient) -> CalendarDisableResponse {
 }
 
 /// How many calendar changes of the account the store still holds.
-fn rows_of(paths: &Paths, account_id: i64) -> i64 {
+pub(super) fn rows_of(paths: &Paths, account_id: i64) -> i64 {
     let store = Store::open_reader(&paths.db_file()).unwrap();
     store
         .conn()

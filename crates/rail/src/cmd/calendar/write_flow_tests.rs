@@ -11,6 +11,7 @@ use rail_core::ops::{
 use serde_json::{Value, json};
 
 use super::*;
+use crate::cmd::calendar::write::tests::{change, listing};
 
 #[path = "write_review_tests.rs"]
 mod review_tests;
@@ -362,6 +363,46 @@ async fn a_refused_save_asks_to_edit_again_and_a_no_saves_nothing() {
         (again.as_str(), "nothing was saved".into())
     );
     assert_eq!(ran.left, Some(0));
+}
+
+/// A new event that keeps the zone it was saved in keeps it each time its file is opened again:
+/// after a mistake the review names the zone, and so does the one after a refused save.
+#[tokio::test]
+async fn a_new_event_that_keeps_its_zone_keeps_it_when_it_is_edited_again() {
+    let standup = "Title: Standup\nStart: 2030-01-07 08:00\nEnd: 2030-01-07 08:30\n\
+        Repeat: weekdays until 2030-03-29\n";
+    let mut answer = change(WriteKind::Create, None, Some(standup), None);
+    answer["zone"] = json!("Asia/Tokyo");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]))
+        .fails("calendar.create", refusal("the queue is full"))
+        .then("calendar.create", queued(16));
+    let mut texts = vec![standup.replace("Standup", "Daily"); 2];
+    texts.push("Title: Daily\nZone: x\n".to_string());
+    let mut editor = |path: &Path| {
+        std::fs::write(path, texts.pop().unwrap()).unwrap();
+        Ok(0)
+    };
+
+    let ran = ran(&daemon, "y\ny\ny\ny\n", &mut editor, async |s| {
+        s.edit_change(12).await
+    })
+    .await;
+
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let note = "The times are in Asia/Tokyo, the time zone this event was saved in.\n";
+    assert_eq!(ran.out.matches(note).count(), 2, "{}", ran.out);
+    let asked = daemon.asked.borrow();
+    let zones: Vec<&Value> = (asked.iter())
+        .filter(|(name, _)| *name == "calendar.create")
+        .map(|(_, request)| &request["zone"])
+        .collect();
+    assert_eq!(zones, ["Asia/Tokyo"; 2]);
 }
 
 /// An editor that deletes its file leaves nothing to save or edit again: the flow ends.

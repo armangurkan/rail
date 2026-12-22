@@ -18,6 +18,9 @@ pub trait AccessTokens: Send + Sync {
     async fn token(&self) -> Result<String, ProviderError>;
     /// A new token whatever the cached one's expiry says: the API refused it.
     async fn refresh(&self) -> Result<String, ProviderError>;
+    /// Drop the tokens held in memory, so the next request reads the stored ones: a login
+    /// just saved new tokens. A source that holds none does nothing.
+    async fn forget(&self) {}
 }
 
 pub struct OAuthTokens {
@@ -38,6 +41,10 @@ impl AccessTokens for OAuthTokens {
 
     async fn refresh(&self) -> Result<String, ProviderError> {
         self.source.force_refresh().await.map_err(from_auth)
+    }
+
+    async fn forget(&self) {
+        self.source.forget_cached().await;
     }
 }
 
@@ -97,6 +104,10 @@ impl RefreshFlight {
 
     pub(crate) async fn token(&self) -> Result<String, ProviderError> {
         self.tokens.token().await
+    }
+
+    pub(crate) async fn forget(&self) {
+        self.tokens.forget().await;
     }
 
     /// A new token after the API refused `rejected`, and whether it is a finished refresh's

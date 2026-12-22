@@ -31,9 +31,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (14, include_str!("migrations/0014_calendar_outbox.sql")),
     (15, include_str!("migrations/0015_calendar_meetings.sql")),
     (16, include_str!("migrations/0016_calendar_notes.sql")),
+    (17, include_str!("migrations/0017_calendar_ids.sql")),
 ];
 
-pub const LATEST_VERSION: i64 = 16;
+pub const LATEST_VERSION: i64 = 17;
 
 /// Either supported layout may contain grants the daemon needs to withdraw.
 pub(crate) fn has_split_storage(conn: &Connection) -> Result<bool, StoreError> {

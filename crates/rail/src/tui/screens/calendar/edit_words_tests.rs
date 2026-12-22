@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crossterm::event::KeyCode;
 use rail_core::calendar::event_rules::NO_REPEAT_CHANGE;
 use rail_core::calendar::model::{Response, Role};
+use rail_core::daemon::MAX_FRAME_BYTES;
 use rail_core::ops::{
     BeginResponse, EventDetail, EventSummary, PendingId, PendingKind, RowToken, UNDO_DOUBT,
     WriteKind, WriteMark, WriteScope, WriteState,
@@ -151,6 +152,28 @@ async fn a_changes_file_that_is_not_text_shows_the_changes_box_with_why_and_save
     for part in [
         "┌ Save changes",
         "Could not read the event file back: ",
+        "e edit   Esc discard",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.update_requests().len(), 0, "y saves nothing");
+}
+
+#[tokio::test]
+async fn a_changes_file_longer_than_a_request_can_carry_shows_the_changes_box_with_why_and_saves_nothing()
+ {
+    let mut flow = budget_chosen().await;
+    editor_edits(&flow, |text| {
+        format!("{}{}", to_room_5(text), " ".repeat(MAX_FRAME_BYTES))
+    });
+
+    flow.press(KeyCode::Char('e')).await;
+
+    let shown = flow.shown();
+    for part in [
+        "┌ Save changes",
+        "the event file is longer than",
         "e edit   Esc discard",
     ] {
         assert!(shown.contains(part), "{part}: {shown}");

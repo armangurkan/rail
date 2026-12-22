@@ -181,9 +181,9 @@ fn given(
     calendar: i64,
     event: Option<i64>,
 ) -> CalendarChangeResponse {
-    let (text, changes) = match kind {
-        WriteKind::Create => (Some(TEXT.to_string()), None),
-        _ => (None, Some(retitle())),
+    let (text, changes, zone) = match kind {
+        WriteKind::Create => (Some(TEXT.to_string()), None, Some(LOS_ANGELES.to_string())),
+        _ => (None, Some(retitle()), None),
     };
     CalendarChangeResponse {
         kind,
@@ -193,6 +193,7 @@ fn given(
         scope: WriteScope::One,
         text,
         changes,
+        zone,
     }
 }
 
@@ -219,6 +220,22 @@ async fn a_new_event_not_in_doubt_and_a_failed_change_are_given_back() {
         let answer = change(&d.client, token(rows[n], ROWS[n])).await;
         assert_eq!(answer, expected, "{}", ROWS[n]);
     }
+}
+
+/// A waiting new event comes back with the zone its file was read in, so a client in another
+/// zone can open it at the same instants.
+#[tokio::test]
+async fn a_waiting_new_event_is_given_back_with_the_zone_it_was_queued_in() {
+    let (d, held) = super::work_with(Vec::new()).await;
+    let request = super::create_request(held.calendar, "tok-zone");
+    let written = super::create(&d.client, &request).await.unwrap();
+
+    let answer = change(&d.client, written.row).await.unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&answer).unwrap()["zone"],
+        serde_json::json!(LOS_ANGELES)
+    );
 }
 
 #[tokio::test]

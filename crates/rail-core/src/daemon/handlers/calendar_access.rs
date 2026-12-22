@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::oneshot;
+
 use super::login::{
     begun, done, ensure_room, failed, login_accounts, refusal, spawn_pending, wait_for_grant,
 };
@@ -98,15 +100,22 @@ async fn finish_enable(
     let saved = ctx
         .write_locked(move |ctx| save_enabled(ctx, &account.address, &tokens))
         .await;
-    if saved.is_ok() {
-        // The flag is part of the engine's key: the engine restarts, and its new token
-        // source reads the tokens just saved instead of the mail-only ones it held.
+    let (account, was_on) = match saved {
+        Ok(saved) => saved,
+        Err(error) => return Some(failed(error)),
+    };
+    // One of the two, never both: each may build the provider (which may run `op read`) and
+    // starts a calendar pass.
+    if was_on {
+        // The engine keeps its key: wake it, as a login does, so a calendar task paused for a
+        // login reads the tokens just saved.
+        ctx.sync.logged_in(&ctx, &account.address).await;
+    } else {
+        // The flag is part of the engine's key: the engine restarts, and its new token source
+        // reads the tokens just saved instead of the mail-only ones it held.
         ctx.sync.reconcile(&ctx).await;
     }
-    Some(match saved {
-        Ok(account) => done(PendingOutcome::LoggedIn { account }),
-        Err(error) => failed(error),
-    })
+    Some(done(PendingOutcome::LoggedIn { account }))
 }
 
 /// The new tokens, once the calendar scopes are seen granted and one read of the calendar
@@ -167,12 +176,13 @@ fn refused_read(error: ProviderError) -> OpError {
 }
 
 /// Under the config lock: the tokens and the store row first, then `calendar = true`. The
-/// other order could leave the flag on with mail-only tokens.
+/// other order could leave the flag on with mail-only tokens. Answers with the account and
+/// whether its calendar was on already.
 fn save_enabled(
     ctx: &DaemonContext,
     address: &str,
     tokens: &TokenSet,
-) -> Result<SavedAccount, OpError> {
+) -> Result<(SavedAccount, bool), OpError> {
     // Config may have changed while the user was in the browser: save against it.
     let path = ctx.paths.config_file();
     let (text, config) = load_text_or_empty(&path)?;
@@ -180,20 +190,54 @@ fn save_enabled(
     let saved = persist_login(&ctx.paths, &ctx.op_ids, &config, current, tokens)?;
     let text = set_account_calendar(&text, &path, &current.name, true)?;
     write_config_text(&path, &text)?;
-    Ok(saved)
+    Ok((saved, current.calendar))
 }
 
 /// Remove the key, stop the account's calendar sync, then delete its calendar rows. Reads
 /// show only enabled accounts, so a failure between the steps leaves nothing visible, and a
 /// second run finishes the job. The delete goes through the writer: whatever the stopped
-/// calendar task had queued there runs first, so none of it lands after the delete.
+/// calendar task had queued there runs first, so none of it lands after the delete. Changes
+/// planned while the calendar was on are queued before the flag goes off (`calendar_gate`),
+/// so the delete takes them too. The gate closes only under the config lock: a disable that
+/// waits for that lock holds up no change.
+///
+/// All of it is one task of the daemon's own. A request ends when its client goes away, and the
+/// config write goes on without it: the flag would be off and the changes still queued.
 pub(super) async fn disable(
     call: Call,
     request: CalendarDisableRequest,
 ) -> Result<CalendarDisableResponse, OpError> {
-    let ctx = call.ctx.clone();
-    let who = request.account;
-    let (name, address) = ctx.write_locked(move |ctx| turn_off(ctx, &who)).await?;
+    in_its_own_task(run_disable(call.ctx, request.account)).await
+}
+
+/// Run a disable in a task that its request does not own, and answer with its result. With the
+/// request gone, an error would reach nobody: the log keeps it.
+pub(super) async fn in_its_own_task(
+    turning_off: impl Future<Output = Result<CalendarDisableResponse, OpError>> + Send + 'static,
+) -> Result<CalendarDisableResponse, OpError> {
+    let (answer, answered) = oneshot::channel();
+    tokio::spawn(async move {
+        if let Err(Err(error)) = answer.send(turning_off.await) {
+            tracing::warn!(code = ?error.code, error = %error.message, "turning a calendar off failed after its client went away");
+        }
+    });
+    answered
+        .await
+        .map_err(|_| OpError::internal("the task that turns the calendar off stopped"))?
+}
+
+async fn run_disable(
+    ctx: Arc<DaemonContext>,
+    who: String,
+) -> Result<CalendarDisableResponse, OpError> {
+    let (name, address) = ctx
+        .write_locked(move |ctx| {
+            // Every change already planned is queued first, and none starts until the flag is
+            // off.
+            let _gate = ctx.calendar_gate.blocking_write();
+            turn_off(ctx, &who)
+        })
+        .await?;
     ctx.sync.reconcile(&ctx).await;
     let writer = ctx.sync.writer(&ctx).await?;
     let db = ctx.paths.db_file();

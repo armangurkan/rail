@@ -148,8 +148,8 @@ pub(super) fn refused(result: &rusqlite::Result<usize>) -> bool {
 #[test]
 fn a_fresh_store_has_both_note_tables_both_triggers_and_both_indexes() {
     let store = Store::open_in_memory().unwrap();
-    assert_eq!(migrations::LATEST_VERSION, NOTES_VERSION);
-    assert_eq!(store.schema_version().unwrap(), NOTES_VERSION);
+    const { assert!(migrations::LATEST_VERSION >= NOTES_VERSION) };
+    assert_eq!(store.schema_version().unwrap(), migrations::LATEST_VERSION);
     assert!(
         has_notes_schema(store.conn()),
         "{:?}",
@@ -178,7 +178,7 @@ fn a_version_15_store_upgrades_and_keeps_its_events_and_outbox_rows() {
             .unwrap();
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), NOTES_VERSION);
+    assert_eq!(store.schema_version().unwrap(), migrations::LATEST_VERSION);
     assert!(has_notes_schema(store.conn()));
     let kept: (String, String) = store
         .conn()

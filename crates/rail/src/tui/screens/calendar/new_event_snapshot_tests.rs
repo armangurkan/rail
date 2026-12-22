@@ -1,10 +1,15 @@
 //! A new event's boxes over the month grid at both sizes: the review of a saved file, its first
-//! error alone, the question `Esc` asks before discarding, and the calendar picker.
+//! error alone, the question `Esc` asks before discarding, the review of one saved in another
+//! zone, and the calendar picker.
 
 use crossterm::event::KeyCode;
+use rail_core::daemon::MAX_FRAME_BYTES;
+use rail_core::ops::CalendarChangeResponse;
 
+use super::edit_tests::{editor_edits, to_room_5};
 use super::fixtures::{WIDE, calendar};
 use super::new_event_tests::{Flow, flow, work};
+use super::reopen_tests::{new_change, new_event_chosen};
 use crate::tui::screen::Screen;
 use crate::tui::test_util::snapshot;
 use crate::tui::theme::Theme;
@@ -55,5 +60,35 @@ async fn new_event_box_snapshots() {
         two.press(KeyCode::Char('n')).await;
         let shown = drawn(&two, width, height);
         insta::assert_snapshot!(format!("calendar_pick_{width}x{height}"), shown);
+    }
+}
+
+/// A file longer than a request can carry: the `New event` box shows only why, in two rows,
+/// and offers `e` and `Esc`.
+#[tokio::test]
+async fn new_event_box_too_long_snapshots() {
+    for (width, height) in SIZES {
+        let text = format!("{EXAMPLE}{}", " ".repeat(MAX_FRAME_BYTES));
+        let flow = reviewed(&text, &[]).await;
+        let shown = drawn(&flow, width, height);
+        insta::assert_snapshot!(format!("event_review_too_long_{width}x{height}"), shown);
+    }
+}
+
+/// A repeating new event saved in another zone, opened again: under the rows, whose times are
+/// that zone's, the box names it, before the guests.
+#[tokio::test]
+async fn new_event_box_from_another_zone_snapshots() {
+    for (width, height) in SIZES {
+        let mut flow = new_event_chosen().await;
+        flow.fake.change_answer(Ok(CalendarChangeResponse {
+            text: Some(EXAMPLE.replace("Meeting: meet\n", "")),
+            zone: Some("America/Los_Angeles".into()),
+            ..new_change()
+        }));
+        editor_edits(&flow, to_room_5);
+        flow.press(KeyCode::Char('e')).await;
+        let shown = drawn(&flow, width, height);
+        insta::assert_snapshot!(format!("event_review_other_zone_{width}x{height}"), shown);
     }
 }

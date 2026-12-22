@@ -14,6 +14,8 @@ mod guests;
 mod guests_tests;
 #[cfg(test)]
 mod reopen_tests;
+#[cfg(test)]
+mod retime_tests;
 pub mod summary;
 #[cfg(test)]
 mod summary_tests;

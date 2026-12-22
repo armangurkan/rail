@@ -244,6 +244,7 @@ fn secret_change() -> CalendarChangeResponse {
         scope: WriteScope::One,
         text: Some("secret-token".into()),
         changes: None,
+        zone: None,
     }
 }
 

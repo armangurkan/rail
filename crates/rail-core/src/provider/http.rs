@@ -348,6 +348,12 @@ impl ApiClient {
         }
     }
 
+    /// Drop the account's tokens held in memory, which every sibling shares (`sibling`), so
+    /// the next request reads the stored ones.
+    pub(crate) async fn forget_tokens(&self) {
+        self.tokens.forget().await;
+    }
+
     /// GET `path` (relative to the base, or an absolute link under it) with `query`, spending
     /// `cost` quota units per try, and parse the JSON answer.
     pub async fn get_json<T: DeserializeOwned>(

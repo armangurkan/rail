@@ -10,7 +10,7 @@ use crate::calendar::change::{CREATE_GONE, ChangeScope};
 use crate::calendar::event::{EventChanges, EventDraft};
 use crate::calendar::field_check::{FieldCheck, conflict_words, field_check};
 use crate::provider::ProviderError;
-use crate::provider::calendar::Created;
+use crate::provider::calendar::{Created, Reached};
 use crate::store::calendar_outbox::CalendarOutboxRow;
 
 impl CalendarTask {
@@ -106,13 +106,9 @@ impl CalendarTask {
 /// provider made the event (a transient one, a conflict), with the doubt as it was after a
 /// clean one (permanent, or no calendar) and after a refused login, which reached no event.
 fn create_refused(error: ProviderError) -> Called {
-    match error {
-        ProviderError::Transient { .. } | ProviderError::Conflict => in_doubt(error),
-        ProviderError::NeedsAuth { .. }
-        | ProviderError::NotFound
-        | ProviderError::Permanent { .. }
-        | ProviderError::CursorExpired
-        | ProviderError::PageTokenRejected => refused(error),
+    match Reached::after(&error) {
+        Reached::Maybe => in_doubt(error),
+        Reached::Nothing => refused(error),
     }
 }
 

@@ -2,6 +2,7 @@
 //! token endpoint, the mailbox check and the calendar list, and the test plays the browser by
 //! calling the loopback redirect itself.
 
+mod enable_once_tests;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,10 +14,15 @@ use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::calendar_access::GCAL_ENABLE_COMMAND;
+use super::calendar_respond_tests::event_id;
 use crate::auth::{FileSecretStore, SecretStore, TokenSet, calendar_scopes, unix_now};
+use crate::calendar::change::{CalendarChange, ChangeScope};
+use crate::calendar::model::Answer;
 use crate::config::{AccountKind, load};
 use crate::daemon::{Connector, DaemonClient, DaemonContext, ServeConfig};
 use crate::error::ErrorClass;
+use crate::ops::SyncNowRequest;
+use crate::ops::op::SyncNow;
 use crate::ops::op::{
     CalendarDisable, CalendarEnableBegin, DaemonInfoOp, PendingCancel, PendingWait,
 };
@@ -26,13 +32,18 @@ use crate::ops::{
     PendingState, WaitRequest, WaitResponse, names,
 };
 use crate::paths::Paths;
+use crate::provider::ProviderError;
 use crate::provider::gcal::fixtures::{API_PATH, december, errors_shape, owned};
 use crate::provider::google_errors::GCAL_DISABLED;
+use crate::provider::mock::MockProvider;
+use crate::provider::mock::calendar::{CalendarCall, MockCalendar};
 use crate::provider::mock::calendar::{own_calendar, timed_event};
 use crate::store::Store;
 use crate::store::calendar::{CalendarOutcome, CalendarWrite};
+use crate::store::calendar_outbox::{CalendarOutboxWrite, NewCalendarWrite};
 use crate::sync::providers::provider_for;
 use crate::sync::{ProviderFactory, ProviderRequest};
+use crate::test_support::mock_factory;
 use crate::test_support::{daemon_context, start_daemon};
 
 const ACCESS: &str = "the-access-token";
@@ -599,4 +610,190 @@ fn the_calendar_docs_carry_what_the_hints_name() {
         docs.contains("\n## Turning it on\n"),
         "docs/calendar.md lacks its \"Turning it on\" section"
     );
+}
+
+/// The stand-up's start, as `seed_calendar` stores it.
+fn standup_start() -> i64 {
+    december().from.as_second() + 86_400
+}
+
+/// The account's decline of the stand-up, queued in the store.
+fn queue_decline(paths: &Paths, account_id: i64) {
+    let mut store = Store::open(&paths.db_file()).unwrap();
+    let new = NewCalendarWrite {
+        account_id,
+        change: CalendarChange::Respond {
+            answer: Answer::Declined,
+            comment: None,
+            notify: true,
+            invitation: None,
+        },
+        scope: ChangeScope::One,
+        calendar_remote: "primary".into(),
+        event_id: Some(event_id(&store, "standup")),
+        event_remote: Some("standup".into()),
+        series_remote: None,
+        label: "standup".into(),
+        starts_at: Some(standup_start()),
+        start_date: None,
+        not_before: unix_now(),
+        client_token: "t1".into(),
+        message_id: None,
+        ical_uid: None,
+        create_key: None,
+    };
+    let enqueue = CalendarOutboxWrite::Enqueue(Box::new(new));
+    store
+        .calendar_write(&CalendarWrite::Outbox(enqueue), unix_now())
+        .unwrap();
+}
+
+/// Until the calendar task sent `count` answers.
+async fn until_responds(mock: &MockCalendar, count: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while mock.responds().len() < count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the calendar task sent {count} answers"));
+}
+
+/// Until the calendar task read its calendar list.
+async fn until_calendars_read(mock: &MockCalendar) {
+    let read = || {
+        mock.calls()
+            .iter()
+            .any(|(call, _)| *call == CalendarCall::Calendars)
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !read() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the calendar task read its calendars");
+}
+
+/// A refused login paused the calendar task with an answer queued. An enable on an account
+/// whose calendar is on already keeps the engine and its key, so it wakes the task as a login
+/// does: the answer goes and the calendars are read, with no `rail sync`.
+#[tokio::test]
+async fn an_enable_with_the_calendar_on_wakes_the_task_a_refused_login_paused() {
+    let mock = MockCalendar::new();
+    mock.seed_calendar(own_calendar("primary"));
+    let standup = timed_event("standup", standup_start(), standup_start() + 1800);
+    mock.seed_event("primary", standup);
+    mock.fail_respond(ProviderError::NeedsAuth { detail: None });
+    let provider = MockProvider::new().with_calendar(mock.clone());
+    let on = format!("{WORK}calendar = true\n");
+    let mut h = harness_with(&on, granted_all(), move |paths, ctx| {
+        std::fs::create_dir_all(paths.db_file().parent().unwrap()).unwrap();
+        let (account_id, _) = seed_calendar(paths);
+        queue_decline(paths, account_id);
+        ctx.with_provider_factory(mock_factory(&provider))
+    })
+    .await;
+    // The first send meets the refused login: the task releases the row and pauses.
+    until_responds(&mock, 1).await;
+    mount_list(&h.server, GOOGLE_LIST, google_calendars()).await;
+
+    let begun = enable(&h.client, "work").await.unwrap();
+    browser(&mut h.urls, &format!("code={CODE}")).await;
+    let finished = wait(&h.client, &begun.id, 10).await;
+    assert!(
+        matches!(finished.state, PendingState::Done { .. }),
+        "{finished:?}"
+    );
+
+    until_responds(&mock, 2).await;
+    until_calendars_read(&mock).await;
+}
+
+const REFRESHED: &str = "the-refreshed-token";
+
+/// How many calendar list reads carried `access`.
+async fn list_requests_with(server: &MockServer, access: &str) -> usize {
+    let bearer = format!("Bearer {access}");
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == GOOGLE_LIST)
+        .filter(|r| {
+            r.headers
+                .get("authorization")
+                .is_some_and(|v| v.as_bytes() == bearer.as_bytes())
+        })
+        .count()
+}
+
+/// Until more than `than` calendar list reads carried `access`.
+async fn until_list_with(server: &MockServer, access: &str, than: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while list_requests_with(server, access).await <= than {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no calendar list read on {access}"));
+}
+
+/// The calendar list for the login's token and a 401 for any other, and a refresh that works
+/// and keeps the refresh token.
+async fn mount_refusals(server: &MockServer) {
+    mount_list(server, GOOGLE_LIST, google_calendars()).await;
+    Mock::given(method("GET"))
+        .and(path(GOOGLE_LIST))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(6)
+        .mount(server)
+        .await;
+    let refreshed = json!({"access_token": REFRESHED, "expires_in": 3600, "token_type": "Bearer"});
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(refreshed))
+        .mount(server)
+        .await;
+}
+
+/// A 401 after a refresh that worked pauses the task with the refreshed token in memory. The
+/// enable drops it with its wake, so the woken task reads the calendar list on the stored token.
+#[tokio::test]
+async fn an_enable_after_a_refusal_of_a_refreshed_token_makes_the_task_use_the_stored_one() {
+    let on = format!("{WORK}calendar = true\n");
+    let mut h = harness_with(&on, granted_all(), |paths, ctx| {
+        let old = TokenSet {
+            access_token: OLD_ACCESS.into(),
+            refresh_token: "the-old-refresh-token".into(),
+            expires_at: unix_now() + 3600,
+        };
+        FileSecretStore::new(paths.secrets_file())
+            .set_tokens("me@example.com", &old)
+            .unwrap();
+        ctx.with_provider_factory(Arc::new(provider_for) as ProviderFactory)
+    })
+    .await;
+    mount_refusals(&h.server).await;
+    // The wake comes after the mounts: the list read on the old token is refused, the refresh
+    // works, its token is refused too, and the task pauses with that token in memory.
+    let now = SyncNowRequest {
+        account: Some("work".into()),
+        watch: false,
+    };
+    h.client.call::<SyncNow>(&now).await.unwrap();
+    until_list_with(&h.server, REFRESHED, 0).await;
+
+    let begun = enable(&h.client, "work").await.unwrap();
+    browser(&mut h.urls, &format!("code={CODE}")).await;
+    let finished = wait(&h.client, &begun.id, 10).await;
+    assert!(
+        matches!(finished.state, PendingState::Done { .. }),
+        "{finished:?}"
+    );
+
+    // The enable's read was the first on the stored token; the woken task's is the second.
+    until_list_with(&h.server, ACCESS, 1).await;
 }

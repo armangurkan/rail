@@ -63,6 +63,12 @@ impl CalendarOutboxWrite {
                 .field("found", found)
                 .field("doubt", doubt)
                 .finish(),
+            Self::Unclaimed { id, failure, found } => f
+                .debug_struct("Unclaimed")
+                .field("id", id)
+                .field("failure", failure)
+                .field("found", found)
+                .finish(),
             Self::Undo { .. } | Self::Retry { .. } | Self::Replace { .. } => f.write_str(".."),
         }
     }

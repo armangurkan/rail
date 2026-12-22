@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::KeyCode;
+use rail_core::daemon::MAX_FRAME_BYTES;
 use tokio::sync::mpsc;
 
 use super::new_event_tests::{ERROR_HINT, Flow, Requests, TYPED, file_of, flow, work};
@@ -148,4 +149,104 @@ async fn a_save_whose_job_panics_gives_the_box_back_with_why() {
     assert!(shown.contains("Could not save: "), "{shown}");
     assert!(shown.contains(ERROR_HINT), "{shown}");
     assert_eq!(flow.files().len(), 1, "the file stays for e");
+}
+
+/// A file longer than a request can carry, valid once its description's trailing spaces are
+/// trimmed, is refused in the box before any review: no `y save`, and nothing is sent.
+#[tokio::test]
+async fn a_file_longer_than_a_request_can_carry_is_refused_in_the_box_before_any_review() {
+    let mut flow = flow(vec![work(None)]).await;
+    flow.editor_writes(format!("{TYPED}{}", " ".repeat(MAX_FRAME_BYTES)), 0);
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert!(
+        shown.contains("Could not read the event file back: the event file is longer than"),
+        "{shown}"
+    );
+    assert!(shown.contains(ERROR_HINT), "{shown}");
+    assert!(!shown.contains("y save"), "{shown}");
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+    assert_eq!(flow.files(), [file_of(&flow, 1)]);
+}
+
+/// A file of exactly `MAX_FRAME_BYTES` bytes, the read's cap, is read, its review opens and `y`
+/// hands its request to the fake daemon. This pins the cap, not a save: the request's JSON is
+/// longer than the file, so the real client's `encode_frame` refuses it.
+#[tokio::test]
+async fn a_file_at_the_limit_still_opens_its_review() {
+    let mut flow = flow(vec![work(None)]).await;
+    let text = format!("{TYPED}{}", " ".repeat(MAX_FRAME_BYTES - TYPED.len()));
+    assert_eq!(text.len(), MAX_FRAME_BYTES);
+    flow.editor_writes(text, 0);
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert!(shown.contains("Title: Budget sync"), "{shown}");
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.create_requests().len(), 1);
+}
+
+/// A directory the editor left in the file's place is not read: the box says why and nothing
+/// is sent.
+#[tokio::test]
+async fn an_event_file_replaced_by_a_directory_is_refused_in_the_box() {
+    let mut flow = flow(vec![work(None)]).await;
+    flow.editor.set(|path| {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        std::fs::create_dir(path).map_err(|e| e.to_string())?;
+        Ok(0)
+    });
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert!(shown.contains("the event file is not a regular"), "{shown}");
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+}
+
+/// One byte past `MAX_FRAME_BYTES`, the read's cap, is already too long: the box says why and
+/// nothing is sent.
+#[tokio::test]
+async fn a_file_one_byte_past_the_limit_is_refused_in_the_box() {
+    let mut flow = flow(vec![work(None)]).await;
+    let text = format!("{TYPED}{}", " ".repeat(MAX_FRAME_BYTES + 1 - TYPED.len()));
+    assert_eq!(text.len(), MAX_FRAME_BYTES + 1);
+    flow.editor_writes(text, 0);
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert!(shown.contains("the event file is longer than"), "{shown}");
+    assert!(shown.contains(ERROR_HINT), "{shown}");
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+}
+
+/// A directory in the file's place keeps the box open, not a key-bar error: `e` opens the same
+/// path again.
+#[tokio::test]
+async fn an_event_file_replaced_by_a_directory_keeps_the_box_for_e() {
+    let mut flow = flow(vec![work(None)]).await;
+    flow.editor.set(|path| {
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        std::fs::create_dir(path).map_err(|e| e.to_string())?;
+        Ok(0)
+    });
+
+    flow.press(KeyCode::Char('n')).await;
+
+    let shown = flow.shown();
+    assert_eq!(flow.notice(), None, "the box says why: {shown}");
+    assert!(shown.contains(ERROR_HINT), "{shown}");
+    assert!(!shown.contains("y save"), "{shown}");
+    let effects = flow.screen.update(Msg::Key(key(KeyCode::Char('e'))));
+    let [Effect::RunEditor { path, .. }] = effects.as_slice() else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(path, &file_of(&flow, 1));
 }

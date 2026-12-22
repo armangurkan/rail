@@ -2,6 +2,7 @@
 //! test plays the browser by calling the loopback redirect itself.
 
 mod identity_tests;
+mod token_tests;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -14,7 +15,7 @@ use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::client::DaemonClient;
-use super::context::SaveGate;
+use super::context::{DaemonContext, SaveGate};
 use super::{Connector, ServeConfig};
 use crate::auth::{FileSecretStore, SecretStore};
 use crate::config::{AccountKind, load};
@@ -63,6 +64,14 @@ async fn token_server() -> MockServer {
 }
 
 async fn harness(config: &str) -> Harness {
+    harness_with(config, |_, ctx| ctx).await
+}
+
+/// `harness` with `prepare` run on the context before the daemon starts.
+async fn harness_with(
+    config: &str,
+    prepare: impl FnOnce(&Paths, DaemonContext) -> DaemonContext,
+) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::all_in(tmp.path());
     std::fs::create_dir_all(&paths.config_dir).unwrap();
@@ -74,6 +83,7 @@ async fn harness(config: &str) -> Harness {
         .with_token_url(Some(format!("{}/token", server.uri())))
         .with_gmail_url(Some(format!("{}/gmail/v1/users/me/", server.uri())))
         .with_graph_url(Some(format!("{}/v1.0/", server.uri())));
+    let ctx = prepare(&paths, ctx);
     let gate = ctx.save_gate.clone();
     let begin_gate = ctx.begin_gate.clone();
     let daemon = start_daemon(ctx, ServeConfig::default()).await;

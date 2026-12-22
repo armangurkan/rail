@@ -23,6 +23,8 @@ mod calendar_send_event_tests;
 #[cfg(test)]
 mod calendar_send_fault_tests;
 #[cfg(test)]
+mod calendar_send_graph_tests;
+#[cfg(test)]
 mod calendar_send_invite_tests;
 #[cfg(test)]
 mod calendar_send_lookup_fail_tests;

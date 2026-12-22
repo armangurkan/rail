@@ -60,7 +60,7 @@ impl CalendarScreen {
     pub(super) fn event_written(&mut self, answer: EventWriteAnswer) -> Vec<Effect> {
         match answer {
             EventWriteAnswer::Created { seq, result }
-            | EventWriteAnswer::Updated { seq, result } => self.save_answered(seq, result),
+            | EventWriteAnswer::Updated { seq, result } => return self.save_answered(seq, result),
             EventWriteAnswer::Read { seq, result } => return self.read_for_write(seq, result),
             EventWriteAnswer::Change { seq, result } => return self.change_read(seq, result),
             EventWriteAnswer::Deleted { seq, result } => self.deleted(seq, result),
@@ -71,13 +71,19 @@ impl CalendarScreen {
 
     /// Only the save the box waits on counts. Queued: the box closes, the file goes, a replaced
     /// row's `:errors` entry stops offering it, and `z` can take the save back. Refused: the box
-    /// stays with why, so `e` still has the text.
-    fn save_answered(&mut self, seq: u64, result: Result<CalendarWriteResponse, OpError>) {
+    /// stays with why, so `e` still has the text. A save in a queued change's place reads the
+    /// shown range again: a waiting new event replaced leaves the queue's count unchanged, so no
+    /// status says so. A failed change replaced moves a count, and its status reads once more.
+    fn save_answered(
+        &mut self,
+        seq: u64,
+        result: Result<CalendarWriteResponse, OpError>,
+    ) -> Vec<Effect> {
         let mut reviewing = match std::mem::take(&mut self.editing.stage) {
             Stage::Saving(reviewing, sent) if sent == seq => reviewing,
             other => {
                 self.editing.stage = other;
-                return;
+                return Vec::new();
             }
         };
         match result {
@@ -85,12 +91,16 @@ impl CalendarScreen {
                 self.answers
                     .set_write(LastWrite::new(written.row, None, self.tick));
                 let purpose = &reviewing.opened.purpose;
+                let replaced = purpose.replaces().is_some();
                 if let Some(old) = purpose.replaces() {
                     self.status.retried(old.row);
                 }
                 let title = (reviewing.saved.as_ref()).map_or("", |saved| saved.title.as_str());
                 let text = self.saved_words(purpose, title);
                 self.status.notify_for(text, self.tick, UNDO_TICKS);
+                if replaced {
+                    return self.passes_seen(true);
+                }
             }
             Err(error) => {
                 tracing::warn!(code = ?error.code, "an event write request failed");
@@ -101,6 +111,7 @@ impl CalendarScreen {
                 self.editing.stage = Stage::Review(reviewing);
             }
         }
+        Vec::new()
     }
 
     /// The notice for a queued save of `purpose`, the event called `title` after it.

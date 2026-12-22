@@ -12,8 +12,9 @@ use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
 use rail_core::config::AccountKind;
 use rail_core::ops::{
-    CalendarChangeResponse, EventSummary, OpError, PROVISIONAL, RowToken, SENT_OR_SENDING,
-    WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
+    CalendarChangeResponse, EventSummary, EventTimes, OpError, PROVISIONAL, Repeat, RepeatEnd,
+    RepeatEvery, RowToken, SENT_OR_SENDING, Untrusted, WriteKind, WriteMark, WriteScope,
+    WriteState, doubt_unsettled,
 };
 
 use super::choice_tests::pass_completes;
@@ -22,10 +23,10 @@ use super::edit_tests::{
     editor_edits, room_5, to_room_5,
 };
 use super::new_event_ends_tests::left_after_dropping;
-use super::new_event_tests::{Flow, Requests};
+use super::new_event_tests::{Flow, Requests, TYPED, flow, work};
 use super::writes_tests::open_errors;
 use crate::tui::app::{Effect, Msg};
-use crate::tui::data::FakeEventWrite;
+use crate::tui::data::{FakeEventWrite, FakeRead};
 use crate::tui::event_file::FileMode;
 use crate::tui::event_file::changes::reopen;
 use crate::tui::screen::Screen;
@@ -42,6 +43,9 @@ const SAVED_TEXT: &str = "Title: Budget sync\nStart: 2025-10-10 15:30\nEnd: 2025
     Where: Room 4\nGuests:\nOptional:\nRepeat: no\n\nAgenda to follow.\n";
 /// The row the fake queues every write as.
 const QUEUED_ROW: i64 = 1;
+/// A new event's file that repeats at a time of day, as it was saved in New York.
+const LATE_CALL: &str = "Title: Late call\nStart: 2025-10-10 21:00\nEnd: 2025-10-10 21:30\n\
+    Repeat: weekdays\n";
 
 pub(super) fn row(row: i64) -> RowToken {
     RowToken {
@@ -77,6 +81,7 @@ pub(super) fn new_change() -> CalendarChangeResponse {
         scope: WriteScope::One,
         text: Some(SAVED_TEXT.into()),
         changes: None,
+        zone: None,
     }
 }
 
@@ -99,6 +104,7 @@ pub(super) fn failed_change() -> CalendarChangeResponse {
         scope: WriteScope::Series,
         text: None,
         changes: Some(room_5()),
+        zone: None,
     }
 }
 
@@ -111,6 +117,22 @@ pub(super) async fn new_event_chosen() -> Flow {
     )
     .await;
     flow.fake.change_answer(Ok(new_change()));
+    flow
+}
+
+/// The waiting new event chosen, `calendar.change` answering `LATE_CALL` queued in New York.
+async fn late_call_chosen() -> Flow {
+    let flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        text: Some(LATE_CALL.into()),
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
     flow
 }
 
@@ -154,6 +176,48 @@ async fn e_on_a_waiting_new_event_opens_its_saved_text_and_saves_it_in_its_place
     assert_eq!(flow.fake.undo_requests(), [vec![queued]]);
 }
 
+/// Unix seconds of `zoned`, a wall time with its zone (`2025-10-10T15:30[America/New_York]`).
+fn at(zoned: &str) -> i64 {
+    zoned
+        .parse::<jiff::ZonedDateTime>()
+        .unwrap()
+        .timestamp()
+        .as_second()
+}
+
+/// A waiting new event queued in New York opens in the screen's zone (UTC) at the same
+/// instants, so a save that changes only its title sends them.
+#[tokio::test]
+async fn a_waiting_new_event_queued_in_another_zone_opens_at_its_own_instants() {
+    let mut flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
+    let seen = editor_edits(&flow, |text| {
+        text.replace("Title: Budget sync", "Title: Budget review")
+    });
+
+    flow.press(KeyCode::Char('e')).await;
+    flow.press(KeyCode::Char('y')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    let times = "Start: 2025-10-10 19:30\nEnd: 2025-10-10 20:00\n";
+    assert!(opened[0].1.contains(times), "{}", opened[0].1);
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    let sent = EventTimes::Timed {
+        starts_at: at("2025-10-10T15:30[America/New_York]"),
+        ends_at: at("2025-10-10T16:00[America/New_York]"),
+    };
+    assert_eq!(request.draft.times, sent);
+}
+
 #[tokio::test]
 async fn a_reopened_new_event_saved_as_opened_says_so_and_leaves_its_row() {
     let mut flow = new_event_chosen().await;
@@ -166,6 +230,96 @@ async fn a_reopened_new_event_saved_as_opened_says_so_and_leaves_its_row() {
     assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
     assert_eq!(flow.files(), Vec::<PathBuf>::new());
     assert!(flow.stage().contains("Idle"), "{}", flow.stage());
+}
+
+/// A waiting new event queued in New York opens moved to the screen's zone (UTC); saved as it
+/// opened, it says so and sends nothing, as one queued in this zone does.
+#[tokio::test]
+async fn a_new_event_from_another_zone_saved_as_opened_says_so_and_sends_nothing() {
+    let mut flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
+    let seen = editor_edits(&flow, str::to_string);
+
+    flow.press(KeyCode::Char('e')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    let text = &opened[0].1;
+    assert!(text.contains("Start: 2025-10-10 19:30\n"), "{text}");
+    assert_eq!(flow.notice(), Some(NO_CHANGES));
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+    assert_eq!(flow.files(), Vec::<PathBuf>::new());
+}
+
+/// A waiting new event that repeats, queued in New York, opens as it was saved: its days are
+/// counted in New York, where Friday 21:00 is already Saturday on the screen (UTC). The box names
+/// the zone, and a save that changes only the title sends the same series.
+#[tokio::test]
+async fn a_repeating_new_event_from_another_zone_keeps_its_zone_and_the_box_names_it() {
+    let mut flow = late_call_chosen().await;
+    let seen = editor_edits(&flow, |text| {
+        text.replace("Title: Late call", "Title: Night call")
+    });
+
+    flow.press(KeyCode::Char('e')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, LATE_CALL);
+    let shown = flow.shown();
+    assert!(
+        shown.contains("The times are in America/New_York, the time zone"),
+        "{shown}"
+    );
+    flow.press(KeyCode::Char('y')).await;
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.zone, "America/New_York");
+    let sent = EventTimes::Timed {
+        starts_at: at("2025-10-10T21:00[America/New_York]"),
+        ends_at: at("2025-10-10T21:30[America/New_York]"),
+    };
+    assert_eq!(request.draft.times, sent);
+    let weekdays = Repeat {
+        every: RepeatEvery::Weekdays,
+        end: RepeatEnd::Never,
+    };
+    assert_eq!(request.draft.repeat, Some(weekdays));
+}
+
+/// The zone stays while the box is open: after `e` in the box, and after a refused save and `e`,
+/// the box still names it, and each save sends it.
+#[tokio::test]
+async fn a_new_event_that_keeps_its_zone_keeps_it_when_its_text_is_opened_again() {
+    let mut flow = late_call_chosen().await;
+    flow.fake
+        .create_answer(Err(OpError::internal("the queue is full")));
+    editor_edits(&flow, |text| {
+        text.replace("Title: Late call", "Title: Night call")
+    });
+    let note = "The times are in America/New_York, the time zone";
+
+    for keys in ["e", "e", "ye"] {
+        for pressed in keys.chars() {
+            flow.press(KeyCode::Char(pressed)).await;
+        }
+        let shown = flow.shown();
+        assert!(shown.contains(note), "after {keys}: {shown}");
+    }
+    flow.press(KeyCode::Char('y')).await;
+
+    let zones: Vec<String> = (flow.fake.create_requests().into_iter())
+        .map(|request| request.zone)
+        .collect();
+    assert_eq!(zones, ["America/New_York"; 2]);
 }
 
 #[tokio::test]
@@ -345,6 +499,86 @@ async fn a_chosen_new_event_clears_quietly_when_the_real_event_arrives() {
 
     assert_eq!(flow.screen.choice.id, None);
     assert_eq!(flow.notice(), None);
+}
+
+/// How many `calendar.events` reads the fake was sent.
+fn range_reads(flow: &Flow) -> usize {
+    let reads = flow.fake.reads.lock().unwrap();
+    reads
+        .iter()
+        .filter(|read| matches!(read, FakeRead::Events { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn a_waiting_new_event_saved_in_its_place_reads_the_range_again() {
+    let mut flow = new_event_chosen().await;
+    editor_edits(&flow, to_room_5);
+    flow.press(KeyCode::Char('e')).await;
+    let before = range_reads(&flow);
+
+    flow.press(KeyCode::Char('y')).await;
+
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.replaces, Some(row(NEW_ROW)));
+    assert_eq!(
+        range_reads(&flow),
+        before + 1,
+        "the queue's count stays, so the screen reads the range again"
+    );
+}
+
+/// A new event or a change saved in no queued change's place adds to the queue, so the next
+/// status reads the range; its answer reads nothing itself.
+#[tokio::test]
+async fn a_save_in_no_queued_changes_place_reads_nothing_at_its_answer() {
+    let mut added = flow(vec![work(None)]).await;
+    added.editor_writes(TYPED, 0);
+    added.press(KeyCode::Char('n')).await;
+    let before = range_reads(&added);
+    added.press(KeyCode::Char('y')).await;
+    let [request] = added.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.replaces, None);
+    assert_eq!(range_reads(&added), before, "a new event");
+
+    let mut changed = budget_chosen().await;
+    editor_edits(&changed, to_room_5);
+    changed.press(KeyCode::Char('e')).await;
+    let before = range_reads(&changed);
+    changed.press(KeyCode::Char('y')).await;
+    let [request] = changed.fake.update_requests().try_into().unwrap();
+    assert_eq!(request.replaces, None);
+    assert_eq!(range_reads(&changed), before, "a change");
+}
+
+#[tokio::test]
+async fn a_waiting_new_event_saved_again_draws_its_new_title_and_the_next_e_uses_its_row() {
+    let mut flow = new_event_chosen().await;
+    editor_edits(&flow, |text| {
+        text.replace("Title: Budget sync", "Title: Budget review")
+    });
+    flow.press(KeyCode::Char('e')).await;
+    let queued = mark(QUEUED_ROW, WriteKind::Create, WriteState::Queued);
+    let replacement = EventSummary {
+        id: -QUEUED_ROW,
+        summary: Untrusted::new("Budget review".into()),
+        write: Some(queued.clone()),
+        ..budget()
+    };
+    flow.fake.set_events(vec![replacement], false);
+
+    flow.press(KeyCode::Char('y')).await;
+
+    let drawn: Vec<_> = (flow.screen.drawn_events().iter())
+        .map(|event| (event.id, event.summary.get().as_str(), event.write.clone()))
+        .collect();
+    assert_eq!(drawn, [(-QUEUED_ROW, "Budget review", Some(queued))]);
+    flow.press(KeyCode::Char('J')).await;
+    flow.press(KeyCode::Char('e')).await;
+    let next = FakeEventWrite::Change {
+        row: row(QUEUED_ROW),
+    };
+    assert_eq!(flow.fake.event_writes().last(), Some(&next));
 }
 
 #[tokio::test]

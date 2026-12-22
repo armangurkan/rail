@@ -3,12 +3,14 @@
 //! days. Reads go out only while
 //! there is a grid: the body is `Events` and the daemon is connected. Any other `Body` and a lost
 //! daemon read nothing, and the grid's coming (or return) reads. A read is also sent when the
-//! shown range changes, when an account's calendar pass completes while the grid is shown (a
-//! pass while hidden marks the reads stale, and the next showing reads), and on the first
-//! showing. One counter numbers these requests, and an answer to any but the newest request of
-//! its kind is dropped. The range never depends on the terminal size, so a resize reads no
-//! range. Each range read also reads the chosen event again (`choice.rs`, which numbers its
-//! own requests).
+//! shown range changes; when an account's calendar pass completes, or an account's calendar
+//! status goes away, or the counts of the changes waiting to be sent move, or this screen's save
+//! takes a queued change's place (which moves no count), or this screen's disable is answered,
+//! while the grid is shown (while it is hidden, each of these marks the reads stale, and the next
+//! showing reads); and on the first showing. One counter numbers these requests, and an answer to
+//! any but the newest request of its kind is dropped. The range never depends on the terminal
+//! size, so a resize reads no range. Each range read also reads the chosen event again
+//! (`choice.rs`, which numbers its own requests).
 
 use std::collections::BTreeMap;
 
@@ -75,8 +77,11 @@ pub(super) struct Reads {
     /// Each account's `passes_completed` as last seen; an account not seen yet counts 0.
     passes: BTreeMap<String, u64>,
     shown: bool,
-    /// The grid's reads are current. False until the first read, after a pass completes,
-    /// and whenever the grid goes: the next time it is up and shown, it reads.
+    /// The grid's reads are current. False until the first read, whenever the grid goes, and
+    /// after what makes them stale: a completed pass, a calendar status that went away, a move of
+    /// the counts of the changes waiting to be sent, this screen's save in a queued change's
+    /// place, and this screen's disable. The next time the grid is up and shown, it reads. A new
+    /// shown range is none of these: `range_moved` reads it.
     fresh: bool,
 }
 
@@ -105,7 +110,7 @@ impl CalendarScreen {
         }
     }
 
-    /// The calendar is shown: the first time, or after a pass completed or the grid came
+    /// The calendar is shown: the first time, or after its reads went stale or the grid came
     /// while it was hidden, it reads; a `calendar.writes` still owed (one that failed while it
     /// was hidden) is asked again.
     pub fn showing(&mut self) -> Vec<Effect> {
@@ -130,22 +135,35 @@ impl CalendarScreen {
         self.read_range()
     }
 
-    /// The statuses changed: a completed pass, or a change in the changes waiting to be sent
-    /// (`writes_changed`), re-reads now when shown, or marks the reads stale when hidden; both
-    /// at once read once. A change that brings the grid reads; one that takes it away marks
-    /// the reads stale.
+    /// The statuses changed, or this screen's save took a queued change's place: a completed
+    /// pass, a calendar status that went away (the calendar was turned off, here or elsewhere),
+    /// or a change in the changes waiting to be sent (`writes_changed`, which that save passes),
+    /// re-reads now when shown, or marks the reads stale when hidden; both at once read once. A
+    /// change that brings the grid reads; one that takes it away marks the reads stale.
     pub(super) fn passes_seen(&mut self, writes_changed: bool) -> Vec<Effect> {
         let mut rose = false;
         for account in &self.accounts {
-            if let Some(calendar) = calendar_of(&self.status, account) {
-                let now = calendar.passes_completed;
-                let before = self.reads.passes.insert(account.name.clone(), now);
-                rose |= before.unwrap_or(0) < now;
+            match calendar_of(&self.status, account) {
+                Some(calendar) => {
+                    let now = calendar.passes_completed;
+                    let before = self.reads.passes.insert(account.name.clone(), now);
+                    rose |= before.unwrap_or(0) < now;
+                }
+                // No calendar status now (turned off, or not up yet): read again once.
+                None => rose |= self.reads.passes.remove(&account.name).is_some(),
             }
         }
         if rose || writes_changed {
             self.reads.fresh = false;
         }
+        self.read_if_due()
+    }
+
+    /// This screen's disable was answered: the grid reads again now when shown, or its reads
+    /// go stale. The answer does not wait for a status without the calendar, which may never
+    /// come: an engine that fails to start again puts its status on the board without a push.
+    pub(super) fn calendar_turned_off(&mut self) -> Vec<Effect> {
+        self.reads.fresh = false;
         self.read_if_due()
     }
 

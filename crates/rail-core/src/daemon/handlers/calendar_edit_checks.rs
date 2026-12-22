@@ -94,6 +94,7 @@ pub(super) fn checked_create(
         scope: WriteScope::One,
         text: Some(request.text.clone()),
         changes: None,
+        zone: Some(zone.clone()),
     })?;
     Ok((draft, zone))
 }
@@ -148,6 +149,7 @@ pub(super) fn checked_update(
         scope: request.scope,
         text: None,
         changes: Some(changes.clone()),
+        zone: None,
     })?;
     Ok((changes, zone))
 }

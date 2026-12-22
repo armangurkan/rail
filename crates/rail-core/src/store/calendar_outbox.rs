@@ -21,6 +21,7 @@ pub use super::calendar_outbox_row::{
 };
 use super::invitations::record_answer;
 use super::outbox::{Failure, MAX_ATTEMPTS, json};
+use crate::calendar::change::CREATE_GONE;
 use crate::ops::{AnsweredBy, RowToken};
 
 /// Seconds in a day: `MAX_WRITE_AGE` is set, and named to the user, in days.
@@ -57,7 +58,9 @@ pub enum CalendarOutboxWrite {
     /// none, even when the answer then failed: a row still sending and naming no event takes it.
     /// In the next two writes, `doubt` says the try ended without Rail learning whether the
     /// provider made a new event: a create row is then marked in doubt (`landed`), at the
-    /// write's time. Nothing marks any other kind, and nothing clears the mark.
+    /// write's time. Nothing marks any other kind, and nothing clears the mark. A create that
+    /// fails with `CREATE_GONE` is marked `landed = 'gone'`: no later write turns that back to
+    /// `'maybe'`, and the row takes that error again whenever it moves to `failed`.
     Sent { id: i64, found: Option<String> },
     Fail {
         id: i64,
@@ -70,6 +73,15 @@ pub enum CalendarOutboxWrite {
         id: i64,
         found: Option<String>,
         doubt: bool,
+    },
+    /// A try that sent nothing (no write left Rail, or the provider refused it outright), of a
+    /// row claimed for the first time: its first claim goes, so the next try is not taken for a
+    /// repeat; then it fails with `failure` as `Fail` does, or, with none, goes back to pending
+    /// as `Release` does (the account needs a login). Nothing marks it in doubt.
+    Unclaimed {
+        id: i64,
+        failure: Option<Failure>,
+        found: Option<String>,
     },
     /// Every inflight row of the account back to pending (daemon start); a create goes in doubt.
     Recover { account_id: i64 },
@@ -167,9 +179,10 @@ pub(crate) fn enqueue(
 
 /// The columns an `UPDATE` sets to mark a new event in doubt, from parameter `?{n}`: the
 /// settle's time when its try left the event in doubt, else NULL. A create row takes
-/// `landed = 'maybe'` and that time; any other row, or a NULL, keeps both columns.
+/// `landed = 'maybe'` and that time, unless it is `'gone'` (`to_failed`); any other row, a
+/// `'gone'` one, or a NULL keeps both columns.
 fn doubt_columns(n: usize) -> String {
-    let marked = format!("?{n} IS NOT NULL AND kind = 'create'");
+    let marked = format!("?{n} IS NOT NULL AND kind = 'create' AND landed IS NOT 'gone'");
     format!(
         "landed = CASE WHEN {marked} THEN 'maybe' ELSE landed END,
          doubt_at = CASE WHEN {marked} THEN ?{n} ELSE doubt_at END"
@@ -219,9 +232,10 @@ fn next_due(
 }
 
 /// The account's next row to send (`next_due`), now inflight. Its first claim is recorded in
-/// `inflight_at`, which only a retry of a create clears; the row returned carries the value
-/// from before this claim, so the sender knows whether an earlier send may have reached the
-/// provider, and for a create whether the user retried it.
+/// `inflight_at`, which only a retry of a create, or a try that sent nothing (`Unclaimed`),
+/// clears; the row returned carries the value from before this claim, so the sender knows
+/// whether an earlier send may have reached the provider, and for a create whether the user
+/// retried it.
 ///
 /// A due row whose `expires_at` has come fails here, not sent again and with no attempt
 /// counted, and the claim goes on to the next: the sender never sees it. Its error says it was
@@ -369,8 +383,10 @@ fn fail(
 }
 
 /// Every move to `failed` comes here: the row takes `attempts` and `error`, and a create the
-/// doubt at `doubt_at` when given. Past `MAX_FAILED_WRITES` the account's oldest other failed
-/// rows go; the row that just failed stays, so the user always sees the latest failure.
+/// doubt at `doubt_at` when given. A create seen gone before (`landed = 'gone'`) takes
+/// `CREATE_GONE` in place of `error`: no retry sends it, and the words of any other failure say
+/// that one does. Past `MAX_FAILED_WRITES` the account's oldest other failed rows go; the row
+/// that just failed stays, so the user always sees the latest failure.
 fn to_failed(
     tx: &Transaction,
     row: &CalendarOutboxRow,
@@ -380,12 +396,21 @@ fn to_failed(
 ) -> Result<(), StoreError> {
     tx.execute(
         &format!(
-            "UPDATE calendar_outbox SET state = 'failed', attempts = ?2, last_error = ?3, {}
+            "UPDATE calendar_outbox SET state = 'failed', attempts = ?2,
+               last_error = CASE WHEN landed IS 'gone' THEN ?5 ELSE ?3 END, {}
              WHERE id = ?1",
             doubt_columns(4)
         ),
-        params![row.id, attempts, error, doubt_at],
+        params![row.id, attempts, error, doubt_at, CREATE_GONE],
     )?;
+    // A new event an earlier try made and the provider showed deleted or moved since:
+    // every later try looks again and sends nothing (`calendar_create_gone`).
+    if row.kind == CalendarOutboxKind::Create && error == CREATE_GONE {
+        tx.execute(
+            "UPDATE calendar_outbox SET landed = 'gone' WHERE id = ?1",
+            [row.id],
+        )?;
+    }
     let others_kept = i64::try_from(MAX_FAILED_WRITES.saturating_sub(1)).unwrap_or(i64::MAX);
     tx.execute(
         "DELETE FROM calendar_outbox WHERE id IN (
@@ -408,6 +433,27 @@ fn release(tx: &Transaction, id: i64, doubt_at: Option<i64>) -> Result<(), Store
         params![id, doubt_at],
     )?;
     Ok(())
+}
+
+/// `Unclaimed`: the event found is taken, the first claim goes, then the row fails as `fail`
+/// does with `failure`, or goes back to pending as `release` does.
+fn unclaimed(
+    tx: &Transaction,
+    id: i64,
+    failure: Option<&Failure>,
+    found: Option<&str>,
+) -> Result<CalendarOutboxOutcome, StoreError> {
+    take_found(tx, id, found)?;
+    tx.execute(
+        "UPDATE calendar_outbox SET inflight_at = NULL WHERE id = ?1 AND state = 'inflight'",
+        [id],
+    )?;
+    let Some(failure) = failure else {
+        release(tx, id, None)?;
+        return Ok(CalendarOutboxOutcome::Done);
+    };
+    let (gave_up, row) = fail(tx, id, failure, None)?;
+    Ok(CalendarOutboxOutcome::Failed { gave_up, row })
 }
 
 /// The restart rule: the account's inflight rows are sent again; their ids. Their first claim
@@ -521,6 +567,9 @@ pub(crate) fn outbox_write(
             take_found(tx, *id, found.as_deref())?;
             release(tx, *id, doubt.then_some(now))?;
             CalendarOutboxOutcome::Done
+        }
+        CalendarOutboxWrite::Unclaimed { id, failure, found } => {
+            unclaimed(tx, *id, failure.as_ref(), found.as_deref())?
         }
         CalendarOutboxWrite::Recover { account_id } => {
             CalendarOutboxOutcome::Recovered(recover(tx, *account_id, now)?)

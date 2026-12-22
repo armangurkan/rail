@@ -140,4 +140,8 @@ pub trait Provider: Send + Sync {
     fn calendar(&self) -> Option<std::sync::Arc<dyn calendar::CalendarProvider>> {
         None
     }
+    /// Drop the account's tokens held in memory, which its calendar shares, so the next
+    /// request reads the stored ones: a login just saved new tokens. A provider that holds
+    /// none does nothing.
+    async fn forget_tokens(&self) {}
 }

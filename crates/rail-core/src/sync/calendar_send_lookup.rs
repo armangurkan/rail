@@ -1,8 +1,10 @@
 //! The calendar task's lookups of a new event by its create key. A try of a create that ended
 //! without Rail learning the answer leaves the row in doubt: the event may exist. So a resend
 //! looks the key up first, a failure about to give up on a row in doubt looks once, and so does
-//! a create whose answer named no usable id or said the key was used. A found event settles the
-//! row as sent. A lookup counts no attempt of its own and sends nothing.
+//! a create whose answer said the key was used. A found event settles the row as sent; one
+//! deleted or moved since fails it, and no retry sends it again. A create whose answer named no
+//! usable id did make the event: the row is sent whatever its lookup finds, which only names the
+//! event. A lookup counts no attempt of its own and sends nothing.
 
 use super::calendar::CalendarTask;
 use super::calendar_send::{Called, Unsent};
@@ -14,13 +16,19 @@ use crate::provider::calendar::KeyLookup;
 use crate::store::calendar_outbox::CalendarOutboxRow;
 use crate::store::outbox::{Failure, MAX_ATTEMPTS};
 
+/// The row's error when the store could not say whether an earlier try saw its new event
+/// deleted or moved: nothing is sent, and the row backs off.
+const GONE_UNREAD: &str = "Rail could not read whether this new event was deleted, so it did \
+    not send it; it tries again later.";
+
 impl CalendarTask {
     /// Before a resend of `row`, which is in doubt: the lookup of `key`. A found event is sent
     /// with no post; one deleted since fails, still in doubt; a failed lookup is the refusal
     /// (the row backs off, or waits for a login), still in doubt. `None` when nothing was
-    /// found and the event goes again under the same key: always on Google, whose absence is
-    /// trusted, and on Microsoft 365 only when the user retried the row (its claim carries no
-    /// first claim); otherwise Microsoft 365's absence fails the row, still in doubt.
+    /// found, no earlier try saw the event gone, and the event goes again under the same key:
+    /// always on Google, whose absence is trusted, and on Microsoft 365 only when the user
+    /// retried the row (its claim carries no first claim); otherwise Microsoft 365's absence
+    /// fails the row, still in doubt.
     pub(super) async fn look_before_post(
         &self,
         row: &CalendarOutboxRow,
@@ -29,9 +37,25 @@ impl CalendarTask {
         match self.look_up(row, key).await {
             Ok(KeyLookup::Live(id)) => Some(went(Some(id))),
             Ok(KeyLookup::Gone) => Some(in_doubt(ProviderError::permanent(CREATE_GONE))),
-            Ok(KeyLookup::Absent) if self.trusts_absence(row) => None,
-            Ok(KeyLookup::Absent) => Some(in_doubt(ProviderError::permanent(NOT_RESENT))),
+            Ok(KeyLookup::Absent) => self.after_absent(row).await,
             Err(error) => Some(refused(error)),
+        }
+    }
+
+    /// After a lookup found no event under `row`'s key: `None` (post it again) when no earlier
+    /// try saw the event deleted or moved and absence is trusted (`trusts_absence`); the gone
+    /// words when one did; `NOT_RESENT` otherwise. A failed read of the row posts nothing and
+    /// tries again later.
+    async fn after_absent(&self, row: &CalendarOutboxRow) -> Option<Called> {
+        let id = row.id;
+        match self.read(move |store| store.calendar_create_gone(id)).await {
+            Ok(true) => Some(in_doubt(ProviderError::permanent(CREATE_GONE))),
+            Ok(false) if self.trusts_absence(row) => None,
+            Ok(false) => Some(in_doubt(ProviderError::permanent(NOT_RESENT))),
+            Err(error) => {
+                tracing::warn!(account = %self.parts.name, row = row.id, code = %error.code(), error = %error.message(), "could not read whether a new event was seen gone");
+                Some(refused(ProviderError::transient(GONE_UNREAD)))
+            }
         }
     }
 
@@ -73,7 +97,8 @@ impl CalendarTask {
 
     /// `called` as it settles `row`, unless it would fail a create in doubt (one that was, or
     /// that this try leaves so) and no lookup ran in this send (`looked`): then one lookup
-    /// first, and a found event is sent instead.
+    /// first, and a found event is sent instead. One deleted or moved since fails with the gone
+    /// words, which keep a later retry from sending it again.
     pub(super) async fn before_failing(
         &self,
         row: &CalendarOutboxRow,
@@ -86,7 +111,8 @@ impl CalendarTask {
         }
         match self.look_up(row, key).await {
             Ok(KeyLookup::Live(id)) => went(Some(id)),
-            Ok(KeyLookup::Gone | KeyLookup::Absent) | Err(_) => called,
+            Ok(KeyLookup::Gone) => in_doubt(ProviderError::permanent(CREATE_GONE)),
+            Ok(KeyLookup::Absent) | Err(_) => called,
         }
     }
 
@@ -95,7 +121,7 @@ impl CalendarTask {
     fn fails_in_doubt(&self, row: &CalendarOutboxRow, called: &Called) -> bool {
         let (error, doubt) = match &called.result {
             Err(Unsent::InDoubt(error)) => (error, true),
-            Err(Unsent::Refused(error)) => (error, row.in_doubt),
+            Err(Unsent::Refused(error) | Unsent::NotSent(error)) => (error, row.in_doubt),
             Ok(_) | Err(Unsent::Unsendable(_) | Unsent::Conflicted(_)) => return false,
         };
         let last = row.attempts.saturating_add(1) >= MAX_ATTEMPTS;

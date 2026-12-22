@@ -172,6 +172,26 @@ impl Store {
         let mut rows = stmt.query_map([event_id], |r| r.get::<_, Option<String>>(0))?;
         Ok(rows.next().transpose()?.flatten())
     }
+
+    /// The event a new event made under the id `remote` became in calendar `calendar_id`: the
+    /// event with that id, else the first stored occurrence of the series with that id, as
+    /// `holds_event` judges what a create became; `None` when the calendar holds neither.
+    ///
+    /// # Errors
+    /// The store could not be read.
+    pub fn event_made_under(
+        &self,
+        calendar_id: i64,
+        remote: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        let sql = "SELECT id FROM events
+                   WHERE calendar_id = ?1 AND (remote_id = ?2 OR series_remote = ?2)
+                   ORDER BY remote_id = ?2 DESC, id LIMIT 1";
+        Ok(self
+            .conn
+            .query_row(sql, params![calendar_id, remote], |r| r.get(0))
+            .optional()?)
+    }
 }
 
 /// The attendees of stored event `event_id`, in the order the provider listed them.

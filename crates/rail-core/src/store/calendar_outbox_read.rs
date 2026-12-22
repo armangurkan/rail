@@ -69,4 +69,17 @@ impl Store {
         let rows = statement.query_map(params_from_iter(account_ids), read_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// Whether row `id` is a new event an earlier try made and the provider showed deleted
+    /// or moved since (`landed = 'gone'`). False for any other row, or none.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn calendar_create_gone(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM calendar_outbox WHERE id = ?1 AND landed = 'gone')",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
 }

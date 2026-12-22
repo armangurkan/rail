@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use rail_core::daemon::MAX_FRAME_BYTES;
 use rail_core::paths::create_private_dir;
 
 use crate::tui::open::{older_than, sweep_dir};
@@ -14,6 +15,15 @@ use crate::tui::open::{older_than, sweep_dir};
 /// the editor is open leaves titles, guests and a description in the cache; an edit keeps no
 /// stored base to compare a leftover with, so it is dropped rather than recovered.
 pub const EVENT_FILE_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What Rail says of an event file longer than `MAX_FRAME_BYTES`, which no request can carry, in
+/// both front ends: the command line's mistake and the calendar screen's box.
+#[must_use]
+pub fn too_long() -> String {
+    let kib = MAX_FRAME_BYTES / 1024;
+    format!("the event file is longer than {kib} KiB")
+}
+
 /// The extension that lets an editor treat the file as plain text.
 const EXTENSION: &str = "txt";
 

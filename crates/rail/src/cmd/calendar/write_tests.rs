@@ -62,6 +62,7 @@ pub(crate) fn change(
         scope,
         text,
         changes,
+        zone: None,
     };
     serde_json::to_value(answer).unwrap()
 }
@@ -111,6 +112,40 @@ async fn edit_change_of_a_waiting_new_event_opens_its_text_and_takes_its_place()
     assert_eq!(ran.left, Some(0));
 }
 
+/// A waiting new event queued in New York opens in the session's zone (Los Angeles) at the
+/// same instants, so a save that changes only its title keeps them.
+#[tokio::test]
+async fn edit_change_of_a_new_event_queued_in_another_zone_keeps_its_instants() {
+    let mut answer = change(WriteKind::Create, None, Some(LUNCH), None);
+    answer["zone"] = json!("America/New_York");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]))
+        .then("calendar.create", queued(16));
+    let mut opened = String::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        opened = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, opened.replace("Title: Lunch", "Title: Lunch at noon")).unwrap();
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "y\n", &mut editor).await;
+
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert_eq!(
+        daemon.request("calendar.create")["draft"]["times"]["starts_at"].as_i64(),
+        Some(1_894_035_600)
+    );
+    assert!(
+        opened.contains("Start: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n"),
+        "{opened}"
+    );
+}
+
 #[tokio::test]
 async fn edit_change_of_a_new_event_left_as_it_was_saves_nothing() {
     let daemon = Scripted::default()
@@ -130,6 +165,81 @@ async fn edit_change_of_a_new_event_left_as_it_was_saves_nothing() {
     assert_eq!(
         (ran.out.as_str(), ran.err.as_str()),
         ("", &*format!("{UNCHANGED}\n"))
+    );
+}
+
+/// A waiting new event queued in New York opens moved to the session's zone; left as it
+/// opened, it saves nothing, as one queued in this zone does.
+#[tokio::test]
+async fn edit_change_of_a_new_event_from_another_zone_left_as_it_opened_saves_nothing() {
+    let mut answer = change(WriteKind::Create, None, Some(LUNCH), None);
+    answer["zone"] = json!("America/New_York");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]));
+    let mut opened = String::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        opened = std::fs::read_to_string(path).unwrap();
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "", &mut editor).await;
+
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert!(opened.contains("Start: 2030-01-07 09:00\n"), "{opened}");
+    assert_eq!(
+        (ran.out.as_str(), ran.err.as_str()),
+        ("", &*format!("{UNCHANGED}\n"))
+    );
+    let asked = ["calendar.writes", "calendar.change", "calendar.list"];
+    assert_eq!(daemon.asked(), asked);
+}
+
+/// A waiting new event that repeats, queued in Tokyo, opens as it was saved: its days are counted
+/// in Tokyo, where Monday 08:00 is still Sunday in the session's zone. The review names the zone
+/// before the guests, and a save that changes only the title sends the same series.
+#[tokio::test]
+async fn edit_change_of_a_repeating_event_from_another_zone_keeps_its_zone_and_names_it() {
+    let standup = "Title: Standup\nStart: 2030-01-07 08:00\nEnd: 2030-01-07 08:30\n\
+        Guests: sam@example.com\nRepeat: weekdays until 2030-03-29\n";
+    let mut answer = change(WriteKind::Create, None, Some(standup), None);
+    answer["zone"] = json!("Asia/Tokyo");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]))
+        .then("calendar.create", queued(16));
+    let mut opened = Vec::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("Title: Standup", "Title: Daily")).unwrap();
+        opened.push(text);
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "y\n", &mut editor).await;
+
+    assert_eq!(opened, [standup]);
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let notes = "\n\nThe times are in Asia/Tokyo, the time zone this event was saved in.\n\
+        Saving emails an invitation to 1 guest.\n";
+    assert!(ran.out.contains(notes), "{}", ran.out);
+    let sent = daemon.request("calendar.create");
+    assert_eq!(sent["zone"], json!("Asia/Tokyo"));
+    assert_eq!(
+        sent["draft"]["times"]["starts_at"].as_i64(),
+        Some(1_893_970_800)
+    );
+    assert_eq!(
+        sent["draft"]["repeat"],
+        json!({"every": "weekdays", "end": {"kind": "until", "date": "2030-03-29"}})
     );
 }
 

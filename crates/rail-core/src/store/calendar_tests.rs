@@ -516,3 +516,206 @@ fn forget_deletes_only_that_accounts_calendars_events_and_attendees() {
     let accounts = count_of(&store, "SELECT count(*) FROM accounts WHERE id = ?1", 1);
     assert_eq!(accounts, 1, "the account itself stays");
 }
+
+/// A calendar that left its account's list takes its id with it: a calendar stored later, on
+/// any account, gets another one, so a front end still holding the old id names no calendar.
+#[test]
+fn a_removed_calendars_id_is_never_given_to_a_later_calendar() {
+    let mut store = store_with_two_accounts();
+    let first = write_calendars(&mut store, 1, vec![calendar("primary", "Work")]);
+    write_calendars(&mut store, 1, Vec::new());
+
+    let later = write_calendars(&mut store, 2, vec![calendar("calendar", "Home")]);
+
+    assert_ne!(
+        later, first,
+        "a removed calendar's id names no later calendar"
+    );
+}
+
+/// Every pass writes the account's whole list again. A calendar already stored is updated in
+/// place and takes no id, so a calendar new to the list gets the next one.
+#[test]
+fn a_calendar_list_written_twice_takes_no_id_and_a_new_calendar_gets_the_next_one() {
+    let mut store = store_with_two_accounts();
+    let list = || vec![calendar("primary", "Work"), calendar("team", "Team")];
+    let first = write_calendars(&mut store, 1, list());
+
+    let again = write_calendars(&mut store, 1, list());
+    let mut longer = list();
+    longer.push(calendar("other", "Other"));
+    let third = write_calendars(&mut store, 1, longer);
+
+    assert_eq!(again, first);
+    assert_eq!(third[2], first[1] + 1, "a rewritten list takes no id");
+}
+
+/// A version-16 store at `path` with account 1's calendars `primary` (1) and `team` (2, it can
+/// meet), the stand-up in `team`, and a note on the stand-up.
+fn seed_version_sixteen(path: &std::path::Path) {
+    let store = Store::open_at_version(path, 16).unwrap();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO accounts (name, kind, address) VALUES ('work', 'gmail', 'w@example.com');
+             INSERT INTO calendars (account_id, remote_id, name) VALUES (1, 'primary', 'Work');
+             INSERT INTO calendars (account_id, remote_id, name, can_meet)
+               VALUES (1, 'team', 'Team', 1);
+             INSERT INTO events (calendar_id, remote_id, summary, all_day, starts_at, ends_at,
+               status, my_response)
+               VALUES (2, 'standup', 'Standup', 0, 10, 20, 'confirmed', 'organizer');
+             INSERT INTO event_notes (account_id, calendar_remote, event_remote, summary,
+               all_day, starts_at, body, updated_at)
+               VALUES (1, 'team', 'standup', 'Standup', 0, 10, 'Bring the numbers', 5);",
+        )
+        .unwrap();
+}
+
+/// Migration 17 rebuilds `calendars` with AUTOINCREMENT (split storage absent): each calendar
+/// keeps its id and its events, the note still follows its event through the trigger made
+/// again, a deleted calendar still takes its events, and the next calendar gets a new id.
+#[test]
+fn migration_seventeen_keeps_each_calendar_its_events_and_its_notes_and_reuses_no_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.db");
+    seed_version_sixteen(&path);
+
+    let store = Store::open(&path).unwrap();
+
+    let conn = store.conn();
+    let int = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let text = |sql: &str| -> String { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(store.schema_version().unwrap(), migrations::LATEST_VERSION);
+    let rows = store.calendars(1).unwrap();
+    let kept: Vec<_> = (rows.iter())
+        .map(|c| (c.id, c.remote_id.as_str(), c.name.as_str(), c.can_meet))
+        .collect();
+    let expected = [
+        (1, "primary", "Work", None),
+        (2, "team", "Team", Some(true)),
+    ];
+    assert_eq!(kept, expected);
+    assert_eq!(events_in(&store, 2), 1);
+    let table = text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendars'");
+    assert!(table.contains("AUTOINCREMENT"), "{table}");
+    assert_eq!(int("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+    let retitle = "UPDATE events SET summary = 'Stand-up' WHERE remote_id = 'standup'";
+    conn.execute(retitle, []).unwrap();
+    let note = text("SELECT summary FROM event_notes WHERE event_remote = 'standup'");
+    assert_eq!(
+        note, "Stand-up",
+        "the trigger made again reads the rebuilt table"
+    );
+    conn.execute("DELETE FROM calendars WHERE id = 2", [])
+        .unwrap();
+    assert_eq!(events_in(&store, 2), 0, "the cascade holds");
+    let next = int("INSERT INTO calendars (account_id, remote_id, name)
+                    VALUES (1, 'other', 'Other') RETURNING id");
+    assert_eq!(next, 3, "the deleted calendar's id is not given out again");
+}
+
+/// A calendar the store already has is written through the update. When the store refuses
+/// that update, the write fails with the refusal, not with the error of an insert tried in its
+/// place.
+#[test]
+fn a_refused_calendar_update_fails_the_write_with_its_own_error() {
+    let mut store = store_with_two_accounts();
+    let list = || vec![calendar("primary", "Work")];
+    write_calendars(&mut store, 1, list());
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON main.calendars
+             BEGIN SELECT RAISE(ABORT, 'refused update'); END;",
+        )
+        .unwrap();
+
+    let write = CalendarWrite::Calendars {
+        account_id: 1,
+        calendars: list(),
+    };
+    let error = store.calendar_write(&write, NOW).unwrap_err();
+
+    assert!(error.to_string().contains("refused update"), "{error}");
+}
+
+/// Version-16 calendars on both accounts, with gaps in the ids: account 1's `primary` (3) and
+/// account 2's `calendar` (9) have every column set, each to other values, and account 1's
+/// `team` (7) has every default.
+const EVERY_CALENDAR_COLUMN: &str = "
+    INSERT INTO accounts (name, kind, address) VALUES ('work', 'gmail', 'w@example.com');
+    INSERT INTO accounts (name, kind, address) VALUES ('home', 'm365', 'h@example.com');
+    INSERT INTO calendars (id, account_id, remote_id, name, color, is_primary, can_write,
+        selected, time_zone, window_start, window_end, synced_at, can_meet)
+      VALUES (3, 1, 'primary', 'Work', '#336699', 1, 0, 0, 'Europe/Berlin', 100, 200, 150, 1),
+             (9, 2, 'calendar', 'Home', '#993366', 0, 1, 1, 'America/New_York', 300, 400,
+              350, 0);
+    INSERT INTO calendars (id, account_id, remote_id, name) VALUES (7, 1, 'team', 'Team');";
+
+/// The calendars `EVERY_CALENDAR_COLUMN` stores, as `Store::calendars` reads them.
+fn every_calendar_column() -> [CalendarRow; 3] {
+    let work = CalendarRow {
+        id: 3,
+        account_id: 1,
+        remote_id: "primary".into(),
+        name: "Work".into(),
+        color: Some("#336699".into()),
+        is_primary: true,
+        can_write: false,
+        can_meet: Some(true),
+        selected: false,
+        time_zone: Some("Europe/Berlin".into()),
+        window_start: Some(100),
+        window_end: Some(200),
+        synced_at: Some(150),
+    };
+    let team = CalendarRow {
+        id: 7,
+        account_id: 1,
+        remote_id: "team".into(),
+        name: "Team".into(),
+        color: None,
+        is_primary: false,
+        can_write: false,
+        can_meet: None,
+        selected: true,
+        time_zone: None,
+        window_start: None,
+        window_end: None,
+        synced_at: None,
+    };
+    let home = CalendarRow {
+        id: 9,
+        account_id: 2,
+        remote_id: "calendar".into(),
+        name: "Home".into(),
+        color: Some("#993366".into()),
+        is_primary: false,
+        can_write: true,
+        can_meet: Some(false),
+        selected: true,
+        time_zone: Some("America/New_York".into()),
+        window_start: Some(300),
+        window_end: Some(400),
+        synced_at: Some(350),
+    };
+    [work, team, home]
+}
+
+/// Migration 17 copies every column of every calendar, on every account, with its id: a
+/// rebuilt table that lost or changed a column would change what a calendar shows and allows.
+#[test]
+fn migration_seventeen_copies_every_column_of_every_accounts_calendars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.db");
+    let old = Store::open_at_version(&path, 16).unwrap();
+    old.conn().execute_batch(EVERY_CALENDAR_COLUMN).unwrap();
+    drop(old);
+
+    let store = Store::open(&path).unwrap();
+
+    let [work, team, home] = every_calendar_column();
+    assert_eq!(store.schema_version().unwrap(), migrations::LATEST_VERSION);
+    assert_eq!(store.calendars(1).unwrap(), [work, team]);
+    assert_eq!(store.calendars(2).unwrap(), [home]);
+}

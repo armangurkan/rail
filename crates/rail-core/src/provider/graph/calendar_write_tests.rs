@@ -13,6 +13,7 @@ use super::fixtures::{ROOT, api_at};
 use crate::calendar::change::ChangeScope;
 use crate::calendar::model::Answer;
 use crate::provider::ProviderError;
+use crate::provider::calendar::Reached;
 use crate::provider::calendar::{CalendarProvider, EventTarget};
 use crate::provider::http::Dialect;
 
@@ -439,4 +440,100 @@ async fn another_answer_that_may_be_a_repeat_and_finds_the_event_gone_is_not_fou
         assert_eq!(sent, Err(ProviderError::NotFound), "{answer:?}");
         assert_eq!(seen(&server).await, [read_of(EVENT)], "{answer:?}");
     }
+}
+
+#[tokio::test]
+async fn a_read_that_fails_reports_that_nothing_reached_graph() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(StatusCode::SERVICE_UNAVAILABLE))
+        .mount(&server)
+        .await;
+
+    let sent = writer_at(&server)
+        .respond_reached(
+            &target(EVENT),
+            Answer::Accepted,
+            Some("running late"),
+            true,
+            false,
+        )
+        .await;
+
+    assert!(
+        matches!(
+            sent,
+            Err((ProviderError::Transient { .. }, Reached::Nothing))
+        ),
+        "{sent:?}"
+    );
+    let methods: Vec<String> = seen(&server).await.into_iter().map(|s| s.method).collect();
+    assert!(!methods.is_empty(), "the read was tried");
+    assert!(
+        methods.iter().all(|m| m == "GET"),
+        "nothing posted: {methods:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_post_that_fails_may_have_reached_graph() {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let server = fake(EVENT, has("notResponded", Some(true)), unavailable).await;
+
+    let sent = writer_at(&server)
+        .respond_reached(
+            &target(EVENT),
+            Answer::Accepted,
+            Some("running late"),
+            true,
+            false,
+        )
+        .await;
+
+    assert!(
+        matches!(sent, Err((ProviderError::Transient { .. }, Reached::Maybe))),
+        "{sent:?}"
+    );
+}
+
+/// A post Graph refuses outright leaves nothing there.
+#[tokio::test]
+async fn a_post_graph_refuses_outright_reports_that_nothing_reached_it() {
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::GONE,
+    ] {
+        let reached = reached_by_a_post_answered(status).await;
+        assert_eq!(reached, Reached::Nothing, "{status}");
+    }
+}
+
+/// A busy, failed or conflicting answer does not say whether Graph took the post.
+#[tokio::test]
+async fn a_post_graph_answers_busy_or_in_conflict_may_have_reached_it() {
+    for status in [
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::CONFLICT,
+        StatusCode::PRECONDITION_FAILED,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+    ] {
+        let reached = reached_by_a_post_answered(status).await;
+        assert_eq!(reached, Reached::Maybe, "{status}");
+    }
+}
+
+/// What `respond_reached` says of an accept with a note whose post Graph answers with `status`.
+async fn reached_by_a_post_answered(status: StatusCode) -> Reached {
+    let server = fake(EVENT, has("notResponded", Some(true)), status).await;
+    let note = Some("running late");
+    let sent = writer_at(&server)
+        .respond_reached(&target(EVENT), Answer::Accepted, note, true, false)
+        .await;
+    let posted = seen(&server).await.iter().any(|s| s.method == "POST");
+    assert!(posted, "{status}: the answer was posted");
+    sent.expect_err("a refused post is an error").1
 }

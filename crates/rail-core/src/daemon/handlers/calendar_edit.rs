@@ -4,12 +4,14 @@
 //! request is judged in one order, against the store as a read shows it, so a hand-written
 //! request meets the refusals the front ends give: the tokens, a token already queued (which
 //! answers its row before anything else is looked at), what the account can see (`targets`),
-//! then `calendar_edit_checks`. No MCP tool reaches them.
+//! then `calendar_edit_checks`. No MCP tool reaches them. A plan and its queue write run under
+//! the shared `calendar_gate`, which `calendar.disable` takes alone while it turns the
+//! calendar off.
 
 mod rows;
 mod targets;
 
-use rows::{change_row, new_event, update_row};
+use rows::{change_row, made_before, new_event, update_row};
 use targets::{edited, new_in, row_calendar, visible_row};
 
 use super::calendar_edit_checks::{checked_create, checked_delete, checked_update, taken};
@@ -37,6 +39,7 @@ pub(super) async fn create(
     checked_tokens(&request.client_token, request.replaces.as_ref())?;
     // The writer opens (and migrates) the store before the reader does.
     call.ctx.sync.writer(&call.ctx).await?;
+    let _planning = call.ctx.calendar_gate.read().await;
     let paths = call.ctx.paths.clone();
     let now = unix_now();
     let planned = call
@@ -53,6 +56,7 @@ pub(super) async fn delete(
     checked_tokens(&request.client_token, None)?;
     checked_event(request.event)?;
     call.ctx.sync.writer(&call.ctx).await?;
+    let _planning = call.ctx.calendar_gate.read().await;
     let paths = call.ctx.paths.clone();
     let now = unix_now();
     let planned = call
@@ -69,6 +73,7 @@ pub(super) async fn update(
     checked_tokens(&request.client_token, request.replaces.as_ref())?;
     checked_event(request.event)?;
     call.ctx.sync.writer(&call.ctx).await?;
+    let _planning = call.ctx.calendar_gate.read().await;
     let paths = call.ctx.paths.clone();
     let now = unix_now();
     let planned = call
@@ -92,7 +97,8 @@ pub(super) async fn change(
 
 /// What a write queues.
 enum Planned {
-    /// A row is already queued with the request's token: its answer.
+    /// A row is already queued with the request's token, or sync stored the event the
+    /// request's first try made (`made_before`): the answer.
     Known(RowToken),
     /// `new`, in place of the row `replaces` names when given, for an account of `kind`.
     Queue {
@@ -112,6 +118,13 @@ fn plan_create(
         return Ok(known);
     }
     let target = new_in(&config, &store, request.calendar, request.replaces.as_ref())?;
+    if let Some(event) = made_before(&store, &target, request)? {
+        let client_token = request.client_token.clone();
+        return Ok(Planned::Known(RowToken {
+            row: event,
+            client_token,
+        }));
+    }
     let (draft, zone) = checked_create(&target, request)?;
     let new = new_event(&target, (draft, zone), request, now);
     Ok(Planned::Queue {
@@ -168,10 +181,12 @@ fn given_back(paths: &Paths, token: &RowToken) -> Result<CalendarChangeResponse,
     let (row, account) = visible_row(&config, &store, token)?;
     let calendar = row_calendar(&store, &row)?;
     taken(&row, EditBy::Change, account)?;
-    let (text, changes) = match &row.change {
-        Some(CalendarChange::Create { text, .. }) => (Some(text.clone()), None),
-        Some(CalendarChange::Update { changes, .. }) => (None, Some(changes.clone())),
-        Some(CalendarChange::Respond { .. } | CalendarChange::Delete) | None => (None, None),
+    let (text, changes, zone) = match &row.change {
+        Some(CalendarChange::Create { text, zone, .. }) => {
+            (Some(text.clone()), None, Some(zone.clone()))
+        }
+        Some(CalendarChange::Update { changes, .. }) => (None, Some(changes.clone()), None),
+        Some(CalendarChange::Respond { .. } | CalendarChange::Delete) | None => (None, None, None),
     };
     Ok(CalendarChangeResponse {
         kind: row.kind.into(),
@@ -181,6 +196,7 @@ fn given_back(paths: &Paths, token: &RowToken) -> Result<CalendarChangeResponse,
         scope: row.scope.into(),
         text,
         changes,
+        zone,
     })
 }
 
@@ -195,6 +211,8 @@ async fn queue(call: &Call, planned: Planned) -> Result<CalendarWriteResponse, O
             kind,
         } => (new, replaces, kind),
     };
+    #[cfg(any(test, feature = "test-gates"))]
+    call.ctx.queue_gate.pass().await;
     let client_token = new.client_token.clone();
     let row = match replaces {
         None => enqueued(call, new).await?,

@@ -74,6 +74,7 @@ impl CalendarScreen {
                         dropped => format!("Calendar off for {label}; {}", dropped_line(dropped)),
                     };
                     self.status.notify(text, self.tick);
+                    return self.calendar_turned_off();
                 }
                 Err(error) => self.failed(&error),
             },

@@ -78,8 +78,8 @@ pub struct EventReview {
 }
 
 impl EventReview {
-    /// A box over a new event's `rows` with `note` below them, both plain text.
-    pub fn new(rows: Vec<String>, note: Option<String>, icons: Icons) -> Self {
+    /// A box over a new event's `rows` with `notes` below them, all plain text.
+    pub fn new(rows: Vec<String>, notes: impl IntoIterator<Item = String>, icons: Icons) -> Self {
         let rows = rows.into_iter().map(|text| ReviewRow {
             text,
             muted: String::new(),
@@ -87,7 +87,7 @@ impl EventReview {
         Self {
             form: Form::New,
             rows: rows.collect(),
-            notes: note.into_iter().collect(),
+            notes: notes.into_iter().collect(),
             error: None,
             asking: false,
             saving: false,

@@ -1,6 +1,8 @@
 //! The doubt on a new event: a try that ended without Rail learning the provider's answer
 //! marks a create row `landed = 'maybe'` with the time it ended, a restart marks a create it
-//! finds sending, and nothing clears the mark. Refusals, releases for a login and expiry keep
+//! finds sending, and nothing clears the mark. A create that fails because the event an
+//! earlier try made was deleted or moved since (`CREATE_GONE`) is marked `'gone'`, and no later
+//! write turns that back to `'maybe'`. Refusals, releases for a login and expiry keep
 //! the value the row had; a retry keeps it and clears the create's first claim. Other kinds
 //! are never marked.
 
@@ -11,6 +13,7 @@ use super::calendar_outbox_claim_tests::{answer, claimed_id, column, enqueue, wr
 use super::calendar_outbox_event_tests::{create, draft, half_hour, key, retitled, update};
 use super::calendar_tests::NOW;
 use super::outbox::{Failure, MAX_ATTEMPTS};
+use crate::calendar::change::CREATE_GONE;
 use crate::calendar::change::ChangeScope;
 
 /// Seven days, in seconds: past it a queued change expires.
@@ -407,5 +410,80 @@ fn debug_of_a_create_and_its_row_shows_the_key_and_the_doubt() {
     let key_one = format!("create_key: Some(\"{}\")", key(1));
     for said in [key_two.as_str(), key_one.as_str(), "in_doubt: true"] {
         assert!(shown.contains(said), "{said} in {shown}");
+    }
+}
+
+/// A create that failed because the event it made was deleted or moved keeps `landed = 'gone'`
+/// through a retry, its claim and a restart: no later write turns it back to `'maybe'`.
+#[test]
+fn a_create_failed_gone_stays_gone_through_its_retry_and_a_restart() {
+    let (mut store, id) = queued_create();
+    claimed(&mut store, id, NOW);
+
+    fail(
+        &mut store,
+        id,
+        Failure::Permanent(CREATE_GONE.into()),
+        true,
+        SETTLED,
+    );
+
+    assert_eq!(landed(&store, id).as_deref(), Some("gone"));
+    assert!(store.calendar_create_gone(id).unwrap());
+    let again = CalendarOutboxWrite::Retry {
+        id,
+        client_token: "t1".into(),
+    };
+    write(&mut store, again, SETTLED);
+    claimed(&mut store, id, SETTLED);
+    write(
+        &mut store,
+        CalendarOutboxWrite::Recover { account_id: 1 },
+        SETTLED + MINUTE,
+    );
+    assert_eq!(landed(&store, id).as_deref(), Some("gone"));
+}
+
+fn refused_again(store: &mut Store, id: i64) {
+    claimed(store, id, SETTLED);
+    fail(store, id, refused(), false, SETTLED);
+}
+
+fn given_up(store: &mut Store, id: i64) {
+    one_attempt_left(store, id);
+    claimed(store, id, SETTLED);
+    fail(store, id, busy(SETTLED + MINUTE), false, SETTLED);
+}
+
+fn expired(store: &mut Store, _: i64) {
+    assert_eq!(claimed_id(store, SETTLED + WEEK), None, "it expires");
+}
+
+/// No retry sends a new event again that was seen deleted or moved. So the row says that however
+/// it fails later: the words of the later failure would promise that a retry sends it.
+#[test]
+fn a_gone_create_that_fails_again_keeps_the_gone_words() {
+    type FailsAgain = fn(&mut Store, i64);
+    let ways: [(&str, FailsAgain); 3] = [
+        ("refused again", refused_again),
+        ("given up", given_up),
+        ("expired", expired),
+    ];
+    for (how, fails_again) in ways {
+        let (mut store, id) = queued_create();
+        claimed(&mut store, id, NOW);
+        let gone = Failure::Permanent(CREATE_GONE.into());
+        fail(&mut store, id, gone, true, SETTLED);
+        let retry = CalendarOutboxWrite::Retry {
+            id,
+            client_token: "t1".into(),
+        };
+        write(&mut store, retry, SETTLED);
+
+        fails_again(&mut store, id);
+
+        let last_error = column::<String>(&store, id, "last_error");
+        assert_eq!(column::<String>(&store, id, "state"), "failed", "{how}");
+        assert_eq!(last_error, CREATE_GONE, "{how}");
     }
 }

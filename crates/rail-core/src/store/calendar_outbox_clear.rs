@@ -148,9 +148,9 @@ fn changes_shown(stored: &EventDetailRow, attendees: &[Attendee], changes: &Even
     fields && guests
 }
 
-/// Delete the sent rows of the account's calendars that `kept` does not name, before those
-/// calendars go: no re-read of a removed calendar will clear them. Unsent rows stay for the
-/// sender, which fails them when the provider no longer has the calendar.
+/// Delete the sent rows of the account whose calendar `kept` does not name: no re-read will
+/// clear them, whether the calendar left now or before the row was sent. Unsent rows stay for
+/// the sender.
 pub(crate) fn clear_removed(
     tx: &Transaction,
     account_id: i64,
@@ -158,9 +158,9 @@ pub(crate) fn clear_removed(
 ) -> Result<(), StoreError> {
     tx.execute(
         "DELETE FROM calendar_outbox
-         WHERE account_id = ?1 AND state = 'sent' AND calendar_remote IN (
+         WHERE account_id = ?1 AND state = 'sent' AND calendar_remote NOT IN (
            SELECT remote_id FROM calendars
-           WHERE account_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2)))",
+           WHERE account_id = ?1 AND id IN (SELECT value FROM json_each(?2)))",
         params![account_id, json(&kept)],
     )?;
     Ok(())

@@ -12,6 +12,7 @@ use rail_core::ops::{
     TextChange, TimesChange,
 };
 
+use super::FileContext;
 use super::guests::quoted;
 use super::values::{REPEAT_WORDS, file_times};
 
@@ -56,10 +57,22 @@ pub fn create_rows(calendar: &str, draft: &EventDraft, zone: &str) -> Vec<String
     rows
 }
 
+/// The notes under a new event's rows: the zone its times are in, from its file's `context`,
+/// when that is not the reader's `own_zone`, then the invitations that saving it sends.
+#[must_use]
+pub fn create_notes(draft: &EventDraft, context: &FileContext, own_zone: &str) -> Vec<String> {
+    let zone = &context.zone;
+    let elsewhere = matches!(draft.times, EventTimes::Timed { .. }) && zone != own_zone;
+    let named = elsewhere
+        .then(|| format!("The times are in {zone}, the time zone this event was saved in."));
+    let invited = create_note(draft, &context.own_address);
+    named.into_iter().chain(invited).collect()
+}
+
 /// "Saving emails an invitation to N guests.", counting the guests and optional guests but
 /// rooms and the account's own address `own`; `None` when there are none.
 #[must_use]
-pub fn create_note(draft: &EventDraft, own: &str) -> Option<String> {
+pub(super) fn create_note(draft: &EventDraft, own: &str) -> Option<String> {
     let entries = (draft.guests.iter()).map(|guest| (guest.address.as_str(), guest.role));
     let guests = counted(guest_count(entries, own), "guest", "guests")?;
     Some(format!("Saving emails an invitation to {guests}."))

@@ -139,9 +139,10 @@ pub struct CalendarOutboxRow {
     pub not_before: i64,
     pub expires_at: i64,
     pub attempts: u32,
-    /// When the row was first claimed. Set means an earlier send may have reached the
-    /// provider, so the sender checks before it sends again. In a `Claimed` row it is the
-    /// value from before that claim.
+    /// When the row was first claimed by a try that may have reached the provider. Set means
+    /// an earlier send may have reached the provider, so the sender checks before it sends
+    /// again; a try that sent nothing leaves it unset (`Unclaimed`). In a `Claimed` row it is
+    /// the value from before that claim.
     pub inflight_at: Option<i64>,
     pub sent_at: Option<i64>,
     /// Re-reads of its calendar since the row was sent.

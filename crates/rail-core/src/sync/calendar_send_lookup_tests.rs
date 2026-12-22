@@ -2,13 +2,16 @@
 //! one looks it up by its create key first, and so does a failure about to give up on it. A
 //! found event settles the row as sent. Google's absence is trusted and the event is posted
 //! again under the same key; Microsoft 365's is not, so it is posted again only after the user
-//! retries it.
+//! retries it. A new event an earlier try made and the provider showed deleted or moved since
+//! (`CREATE_GONE`) is never posted again, even when a later lookup finds nothing; that mark is
+//! its row's own, so other new events in doubt still go again.
 
 use super::calendar_send_event_tests::{
     ZONE, draft, google_create, graph_create, key, send_due, set_attempts,
 };
 use super::calendar_send_tests::{HOUR, PRIMARY, Rig, Watch};
 use super::calendar_tests::NOW;
+use super::manager::retry_delay;
 use crate::calendar::change::{CREATE_GONE, NOT_RESENT, TAKEN_UNSEEN};
 use crate::calendar::event::{EventDraft, Repeat, RepeatEnd, RepeatEvery};
 use crate::config::AccountKind;
@@ -356,6 +359,65 @@ async fn a_gone_create_fails_in_doubt_with_the_gone_words_and_its_retry_sends_no
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_gone_create_retried_after_its_lookup_turns_absent_posts_nothing() {
+    let rig = Rig::new();
+    let id = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    retry(&rig, id);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
+}
+
+/// A failed lookup on the retry overwrites the row's error; the absence after it still posts
+/// nothing.
+#[tokio::test(start_paused = true)]
+async fn a_gone_create_whose_retry_meets_a_failed_lookup_then_absence_posts_nothing() {
+    let rig = Rig::new();
+    let id = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    retry(&rig, id);
+    rig.h
+        .mock
+        .fail_created(ProviderError::transient("Google Calendar is unavailable"));
+    send_due(&rig, AccountKind::Gmail).await;
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    tokio::time::sleep(retry_delay(1)).await;
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "the retry posts nothing");
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
+}
+
+/// The gone mark is the row's own: another new event in doubt whose lookup finds nothing is
+/// posted again under its key.
+#[tokio::test(start_paused = true)]
+async fn another_create_in_doubt_posts_after_an_absent_lookup_while_one_is_gone() {
+    let rig = Rig::new();
+    let gone = rig.seed(google());
+    rig.h.mock.queue_create(Created::Gone);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    send_due(&rig, AccountKind::Gmail).await;
+    let other = in_doubt_after_a_back_off(&rig, google_create("t2", &key(2), draft(NOW + HOUR)));
+    rig.h.mock.set_lookup(&key(2), KeyLookup::Absent);
+    rig.h.mock.queue_create(Created::Made(Some(key(2))));
+
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_failed_in_doubt(&row(&rig, gone), CREATE_GONE);
+    assert_eq!(keys_posted(&rig), [key(1), key(2)], "the other is posted");
+    assert_sent(&row(&rig, other), Some(&key(2)));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_timeout_on_a_first_try_leaves_the_create_in_doubt() {
     let rig = Rig::new();
     let id = rig.seed(google());
@@ -469,6 +531,19 @@ async fn a_first_try_taken_id_whose_lookup_fails_fails_in_doubt_with_the_taken_w
     assert_failed_in_doubt(&row(&rig, id), TAKEN);
 }
 
+/// The lookup before failing finds nothing: the failure stands, in doubt, with its words.
+#[tokio::test(start_paused = true)]
+async fn a_first_try_taken_id_whose_lookup_finds_nothing_keeps_the_taken_words() {
+    let rig = Rig::new();
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    let taken = Created::Taken(ProviderError::permanent(TAKEN));
+    let id = first_google_try(&rig, taken).await;
+
+    assert_eq!(rig.h.mock.lookups().len(), 1);
+    assert_failed_in_doubt(&row(&rig, id), TAKEN);
+}
+
 /// A 404 on a first try is about the calendar: nothing was made, so nothing is looked up.
 #[tokio::test(start_paused = true)]
 async fn a_404_on_a_first_try_makes_no_lookup() {
@@ -482,4 +557,24 @@ async fn a_404_on_a_first_try_makes_no_lookup() {
     let failed = (row.state, row.in_doubt);
     assert_eq!(failed, (CalendarOutboxState::Failed, false), "{row:?}");
     assert_eq!(rig.h.mock.lookups(), Vec::<LookupCall>::new());
+}
+
+/// The one lookup before failing finds the event deleted or moved: the row says so, and its
+/// retry posts nothing, even when Google no longer shows the event at all.
+#[tokio::test(start_paused = true)]
+async fn a_first_try_whose_lookup_finds_the_event_gone_is_never_posted_again() {
+    let rig = Rig::new();
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    let taken = Created::Taken(ProviderError::permanent(TAKEN));
+    let id = first_google_try(&rig, taken).await;
+    let first = row(&rig, id);
+
+    retry(&rig, id);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+    rig.h.mock.queue_create(Created::Made(Some(key(1))));
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "posted by the first try alone");
+    assert_failed_in_doubt(&first, CREATE_GONE);
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
 }

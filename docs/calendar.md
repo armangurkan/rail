@@ -20,6 +20,7 @@ an account with the calendar off never asks Google or Microsoft for calendar per
   - [What a change can do](#what-a-change-can-do)
   - [Meetings, time zones and notifications](#meetings-time-zones-and-notifications)
   - [Editing a failed change again](#editing-a-failed-change-again)
+  - [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone)
 - [Changes waiting to be sent](#changes-waiting-to-be-sent)
 - [Invitations in mail](#invitations-in-mail)
   - [Answering from the reader](#answering-from-the-reader)
@@ -588,10 +589,12 @@ given twice, on its second line.
   clears it, except `Start` and `End`, which cannot be empty. A new event needs `Title`, `Start`
   and `End`; without the others it has no place, no guests, no meeting and no repeat.
 - **Times:** `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` for a whole day, in the system's time zone, as
-  the grid shows them (see [Reading your calendar](#reading-your-calendar)). A whole day's `End`
-  is its last day. `Start` and `End` both have a time, or are both dates. A time the clocks skip
-  is refused; one that happens twice, when the clocks go back, is the earlier, though a new
-  repeating Microsoft 365 event refuses it (see
+  the grid shows them (see [Reading your calendar](#reading-your-calendar)); a new event opened
+  again can keep the zone it was saved in (see
+  [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone)). A whole
+  day's `End` is its last day. `Start` and `End` both have a time, or are both dates. A time the
+  clocks skip is refused; one that happens twice, when the clocks go back, is the earlier, though
+  a new repeating Microsoft 365 event refuses it (see
   [Meetings, time zones and notifications](#meetings-time-zones-and-notifications)). A time left
   as Rail wrote it keeps its seconds. One event may switch between a time and whole days; one occurrence
   of a series may not.
@@ -652,7 +655,12 @@ Repeat: no
 - **When the editor exits:** with status 0, the review box opens, unless the file is as Rail wrote
   it: then the key bar says `Nothing written, so no event was added.` With any other status, Rail
   asks `Keep what you wrote?`: yes reviews the text, no discards it. An editor that cannot start
-  (`cannot run …`) adds nothing, and the key bar and `:errors` say why.
+  (`cannot run …`) adds nothing, and the key bar and `:errors` say why. A file saved longer than
+  1024 KiB, or one that is not a regular file, is not read: the box says why
+  (`Could not read the event file back: the event file is longer than 1024 KiB`), `e` opens the
+  file again, and `Esc` then `y` discards the event and deletes the file. A directory left in the
+  file's place is not deleted: until you remove it from `events/` or restart Rail, the next `n` on
+  that calendar says `Could not write the event file: …`.
 
 The review box, `New event`, shows the calendar and each header you filled in, with the
 description as a count of its lines, then `Saving emails an invitation to 2 guests.` when the
@@ -755,8 +763,10 @@ of a change, a deletion or a removal of a new event that fails says why in the k
 - **A deletion on its way:** while a deletion waits to be sent, the event can be neither edited
   nor deleted again (`This event is waiting to be deleted; undo the delete first.`); `z`, or
   `rail calendar undo`, takes the deletion back.
-- **A new event not sent yet:** `e` opens its file again as you saved it, and saving it takes the
-  queued one's place (`saved the new event "Lunch" again · z removes it`). `x` asks
+- **A new event not sent yet:** `e` opens its file again as you saved it (see
+  [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
+  elsewhere), and saving it takes the queued one's place
+  (`saved the new event "Lunch" again · z removes it`). `x` asks
   `Remove the new event`, saying Rail has not confirmed it with the calendar yet, and `y` takes it
   back: `removed the new event "Lunch"`. Once it is being sent it is too late: `e` says
   `Rail has sent that change, or is sending it now; edit the event again once the next sync shows it.`
@@ -806,12 +816,14 @@ What the inspector's marks mean (see [The inspector](#the-inspector)):
 - `Your changes: not sent, see :errors` and `Deletion: not sent, see :errors`: it failed; `:errors`
   lists it with its reason.
 
-Only a failed change, or a new event still waiting, opens again with its saved text, with `e` on
-its event or on its entry in `:errors`, and only those saves take the old one's place. `:errors`
-offers `e` only for a change the daemon can open again. Before the calendars are read, that `e`
-says `Rail is still reading your calendars; try again in a moment.` as `e` does, and without the
-time zone's name it says `Rail can't tell your time zone's name.` A new event Rail could not confirm (a try ended without an
-answer; see [Editing a failed change again](#editing-a-failed-change-again)) reads
+Only a failed change, or a new event still waiting, opens again with its saved text (see
+[A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
+elsewhere), with `e` on its event or on its entry in `:errors`, and only those saves take the old
+one's place. `:errors` offers `e` only for a change the daemon can open again. Before the
+calendars are read, that `e` says `Rail is still reading your calendars; try again in a moment.`
+as `e` does, and without the time zone's name it says `Rail can't tell your time zone's name.` A
+new event Rail could not confirm (a try ended without an answer; see
+[Editing a failed change again](#editing-a-failed-change-again)) reads
 `Rail could not tell whether Google Calendar added it.` and offers only `Enter`, which looks for
 the event first and sends it again only if the calendar does not have it. One an earlier try
 added, deleted or moved in the calendar since, offers `Enter` to check again. Such an event is
@@ -876,8 +888,9 @@ refusing it. When a try ended without an answer (a timeout, a dropped connection
 restart while it was sending, or no connection at all, such as a save made offline), the event may
 already exist. Rail says it could not tell whether the calendar added it, and the change can only
 be retried or taken back. A retry first looks for the event, and sends it again only when it is
-not found. Taking back such a change cannot remove an event an earlier try added; delete it in
-the calendar if it shows after the next sync.
+not found. On Google Calendar, once Rail has seen that an earlier try added the event and that it
+was deleted or moved since, no retry sends it again. Taking back such a change cannot remove an
+event an earlier try added; delete it in the calendar if it shows after the next sync.
 
 A Microsoft 365 new event in that state is never sent again on its own: Rail looks for it after a
 pause, and when it does not find it the change fails and waits for a retry. Two Microsoft 365
@@ -895,6 +908,22 @@ from the command line, by the `r<id>` `rail calendar queue` prints, and saving t
 refused with the reason; `rail calendar retry` looks for it before sending it again, and
 `rail calendar undo` takes it back with a warning (see
 [Changes waiting to be sent](#changes-waiting-to-be-sent)).
+
+### A new event saved in another time zone
+
+A new event still waiting, or a failed one that can be edited again, can have been saved while the
+system was in another time zone. The calendar screen and `rail calendar edit --change` open it so
+that a save keeps its times:
+
+- **Once, or on whole days:** `Start` and `End` are moved to the system's zone, at the same times.
+  Whole days are the same dates.
+- **Repeating at a time of day:** it keeps the times and the zone it was saved in, because its days
+  and its last date are counted there. Monday 08:00 in Tokyo is still Sunday in Los Angeles.
+- **At a time that the system's zone cannot write:** it keeps them too. When the clocks go back, an
+  hour happens twice, and a file can name only the earlier one.
+
+When it keeps its zone, the review says
+`The times are in Asia/Tokyo, the time zone this event was saved in.`
 
 ## Changes waiting to be sent
 
@@ -918,7 +947,11 @@ that failed they show the event as Google or Microsoft has it.
   within 7 days, so Rail did not try again. The earlier try may have reached the calendar. Retry
   to check and send it.` A new event gets the second words only when a try went unanswered or it
   was being sent when the daemon stopped; one whose every try was answered (set aside for a
-  login, say) gets the first. A retry gives either one 7 more days.
+  login, say) gets the first, and one an earlier try added that was deleted or moved since keeps
+  its own. An answer to an event in a Microsoft 365 calendar gets the first too when no try got as
+  far as sending it (Rail could not read the event first, or Microsoft 365 refused the login) and
+  the daemon did not stop during a try. An answer from mail that you gave before Rail had the
+  event gets the second after any try. A retry gives any of them 7 more days.
 
 When a change fails, the Calendar screen's key bar says so
 (`Not sent: your answer to "Budget sync". Google Calendar refused the request (HTTP 403)`), the

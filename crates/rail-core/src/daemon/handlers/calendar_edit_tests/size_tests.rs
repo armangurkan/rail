@@ -2,8 +2,10 @@
 //! event or a change whose answer would not fit a reply is refused before it is queued, and
 //! the largest that is kept reads back within a frame.
 
+use super::super::calendar_read_tests::LOS_ANGELES;
 use super::super::reply_budget::REPLY_BUDGET_BYTES;
-use super::{create, create_request, draft, organized, rows, work_with};
+use super::{Edits, create, create_request, draft, organized, rows, work_with};
+use crate::auth::unix_now;
 use crate::calendar::event::{EventChanges, Guest, TextChange};
 use crate::calendar::model::Role;
 use crate::daemon::MAX_FRAME_BYTES;
@@ -12,6 +14,10 @@ use crate::ops::{
     CalendarChangeRequest, CalendarChangeResponse, CalendarCreateRequest, CalendarUpdateRequest,
     ErrorCode, EventDraft, RowToken, Untrusted, WriteKind, WriteScope, WriteState,
 };
+use crate::store::Store;
+use crate::store::calendar::{CalendarOutcome, CalendarWrite};
+use crate::store::calendar_outbox::{CalendarOutboxOutcome, CalendarOutboxWrite};
+use crate::store::outbox::Failure;
 
 const TOO_LARGE: &str =
     "This change is too large for Rail to keep; make the description shorter or add fewer guests.";
@@ -34,6 +40,7 @@ fn answer_overhead(calendar: i64) -> usize {
         scope: WriteScope::One,
         text: Some(String::new()),
         changes: None,
+        zone: Some(LOS_ANGELES.into()),
     };
     serde_json::to_vec(&answer).unwrap().len()
 }
@@ -132,6 +139,101 @@ async fn a_change_whose_answer_would_pass_the_budget_is_refused_and_not_queued()
         Some((ErrorCode::InvalidInput, TOO_LARGE.to_string()))
     );
     assert_eq!(rows(&d, held.account), []);
+}
+
+/// Changes that set the description to "Agenda", whose `before` is `before`.
+fn described(before: String) -> EventChanges {
+    EventChanges {
+        description: Some(TextChange {
+            before: Untrusted::new(before),
+            after: "Agenda".into(),
+        }),
+        ..EventChanges::default()
+    }
+}
+
+/// A change to the description of `event`, one occurrence, whose `before` is `len` letters.
+fn description_change(event: i64, len: usize) -> CalendarUpdateRequest {
+    CalendarUpdateRequest {
+        event,
+        scope: WriteScope::One,
+        base_etag: None,
+        changes: described("b".repeat(len)),
+        zone: LOS_ANGELES.into(),
+        replaces: None,
+        grace: false,
+        client_token: "tok-big".into(),
+    }
+}
+
+/// The bytes of a failed change's `calendar.change` answer around its description's `before`.
+/// A change names no zone there.
+fn change_overhead(calendar: i64, event: i64) -> usize {
+    let answer = CalendarChangeResponse {
+        kind: WriteKind::Update,
+        state: WriteState::Failed,
+        calendar,
+        event: Some(event),
+        scope: WriteScope::One,
+        text: None,
+        changes: Some(described(String::new())),
+        zone: None,
+    };
+    serde_json::to_vec(&answer).unwrap().len()
+}
+
+/// The account's queued change `id` claimed and refused, as the sender does, so that
+/// `calendar.change` gives it back.
+fn refused_by_the_calendar(d: &Edits, account: i64, id: i64) {
+    let mut store = Store::open(&d.paths.db_file()).unwrap();
+    let now = unix_now();
+    let claim = CalendarWrite::Outbox(CalendarOutboxWrite::Claim {
+        account_id: account,
+    });
+    let CalendarOutcome::Outbox(claimed) = store.calendar_write(&claim, now).unwrap() else {
+        panic!("a claim answers with the outbox's outcome");
+    };
+    assert!(matches!(*claimed, CalendarOutboxOutcome::Claimed(Some(ref row)) if row.id == id));
+    let fail = CalendarWrite::Outbox(CalendarOutboxWrite::Fail {
+        id,
+        failure: Failure::Permanent("refused".into()),
+        found: None,
+        doubt: false,
+    });
+    store.calendar_write(&fail, now).unwrap();
+}
+
+/// The size check of a change measures the answer `calendar.change` gives it back with, which
+/// names no zone, so the largest change kept reads back at the budget exactly. It is measured
+/// `queued` and given back `failed`: both states are six letters.
+#[tokio::test]
+async fn the_largest_change_kept_reads_back_within_a_frame() {
+    let (d, held) = work_with(vec![organized("standup")]).await;
+    let event = held.events[0];
+    let largest = REPLY_BUDGET_BYTES - change_overhead(held.calendar, event);
+
+    let over = description_change(event, largest + 1);
+    let over = refusal(d.client.call::<CalendarUpdate>(&over).await);
+    let kept = (d.client)
+        .call::<CalendarUpdate>(&description_change(event, largest))
+        .await;
+
+    assert_eq!(over, Some((ErrorCode::InvalidInput, TOO_LARGE.to_string())));
+    let queued = rows(&d, held.account);
+    assert_eq!(queued.len(), 1, "{kept:?}");
+    refused_by_the_calendar(&d, held.account, queued[0].id);
+    let row = RowToken {
+        row: queued[0].id,
+        client_token: "tok-big".into(),
+    };
+    let answer = d
+        .client
+        .call::<CalendarChangeRead>(&CalendarChangeRequest { row })
+        .await;
+    let encoded = answer
+        .as_ref()
+        .map(|a| serde_json::to_vec(a).unwrap().len());
+    assert_eq!(encoded, Ok(REPLY_BUDGET_BYTES));
 }
 
 /// A new event of `calendar` with `count` guests whose names are 1,024 control characters.
