@@ -139,6 +139,9 @@ All notable changes to Rail are recorded here. The format follows
   opens the link it is drawn on, by a click in the terminal or with `g x`, also when Rail now
   reads the mail's HTML differently from when it stored it (for example a link inside an
   `iframe`). The plain view keeps the numbers stored with its text.
+- **Mail goes on after a login.** When Google or Microsoft refused an account's token again right
+  after a refresh, the account kept asking for a login after `rail account login` too, until the
+  daemon was restarted. The daemon now uses the tokens of the new login at once.
 
 ### Upgrading
 
