@@ -613,3 +613,84 @@ fn migration_seventeen_keeps_each_calendar_its_events_and_its_notes_and_reuses_n
                     VALUES (1, 'other', 'Other') RETURNING id");
     assert_eq!(next, 3, "the deleted calendar's id is not given out again");
 }
+
+/// Version-16 calendars on both accounts, with gaps in the ids: account 1's `primary` (3) and
+/// account 2's `calendar` (9) have every column set, each to other values, and account 1's
+/// `team` (7) has every default.
+const EVERY_CALENDAR_COLUMN: &str = "
+    INSERT INTO accounts (name, kind, address) VALUES ('work', 'gmail', 'w@example.com');
+    INSERT INTO accounts (name, kind, address) VALUES ('home', 'm365', 'h@example.com');
+    INSERT INTO calendars (id, account_id, remote_id, name, color, is_primary, can_write,
+        selected, time_zone, window_start, window_end, synced_at, can_meet)
+      VALUES (3, 1, 'primary', 'Work', '#336699', 1, 0, 0, 'Europe/Berlin', 100, 200, 150, 1),
+             (9, 2, 'calendar', 'Home', '#993366', 0, 1, 1, 'America/New_York', 300, 400,
+              350, 0);
+    INSERT INTO calendars (id, account_id, remote_id, name) VALUES (7, 1, 'team', 'Team');";
+
+/// The calendars `EVERY_CALENDAR_COLUMN` stores, as `Store::calendars` reads them.
+fn every_calendar_column() -> [CalendarRow; 3] {
+    let work = CalendarRow {
+        id: 3,
+        account_id: 1,
+        remote_id: "primary".into(),
+        name: "Work".into(),
+        color: Some("#336699".into()),
+        is_primary: true,
+        can_write: false,
+        can_meet: Some(true),
+        selected: false,
+        time_zone: Some("Europe/Berlin".into()),
+        window_start: Some(100),
+        window_end: Some(200),
+        synced_at: Some(150),
+    };
+    let team = CalendarRow {
+        id: 7,
+        account_id: 1,
+        remote_id: "team".into(),
+        name: "Team".into(),
+        color: None,
+        is_primary: false,
+        can_write: false,
+        can_meet: None,
+        selected: true,
+        time_zone: None,
+        window_start: None,
+        window_end: None,
+        synced_at: None,
+    };
+    let home = CalendarRow {
+        id: 9,
+        account_id: 2,
+        remote_id: "calendar".into(),
+        name: "Home".into(),
+        color: Some("#993366".into()),
+        is_primary: false,
+        can_write: true,
+        can_meet: Some(false),
+        selected: true,
+        time_zone: Some("America/New_York".into()),
+        window_start: Some(300),
+        window_end: Some(400),
+        synced_at: Some(350),
+    };
+    [work, team, home]
+}
+
+/// Migration 17 copies every column of every calendar, on every account, with its id: a
+/// rebuilt table that lost or changed a column would change what a calendar shows and allows.
+#[test]
+fn migration_seventeen_copies_every_column_of_every_accounts_calendars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.db");
+    let old = Store::open_at_version(&path, 16).unwrap();
+    old.conn().execute_batch(EVERY_CALENDAR_COLUMN).unwrap();
+    drop(old);
+
+    let store = Store::open(&path).unwrap();
+
+    let [work, team, home] = every_calendar_column();
+    assert_eq!(store.schema_version().unwrap(), migrations::LATEST_VERSION);
+    assert_eq!(store.calendars(1).unwrap(), [work, team]);
+    assert_eq!(store.calendars(2).unwrap(), [home]);
+}
