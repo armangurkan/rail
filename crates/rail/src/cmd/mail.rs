@@ -134,8 +134,9 @@ fn context(
 }
 
 /// Whether the config text still has split settings other than the Jev key's record. A data
-/// cleanup deletes those settings and a key cleanup deletes the record, so each is offered while
-/// its own part remains, even when every value left equals its default.
+/// cleanup deletes those settings and a key cleanup deletes the record, which has its own flag,
+/// so the cleanup entry stays offered while either part remains, even when every value left
+/// equals its default.
 fn split_saved_data(text: &str) -> bool {
     // The loader parsed `text` already, so this cannot fail; the warning names no config content.
     text.parse::<toml_edit::DocumentMut>().map_or_else(
