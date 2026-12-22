@@ -600,3 +600,63 @@ fn a_vote_waits_only_for_the_model_that_gave_it() {
     review(&mut db);
     assert_eq!(third(&db, &config), (ResolutionSource::None, true));
 }
+
+/// The local source of conversation 2 of account 2 and whether its job is in the queue.
+fn second_account(db: &Connection, config: &SplitSnapshot) -> (ResolutionSource, bool) {
+    let split = config.definitions[0].id;
+    let source = view::resolve_thread(db, 2, &[]).unwrap()[&split].source;
+    let queued = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM split_jobs WHERE thread_id=2 AND suspended=0)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (source, queued)
+}
+
+#[test]
+fn a_vote_that_waits_holds_only_its_own_conversation() {
+    use super::super::personal_review::settle_jobs;
+    let (mut db, config) = voted();
+    reject(&mut db, &config, 4);
+    review(&mut db);
+    let waits: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_reward_models r
+            ON r.account_id=1 AND r.split_id=m.split_id
+            WHERE m.thread_id=3 AND m.reward_version IS NOT NULL AND r.wanted<>r.active)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(waits, "conversation 3 keeps the vote of a model that waits");
+    // In account 2 a lesson of conversation 5 files conversation 2.
+    seed(&db, 2, 5);
+    db.execute(
+        "UPDATE messages SET subject='Database service outage',body_text=
+        'Production checkout is unavailable. Customers cannot place orders. Page the engineer now.'
+        WHERE thread_id=5",
+        [],
+    )
+    .unwrap();
+    crate::store::mark_split_fixture_bodies(&db).unwrap();
+    write(&mut db, |tx| mark_dirty(tx, &[5], DirtyReason::Semantic));
+    let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
+    let lesson = SplitTeachApplyRequest {
+        learn_similar: true,
+        ..choice(&read, config.definitions[0].id)
+    };
+    let saved = write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+    review(&mut db);
+    assert_eq!(
+        second_account(&db, &config),
+        (ResolutionSource::Personal, false)
+    );
+    // Account 2 keeps no lesson, so no review comes and the check looks at conversation 2.
+    let undo = undo_choice(&lesson, &saved);
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 10));
+    write(&mut db, settle_jobs);
+    assert_eq!(second_account(&db, &config), (ResolutionSource::None, true));
+    assert_eq!(third(&db, &config), (ResolutionSource::None, false));
+}
