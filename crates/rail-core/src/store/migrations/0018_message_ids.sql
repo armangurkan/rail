@@ -4,9 +4,10 @@
 -- `rail calendar rsvp m<id>`, typed from an earlier listing, answered the invitation in that
 -- later message. AUTOINCREMENT, as 17 gave calendars, would rebuild messages, the largest table.
 -- So the highest id deleted is kept here, and a new message gets an id above it and above every
--- stored one (`UPSERT` in store/sync_write.rs). An id freed before this migration is not known
--- here and can be given out once more. A delete that cascades from an account or a thread fires
--- the trigger too. A later migration that rebuilds messages makes the trigger again.
+-- stored one (`UPSERT` in store/sync_write.rs). An id freed before this migration and above every
+-- stored one is not known here and can be given out once more. A delete that cascades from an
+-- account or a thread fires the trigger too. A later migration that rebuilds messages makes the
+-- trigger again.
 
 CREATE TABLE message_ids (
   singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
