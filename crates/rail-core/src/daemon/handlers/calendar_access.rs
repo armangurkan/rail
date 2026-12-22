@@ -198,12 +198,22 @@ fn save_enabled(
 /// planned while the calendar was on are queued before the flag goes off (`calendar_gate`),
 /// so the delete takes them too. The gate closes only under the config lock: a disable that
 /// waits for that lock holds up no change.
+///
+/// All of it is one task of the daemon's own. A request ends when its client goes away, and the
+/// config write goes on without it: the flag would be off and the changes still queued.
 pub(super) async fn disable(
     call: Call,
     request: CalendarDisableRequest,
 ) -> Result<CalendarDisableResponse, OpError> {
-    let ctx = call.ctx.clone();
-    let who = request.account;
+    tokio::spawn(run_disable(call.ctx, request.account))
+        .await
+        .map_err(|_| OpError::internal("the task that turns the calendar off stopped"))?
+}
+
+async fn run_disable(
+    ctx: Arc<DaemonContext>,
+    who: String,
+) -> Result<CalendarDisableResponse, OpError> {
     let (name, address) = ctx
         .write_locked(move |ctx| {
             // Every change already planned is queued first, and none starts until the flag is

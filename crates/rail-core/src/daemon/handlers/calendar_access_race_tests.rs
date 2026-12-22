@@ -341,3 +341,39 @@ async fn a_disable_that_waits_to_write_the_config_holds_up_no_change() {
     assert_eq!(answer.dropped, 1, "the disable drops the change");
     assert_eq!(rows_of(&h.paths, h.account_id), 0, "nothing stays queued");
 }
+
+/// A disable ends its work also when the client that asked goes away while it waits. With the
+/// flag off and a change left in the queue, turning the calendar on again would send that change.
+#[tokio::test]
+async fn a_disable_whose_client_goes_away_still_drops_the_changes() {
+    let h = gated().await;
+    let (client, request) = (h.client.clone(), create_request(h.calendar_id, "t1"));
+    let creating = tokio::spawn(async move { create(&client, &request).await });
+    tokio::time::timeout(PATIENCE, h.gate.reached.notified())
+        .await
+        .expect("the create reached its queue write");
+    let connector = Connector::new(h.paths.clone(), Arc::new(|| Ok(())));
+    let leaving = connector.connect().await.unwrap();
+    let epoch = h.splits.control_epoch();
+    let off = tokio::spawn(async move { disable(&leaving).await });
+    tokio::time::timeout(PATIENCE, h.splits.epoch_changed(epoch))
+        .await
+        .expect("the disable reached the config write");
+
+    // The task holds the client's only handle: its connection closes with the task.
+    off.abort();
+    assert!(off.await.unwrap_err().is_cancelled(), "no answer came");
+    tokio::time::sleep(SETTLE).await;
+    h.gate.release.notify_one();
+    let created = creating.await.unwrap();
+
+    assert!(created.is_ok(), "{created:?}");
+    let emptied = tokio::time::timeout(PATIENCE, async {
+        while rows_of(&h.paths, h.account_id) > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert!(emptied.await.is_ok(), "the change is left in the queue");
+    let config = load(&h.paths.config_file()).unwrap();
+    assert!(!config.accounts[0].calendar, "the calendar is off");
+}
