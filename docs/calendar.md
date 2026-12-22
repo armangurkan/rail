@@ -655,7 +655,9 @@ Repeat: no
   (`cannot run …`) adds nothing, and the key bar and `:errors` say why. A file saved longer than
   1024 KiB, or one that is not a regular file, is not read: the box says why
   (`Could not read the event file back: the event file is longer than 1024 KiB`), `e` opens the
-  file again and `Esc` discards it.
+  file again, and `Esc` then `y` discards the event and deletes the file. A directory left in the
+  file's place is not deleted: until you remove it from `events/` or restart Rail, the next `n` on
+  that calendar says `Could not write the event file: …`.
 
 The review box, `New event`, shows the calendar and each header you filled in, with the
 description as a count of its lines, then `Saving emails an invitation to 2 guests.` when the
