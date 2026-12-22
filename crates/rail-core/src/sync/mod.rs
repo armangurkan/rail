@@ -33,6 +33,8 @@ mod calendar_send_lookup_fail_tests;
 #[cfg(test)]
 mod calendar_send_lookup_tests;
 #[cfg(test)]
+mod calendar_send_removed_tests;
+#[cfg(test)]
 mod calendar_send_reread_tests;
 #[cfg(test)]
 mod calendar_send_series_tests;
