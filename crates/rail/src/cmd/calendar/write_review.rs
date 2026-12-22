@@ -19,7 +19,7 @@ use crate::cmd::text::escape_field;
 use crate::tui::event_file::changes::{changes, draft};
 use crate::tui::event_file::disk::too_long;
 use crate::tui::event_file::summary::{
-    ReviewRow, create_note, create_rows, update_notes, update_rows,
+    ReviewRow, create_notes, create_rows, update_notes, update_rows,
 };
 use crate::tui::event_file::{FileContext, Outcome, UNCHANGED};
 use crate::tui::screens::compose::file::plain_line_ends;
@@ -67,9 +67,10 @@ impl<D: Daemon> Session<'_, D> {
             Purpose::Create { calendar, replaces } => match draft(&text, context) {
                 Ok(draft) => {
                     let rows = create_rows(&calendar_label(calendar), &draft, &context.zone);
-                    let note = create_note(&draft, &context.own_address);
-                    let (review, title) = (printed(rows, note.into_iter()), draft.title.clone());
-                    let request = self.create_request(calendar.id, draft, text, replaces.clone());
+                    let notes = create_notes(&draft, context, &self.zone_name);
+                    let (review, title) = (printed(rows, notes.into_iter()), draft.title.clone());
+                    let zone = context.zone.clone();
+                    let request = create_request(calendar.id, draft, zone, text, replaces.clone());
                     Saved::Review(review, Save::Create(Box::new(request)), title)
                 }
                 Err(error) => Saved::Mistake(file_message(&error)),
@@ -119,24 +120,25 @@ impl<D: Daemon> Session<'_, D> {
         };
         Saved::Review(review, Save::Update(Box::new(request)), title)
     }
+}
 
-    /// `calendar.create` for `draft` from `text` on `calendar`, with no grace and a new token.
-    pub(super) fn create_request(
-        &self,
-        calendar: i64,
-        draft: EventDraft,
-        text: String,
-        replaces: Option<RowToken>,
-    ) -> CalendarCreateRequest {
-        CalendarCreateRequest {
-            calendar,
-            draft,
-            zone: self.zone_name.clone(),
-            text,
-            replaces,
-            grace: false,
-            client_token: client_token(),
-        }
+/// `calendar.create` for `draft`, read from `text` in `zone`, on `calendar`, with no grace and a
+/// new token.
+pub(super) fn create_request(
+    calendar: i64,
+    draft: EventDraft,
+    zone: String,
+    text: String,
+    replaces: Option<RowToken>,
+) -> CalendarCreateRequest {
+    CalendarCreateRequest {
+        calendar,
+        draft,
+        zone,
+        text,
+        replaces,
+        grace: false,
+        client_token: client_token(),
     }
 }
 

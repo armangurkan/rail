@@ -344,11 +344,33 @@ fn when(times: &EventTimes) -> EventWhen {
     }
 }
 
+/// A waiting new event's file opened again, and the context to read it in. `text` was read in
+/// `queued` (an IANA name); it moves to `ctx.zone` only when it then reads as the same event,
+/// and stays as it is, in `queued`, when it does not. One that repeats at a time of day stays
+/// too: its days and its last date are counted in `queued`.
+#[must_use]
+pub fn reopen_new(text: &str, queued: &str, ctx: FileContext) -> (String, FileContext) {
+    let saved = FileContext {
+        zone: queued.to_string(),
+        ..ctx.clone()
+    };
+    let moved = retimed(text, queued, &ctx);
+    let same = draft(&moved, &ctx).is_ok_and(|event| match event.times {
+        EventTimes::AllDay { .. } => true,
+        EventTimes::Timed { .. } => event.repeat.is_none() && draft(text, &saved) == Ok(event),
+    });
+    if same {
+        (moved, ctx)
+    } else {
+        (text.to_string(), saved)
+    }
+}
+
 /// `text`, a new event's file whose times were read in `queued` (an IANA name), with its Start
 /// and End written again in `ctx.zone`, so each names the instant it did. A file of whole days,
 /// one already in `ctx.zone`, and one whose times do not read come back as they are.
 #[must_use]
-pub fn retimed(text: &str, queued: &str, ctx: &FileContext) -> String {
+pub(super) fn retimed(text: &str, queued: &str, ctx: &FileContext) -> String {
     if queued == ctx.zone {
         return text.to_string();
     }

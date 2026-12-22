@@ -12,8 +12,9 @@ use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
 use rail_core::config::AccountKind;
 use rail_core::ops::{
-    CalendarChangeResponse, EventSummary, EventTimes, OpError, PROVISIONAL, RowToken,
-    SENT_OR_SENDING, Untrusted, WriteKind, WriteMark, WriteScope, WriteState, doubt_unsettled,
+    CalendarChangeResponse, EventSummary, EventTimes, OpError, PROVISIONAL, Repeat, RepeatEnd,
+    RepeatEvery, RowToken, SENT_OR_SENDING, Untrusted, WriteKind, WriteMark, WriteScope,
+    WriteState, doubt_unsettled,
 };
 
 use super::choice_tests::pass_completes;
@@ -238,6 +239,53 @@ async fn a_new_event_from_another_zone_saved_as_opened_says_so_and_sends_nothing
     assert_eq!(flow.fake.create_requests(), Requests::new());
     assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
     assert_eq!(flow.files(), Vec::<PathBuf>::new());
+}
+
+/// A waiting new event that repeats, queued in New York, opens as it was saved: its days are
+/// counted in New York, where Friday 21:00 is already Saturday on the screen (UTC). The box names
+/// the zone, and a save that changes only the title sends the same series.
+#[tokio::test]
+async fn a_repeating_new_event_from_another_zone_keeps_its_zone_and_the_box_names_it() {
+    let call = "Title: Late call\nStart: 2025-10-10 21:00\nEnd: 2025-10-10 21:30\n\
+        Repeat: weekdays\n";
+    let mut flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        text: Some(call.into()),
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
+    let seen = editor_edits(&flow, |text| {
+        text.replace("Title: Late call", "Title: Night call")
+    });
+
+    flow.press(KeyCode::Char('e')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, call);
+    let shown = flow.shown();
+    assert!(
+        shown.contains("The times are in America/New_York, the time zone"),
+        "{shown}"
+    );
+    flow.press(KeyCode::Char('y')).await;
+    let [request] = flow.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.zone, "America/New_York");
+    let sent = EventTimes::Timed {
+        starts_at: at("2025-10-10T21:00[America/New_York]"),
+        ends_at: at("2025-10-10T21:30[America/New_York]"),
+    };
+    assert_eq!(request.draft.times, sent);
+    let weekdays = Repeat {
+        every: RepeatEvery::Weekdays,
+        end: RepeatEnd::Never,
+    };
+    assert_eq!(request.draft.repeat, Some(weekdays));
 }
 
 #[tokio::test]

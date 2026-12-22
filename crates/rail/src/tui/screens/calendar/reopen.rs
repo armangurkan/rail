@@ -15,7 +15,7 @@ use super::frame::NO_ZONE_NAME;
 use super::new_event::UNREAD;
 use crate::tui::app::Effect;
 use crate::tui::event_file::FileMode;
-use crate::tui::event_file::changes::{reopen, retimed};
+use crate::tui::event_file::changes::{reopen, reopen_new};
 
 /// How a refused or failed `calendar.change` starts.
 const OPEN_FAILED: &str = "Could not open the change";
@@ -106,9 +106,9 @@ impl CalendarScreen {
         let Some((calendar, context)) = self.file_context(calendar, FileMode::Create) else {
             return self.not_held();
         };
-        let text = match zone {
-            Some(queued) => retimed(&text, queued, &context),
-            None => text,
+        let (text, context) = match zone {
+            Some(queued) => reopen_new(&text, queued, context),
+            None => (text, context),
         };
         let key = format!("change-{}-{}", row.row, std::process::id());
         let purpose = Purpose::Create {

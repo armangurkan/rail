@@ -4,11 +4,14 @@
 
 use rail_core::ops::EventTimes;
 
-use super::FileMode;
-use super::changes::{draft, retimed};
-use super::tests::ctx;
+use super::changes::{draft, reopen_new, retimed};
+use super::tests::{ZONE, ctx};
+use super::{FileContext, FileMode};
 
 const NEW_YORK: &str = "America/New_York";
+const TOKYO: &str = "Asia/Tokyo";
+/// A zone no system has.
+const MARS: &str = "Mars/Olympus";
 /// Lunch at noon in New York, as it was queued.
 const QUEUED: &str = "Title: Lunch\nStart: 2030-01-07 12:00\nEnd: 2030-01-07 12:30\nWhere: Cafe\n\n\
     Bring the numbers.\n";
@@ -116,9 +119,9 @@ fn a_header_written_with_a_space_before_its_colon_is_moved() {
     assert_eq!(opened(queued), moved);
 }
 
-/// A known limit: a time in the hour the clocks go back is written as its wall time, which a
-/// save reads as the earlier of the two, as it reads any such time. 04:30 in New York is
-/// 01:30 PST in Los Angeles, and saved it is 01:30 PDT, an hour earlier.
+/// A time in the hour the clocks go back is written as its wall time, which a save reads as the
+/// earlier of the two, as it reads any such time. 04:30 in New York is 01:30 PST in Los Angeles,
+/// and saved it is 01:30 PDT, an hour earlier. So `reopen_new` leaves such a file as it is.
 #[test]
 fn a_time_in_the_hour_the_clocks_go_back_reads_back_an_hour_earlier() {
     let queued = "Title: Late\nStart: 2030-11-03 04:30\nEnd: 2030-11-03 05:00\n";
@@ -134,4 +137,88 @@ fn a_time_in_the_hour_the_clocks_go_back_reads_back_an_hour_earlier() {
         ends_at: 1_919_930_400,
     };
     assert_eq!(saved, Ok(earlier));
+}
+
+/// `text`, queued in `zone`, opened again where the system's zone is `ZONE`.
+fn reopened(text: &str, zone: &str) -> (String, FileContext) {
+    reopen_new(text, zone, ctx(FileMode::Create))
+}
+
+/// `text` with the context that reads it in `zone`, all else as `ctx` has it.
+fn read_in(zone: &str, text: &str) -> (String, FileContext) {
+    let context = FileContext {
+        zone: zone.into(),
+        ..ctx(FileMode::Create)
+    };
+    (text.to_string(), context)
+}
+
+#[test]
+fn a_one_time_event_opens_in_the_system_zone() {
+    assert_eq!(reopened(QUEUED, NEW_YORK), read_in(ZONE, MOVED));
+}
+
+/// Monday 1 July at 08:00 in Tokyo is Sunday 30 June in Los Angeles, where each of these repeats
+/// would fall on other days.
+#[test]
+fn a_repeating_event_with_times_keeps_the_zone_it_was_saved_in() {
+    for repeat in [
+        "weekdays",
+        "weekly",
+        "monthly",
+        "yearly",
+        "daily until 2030-07-03",
+    ] {
+        let queued = format!(
+            "Title: Standup\nStart: 2030-07-01 08:00\nEnd: 2030-07-01 08:30\nRepeat: {repeat}\n"
+        );
+        assert_eq!(
+            reopened(&queued, TOKYO),
+            read_in(TOKYO, &queued),
+            "{repeat}"
+        );
+    }
+}
+
+/// A date is the same in every zone, and needs none that Rail knows.
+#[test]
+fn whole_days_open_in_the_system_zone_also_when_they_repeat() {
+    for repeat in ["no", "weekdays"] {
+        let days = format!("Title: Off\nStart: 2030-07-01\nEnd: 2030-07-01\nRepeat: {repeat}\n");
+        for zone in [TOKYO, MARS] {
+            assert_eq!(
+                reopened(&days, zone),
+                read_in(ZONE, &days),
+                "{repeat}, {zone}"
+            );
+        }
+    }
+}
+
+/// 04:30 in New York is the second 01:30 of that night in Los Angeles, and a save there would read
+/// the first.
+#[test]
+fn a_time_in_the_hour_the_clocks_go_back_keeps_the_zone_it_was_saved_in() {
+    let queued = "Title: Late\nStart: 2030-11-03 04:30\nEnd: 2030-11-03 05:00\n";
+    assert_eq!(reopened(queued, NEW_YORK), read_in(NEW_YORK, queued));
+}
+
+/// Moved by its text alone, such a file could give other times, so the save says what is wrong.
+#[test]
+fn a_file_that_does_not_read_in_its_zone_keeps_it() {
+    let unreadable = "Title: Lunch\nStart: soon\nEnd: later\n";
+    assert_eq!(
+        reopened(unreadable, NEW_YORK),
+        read_in(NEW_YORK, unreadable)
+    );
+    assert_eq!(reopened(QUEUED, MARS), read_in(MARS, QUEUED));
+}
+
+#[test]
+fn a_file_saved_in_the_system_zone_opens_as_it_is() {
+    let standup = "Title: Standup\r\nStart: 2030-07-01 08:00\r\nEnd: 2030-07-01 08:30\r\n\
+        Repeat: weekdays\r\n";
+    for queued in [QUEUED, standup] {
+        assert_eq!(reopened(queued, ZONE), read_in(ZONE, queued));
+    }
 }

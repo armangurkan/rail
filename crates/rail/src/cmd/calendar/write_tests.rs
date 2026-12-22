@@ -199,6 +199,50 @@ async fn edit_change_of_a_new_event_from_another_zone_left_as_it_opened_saves_no
     assert_eq!(daemon.asked(), asked);
 }
 
+/// A waiting new event that repeats, queued in Tokyo, opens as it was saved: its days are counted
+/// in Tokyo, where Monday 08:00 is still Sunday in the session's zone. The review names the zone
+/// before the guests, and a save that changes only the title sends the same series.
+#[tokio::test]
+async fn edit_change_of_a_repeating_event_from_another_zone_keeps_its_zone_and_names_it() {
+    let standup = "Title: Standup\nStart: 2030-01-07 08:00\nEnd: 2030-01-07 08:30\n\
+        Guests: sam@example.com\nRepeat: weekdays until 2030-03-29\n";
+    let mut answer = change(WriteKind::Create, None, Some(standup), None);
+    answer["zone"] = json!("Asia/Tokyo");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]))
+        .then("calendar.create", queued(16));
+    let mut opened = Vec::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("Title: Standup", "Title: Daily")).unwrap();
+        opened.push(text);
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "y\n", &mut editor).await;
+
+    assert_eq!(opened, [standup]);
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    let notes = "\n\nThe times are in Asia/Tokyo, the time zone this event was saved in.\n\
+        Saving emails an invitation to 1 guest.\n";
+    assert!(ran.out.contains(notes), "{}", ran.out);
+    let sent = daemon.request("calendar.create");
+    assert_eq!(sent["zone"], json!("Asia/Tokyo"));
+    assert_eq!(
+        sent["draft"]["times"]["starts_at"].as_i64(),
+        Some(1_893_970_800)
+    );
+    assert_eq!(
+        sent["draft"]["repeat"],
+        json!({"every": "weekdays", "end": {"kind": "until", "date": "2030-03-29"}})
+    );
+}
+
 /// A failed change opens written over the event as a read shows it now, so saved as it opened
 /// it still changes the event: its review shows, and a yes sends it again in its place.
 #[tokio::test]

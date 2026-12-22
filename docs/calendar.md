@@ -20,6 +20,7 @@ an account with the calendar off never asks Google or Microsoft for calendar per
   - [What a change can do](#what-a-change-can-do)
   - [Meetings, time zones and notifications](#meetings-time-zones-and-notifications)
   - [Editing a failed change again](#editing-a-failed-change-again)
+  - [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone)
 - [Changes waiting to be sent](#changes-waiting-to-be-sent)
 - [Invitations in mail](#invitations-in-mail)
   - [Answering from the reader](#answering-from-the-reader)
@@ -588,10 +589,12 @@ given twice, on its second line.
   clears it, except `Start` and `End`, which cannot be empty. A new event needs `Title`, `Start`
   and `End`; without the others it has no place, no guests, no meeting and no repeat.
 - **Times:** `YYYY-MM-DD HH:MM`, or `YYYY-MM-DD` for a whole day, in the system's time zone, as
-  the grid shows them (see [Reading your calendar](#reading-your-calendar)). A whole day's `End`
-  is its last day. `Start` and `End` both have a time, or are both dates. A time the clocks skip
-  is refused; one that happens twice, when the clocks go back, is the earlier, though a new
-  repeating Microsoft 365 event refuses it (see
+  the grid shows them (see [Reading your calendar](#reading-your-calendar)); a new event opened
+  again can keep the zone it was saved in (see
+  [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone)). A whole
+  day's `End` is its last day. `Start` and `End` both have a time, or are both dates. A time the
+  clocks skip is refused; one that happens twice, when the clocks go back, is the earlier, though
+  a new repeating Microsoft 365 event refuses it (see
   [Meetings, time zones and notifications](#meetings-time-zones-and-notifications)). A time left
   as Rail wrote it keeps its seconds. One event may switch between a time and whole days; one occurrence
   of a series may not.
@@ -760,10 +763,10 @@ of a change, a deletion or a removal of a new event that fails says why in the k
 - **A deletion on its way:** while a deletion waits to be sent, the event can be neither edited
   nor deleted again (`This event is waiting to be deleted; undo the delete first.`); `z`, or
   `rail calendar undo`, takes the deletion back.
-- **A new event not sent yet:** `e` opens its file again as you saved it, its `Start` and `End` in
-  the system's time zone when you saved it in another (a time moved into the hour the clocks go
-  back reads as the earlier of the two, so saving can make it an hour earlier), and saving it
-  takes the queued one's place (`saved the new event "Lunch" again · z removes it`). `x` asks
+- **A new event not sent yet:** `e` opens its file again as you saved it (see
+  [A new event saved in another time zone](#a-new-event-saved-in-another-time-zone) for one saved
+  elsewhere), and saving it takes the queued one's place
+  (`saved the new event "Lunch" again · z removes it`). `x` asks
   `Remove the new event`, saying Rail has not confirmed it with the calendar yet, and `y` takes it
   back: `removed the new event "Lunch"`. Once it is being sent it is too late: `e` says
   `Rail has sent that change, or is sending it now; edit the event again once the next sync shows it.`
@@ -901,10 +904,22 @@ from the command line, by the `r<id>` `rail calendar queue` prints, and saving t
 `Saved your changes to "Budget sync" again (replaces r12).` A new event Rail could not confirm is
 refused with the reason; `rail calendar retry` looks for it before sending it again, and
 `rail calendar undo` takes it back with a warning (see
-[Changes waiting to be sent](#changes-waiting-to-be-sent)). A new event saved while the system
-was in another time zone opens with its `Start` and `End` moved to the system's zone, at the same
-times, except that a time moved into the hour the clocks go back reads as the earlier of the two,
-so saving can make it an hour earlier.
+[Changes waiting to be sent](#changes-waiting-to-be-sent)).
+
+### A new event saved in another time zone
+
+A new event still waiting can have been saved while the system was in another time zone. The
+calendar screen and `rail calendar edit --change` open it so that a save keeps its times:
+
+- **Once, or on whole days:** `Start` and `End` are moved to the system's zone, at the same times.
+  Whole days are the same dates.
+- **Repeating at a time of day:** it keeps the times and the zone it was saved in, because its days
+  and its last date are counted there. Monday 08:00 in Tokyo is still Sunday in Los Angeles.
+- **At a time that the system's zone cannot write:** it keeps them too. When the clocks go back, an
+  hour happens twice, and a file can name only the earlier one.
+
+When it keeps its zone, the review says
+`The times are in Asia/Tokyo, the time zone this event was saved in.`
 
 ## Changes waiting to be sent
 

@@ -20,7 +20,7 @@ use super::notes::EditorFor;
 use crate::tui::app::Effect;
 use crate::tui::event_file::changes::draft;
 use crate::tui::event_file::disk::{EventFile, too_long};
-use crate::tui::event_file::summary::{create_note, create_rows};
+use crate::tui::event_file::summary::{create_notes, create_rows};
 use crate::tui::event_file::{FileContext, FileError, UNCHANGED};
 use crate::tui::modals::{Command, Confirm, EventReview, Modal, ReviewKey};
 use crate::tui::screens::compose::file::plain_line_ends;
@@ -340,8 +340,9 @@ impl CalendarScreen {
         };
         let label = calendar_label(&opened.calendar);
         let rows = create_rows(&label, &draft, &opened.context.zone);
-        let note = create_note(&draft, &opened.context.own_address);
-        let mut review = EventReview::new(rows, note, icons);
+        let own_zone = self.zone_name().unwrap_or_default();
+        let notes = create_notes(&draft, &opened.context, &own_zone);
+        let mut review = EventReview::new(rows, notes, icons);
         let (kind, can_meet) = (opened.context.provider, opened.calendar.can_meet);
         let refusal =
             (draft.meeting).and_then(|meeting| meeting_refusal(kind, meeting, can_meet, &label));
