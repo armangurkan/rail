@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use tokio::sync::oneshot;
 
+use super::calendar_access::in_its_own_task;
 use super::calendar_disable_tests::{disable, rows_of};
 use super::calendar_edit_tests::{create, create_request, delete, delete_request, organized};
 use super::calendar_read_tests::{LOS_ANGELES, WORK, account};
@@ -30,7 +32,7 @@ use crate::paths::Paths;
 use crate::provider::mock::calendar::own_calendar;
 use crate::store::Store;
 use crate::store::calendar::{CalendarOutcome, CalendarWrite};
-use crate::test_support::{daemon_context, start_daemon};
+use crate::test_support::{daemon_context, logged, start_daemon};
 
 /// How long a test lets the disable run before it lets the held change go: without the calendar
 /// gate the disable ends first, and with it the disable waits.
@@ -376,4 +378,42 @@ async fn a_disable_whose_client_goes_away_still_drops_the_changes() {
     assert!(emptied.await.is_ok(), "the change is left in the queue");
     let config = load(&h.paths.config_file()).unwrap();
     assert!(!config.accounts[0].calendar, "the calendar is off");
+}
+
+/// Nobody reads the answer of a disable whose client went away: the log keeps its error. A client
+/// that still waits gets the error itself, and the log says nothing.
+#[test]
+fn the_error_of_a_disable_is_logged_only_when_its_client_went_away() {
+    let (waited, log) = logged(async {
+        let (go, held) = oneshot::channel::<()>();
+        let (ending, ended) = oneshot::channel();
+        let left = in_its_own_task(async move {
+            held.await.unwrap();
+            ending.send(()).unwrap();
+            Err(OpError::internal("nobody waits"))
+        });
+        // Polled once, then dropped: the request goes away while its disable still runs.
+        assert!(tokio::time::timeout(Duration::ZERO, left).await.is_err());
+        go.send(()).unwrap();
+        // The task ends in the same step, and this runtime runs one task at a time.
+        ended.await.unwrap();
+        in_its_own_task(async { Err(OpError::internal("a client waits")) }).await
+    });
+
+    assert!(log.contains("nobody waits"), "{log:?}");
+    assert!(!log.contains("a client waits"), "{log:?}");
+    assert_eq!(waited.unwrap_err().message, "a client waits");
+}
+
+/// A defect that stops the task does not leave the client without an answer.
+#[tokio::test]
+async fn a_disable_that_panics_answers_an_internal_error() {
+    let answer = in_its_own_task(async { panic!("a defect") }).await;
+
+    let error = answer.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal, "{error:?}");
+    assert_eq!(
+        error.message,
+        "the task that turns the calendar off stopped"
+    );
 }

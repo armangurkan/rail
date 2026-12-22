@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::oneshot;
+
 use super::login::{
     begun, done, ensure_room, failed, login_accounts, refusal, spawn_pending, wait_for_grant,
 };
@@ -205,7 +207,21 @@ pub(super) async fn disable(
     call: Call,
     request: CalendarDisableRequest,
 ) -> Result<CalendarDisableResponse, OpError> {
-    tokio::spawn(run_disable(call.ctx, request.account))
+    in_its_own_task(run_disable(call.ctx, request.account)).await
+}
+
+/// Run a disable in a task that its request does not own, and answer with its result. With the
+/// request gone, an error would reach nobody: the log keeps it.
+pub(super) async fn in_its_own_task(
+    turning_off: impl Future<Output = Result<CalendarDisableResponse, OpError>> + Send + 'static,
+) -> Result<CalendarDisableResponse, OpError> {
+    let (answer, answered) = oneshot::channel();
+    tokio::spawn(async move {
+        if let Err(Err(error)) = answer.send(turning_off.await) {
+            tracing::warn!(code = ?error.code, error = %error.message, "turning a calendar off failed after its client went away");
+        }
+    });
+    answered
         .await
         .map_err(|_| OpError::internal("the task that turns the calendar off stopped"))?
 }
