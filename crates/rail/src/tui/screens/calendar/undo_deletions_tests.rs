@@ -2,7 +2,8 @@
 //! event, which leaves nothing for `z`, hides no earlier deletion from it, and neither does a
 //! later deletion that was refused. A deletion queued while a later one is still out leaves
 //! nothing for `z` either: not itself, and nothing older. A deletion queued while a later answer
-//! is out offers no `z`, because `z` waits for that answer.
+//! is out offers no `z`, because `z` waits for that answer. And `z` pressed again goes on
+//! waiting for the answer the first one waits for.
 
 use crossterm::event::KeyCode;
 use rail_core::ops::{
@@ -230,4 +231,76 @@ async fn a_later_answer_already_given_leaves_the_queued_deletion_for_z() {
 
     let [deleted] = flow.fake.delete_requests().try_into().unwrap();
     took_back(&flow, deleted.client_token);
+}
+
+/// `z` waits for an answer out, Retro review's deletion is sent, and `z` comes again: it goes on
+/// waiting and says so again. One undo is sent, the answer's, and the deletion's reply offers
+/// the next `z`.
+#[tokio::test]
+async fn a_second_z_goes_on_waiting_for_the_answer_the_first_one_waits_for() {
+    let mut flow = friday().await;
+    let answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    let deletion = deletion_out(&mut flow, retro()).await;
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    settle(&mut flow.screen, answer).await;
+    settle(&mut flow.screen, deletion).await;
+
+    took_back(&flow, answer_token(&flow));
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\" · z undoes"));
+}
+
+/// A note is saved, `z` waits for a later answer, Retro review's deletion is sent, and `z` comes
+/// again: the note save is older than the answer `z` waits for, so the note stays.
+#[tokio::test]
+async fn a_second_z_leaves_what_is_older_than_the_answer_the_first_one_waits_for() {
+    let mut flow = friday().await;
+    note_saved(&mut flow).await;
+    let _answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    let _deletion = deletion_out(&mut flow, retro()).await;
+
+    flow.press(KeyCode::Char('z')).await;
+
+    assert_eq!(flow.fake.note_sets().len(), 1, "z sent no note save");
+}
+
+/// `z` waits for an answer out, two deletions are sent and the earlier one is queued: nothing is
+/// there for `z` to take back, so `z` pressed again still waits for the answer.
+#[tokio::test]
+async fn a_second_z_still_waits_when_a_queued_deletion_left_nothing_for_it() {
+    let mut flow = friday_with(vec![guest(), retro(), planning()]).await;
+    let answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    let earlier = deletion_out(&mut flow, retro()).await;
+    let _later = deletion_out(&mut flow, planning()).await;
+    settle(&mut flow.screen, earlier).await;
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    settle(&mut flow.screen, answer).await;
+
+    took_back(&flow, answer_token(&flow));
+}
+
+/// `z` waits for an answer out, a note save is sent, and `z` comes again: it goes on waiting, and
+/// the answer is taken back once queued.
+#[tokio::test]
+async fn a_second_z_goes_on_waiting_while_a_note_save_is_out() {
+    let mut flow = friday().await;
+    let answer = answer_out(&mut flow).await;
+    flow.press(KeyCode::Char('z')).await;
+    flow.fake.hold_note_set();
+    flow.editor_writes(CHANGED, 0);
+    flow.press(KeyCode::Char('a')).await;
+    assert!(flow.screen.saving_note(), "the note save is out");
+
+    flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
+    settle(&mut flow.screen, answer).await;
+
+    took_back(&flow, answer_token(&flow));
 }

@@ -3,7 +3,8 @@
 //! goes with `calendar.undo`, and an answer gets mail's words; a note save goes as
 //! `note_undo` says. A late reply from an older action never takes the newer one's place.
 //! While the newest action still out is an answer, `z` waits for its reply; a newer deletion
-//! or note save still out makes it take back the record it holds instead. A deletion queued
+//! or note save still out makes it take back the record it holds instead. A `z` that waits goes
+//! on waiting when pressed again, unless a newer action left a record since. A deletion queued
 //! while a later one is out leaves no record, its own or an older one. Mail keeps its own
 //! record, so each screen's `z` takes back its own.
 
@@ -126,8 +127,8 @@ impl LastWrite {
 }
 
 impl CalendarScreen {
-    /// `z`: while the newest action still out is an answer newer than the record, wait for its
-    /// reply, which takes it back once queued; else take back the record now.
+    /// `z`: wait for the answer still out when that is what it takes back (`waits_for_answer`):
+    /// the answer's reply does it once queued. Else take back the record now.
     pub(super) fn undo(&mut self) -> Vec<Effect> {
         if self.waits_for_answer() {
             self.answers.undo_wanted = true;
@@ -160,15 +161,18 @@ impl CalendarScreen {
     /// than the record. A deletion of a stored event still out (`Answers::deleting`) is newer
     /// when sent after it; the removal of a new event leaves nothing for `z`, so it never is. A
     /// note save still out is always newer: no key sends an answer while it is out
-    /// (`holds_for_save`).
+    /// (`holds_for_save`). Once a `z` waits for the answer, the next one does too, whatever is
+    /// out, unless a newer action left a record.
     pub(super) fn waits_for_answer(&self) -> bool {
         let Some(seq) = self.answers.waiting else {
             return false;
         };
+        let newer_than_record = seq > self.answers.installed;
+        if self.answers.undo_wanted {
+            return newer_than_record || self.answers.last.is_none();
+        }
         let deletion = self.answers.deleting.last();
-        seq > self.answers.installed
-            && !self.saving_note()
-            && deletion.is_none_or(|&deletion| deletion < seq)
+        newer_than_record && !self.saving_note() && deletion.is_none_or(|&deletion| deletion < seq)
     }
 
     /// The rows of answer `seq`, which `z` waited for, taken back now that it is queued; a

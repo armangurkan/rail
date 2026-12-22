@@ -516,8 +516,9 @@ summary, when it is, its calendar and your answer now, then the keys:
   of the calendar's writes named below, so a later change or note save takes the answer's place:
   pressed before the daemon has queued the answer, `z` waits for it, unless a later deletion or
   note save is still being sent, and takes nothing back when it was not queued or another answer
-  followed. Mail's `z` takes back only mail's actions (an
-  answer given from mail's reader is one, see
+  followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless a later
+  change or note save was queued since: then it takes back that one. Mail's `z` takes back only
+  mail's actions (an answer given from mail's reader is one, see
   [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
   answers, [new events](#adding-events),
   [changes and deletions](#changing-and-deleting-events) and [note saves](#notes).
