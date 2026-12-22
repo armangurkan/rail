@@ -156,10 +156,11 @@ All notable changes to Rail are recorded here. The format follows
   Rail sends no mail or key check to TypeSafe for that account. An upgrade with split
   inboxes off leaves the existing mail schema at version 17.
 - This version adds a database migration (schema v17: a calendar's id is never given to another
-  calendar). An older Rail refuses the upgraded store. To keep a way back, stop the daemon
-  (`rail daemon stop`) and copy the store before you upgrade:
-  `sqlite3 <store> ".backup '<copy>'"`, where `rail doctor` prints the store's path. To go back,
-  stop the daemon, run `sqlite3 <store> ".restore '<copy>'"`, then start the older Rail.
+  calendar). An older Rail refuses the upgraded store. To keep a way back, copy the store before
+  you upgrade. First note the store's path, which `rail doctor` prints (it starts the daemon if
+  it is not running). Then stop the daemon (`rail daemon stop`) and run
+  `sqlite3 <store> ".backup '<copy>'"`. To go back, stop the daemon, run
+  `sqlite3 <store> ".restore '<copy>'"`, then start the older Rail.
 
 ## [0.11.0] - 2026-11-28
 
