@@ -347,6 +347,7 @@ async fn a_second_z_still_waits_when_an_older_deletion_is_queued_since_the_first
     flow.press(KeyCode::Char('K')).await;
     let answer = answer_out(&mut flow).await;
     flow.press(KeyCode::Char('z')).await;
+    assert_eq!(flow.notice(), Some("undoing…"));
     settle(&mut flow.screen, deletion).await;
     assert_eq!(flow.notice(), Some("deleted \"Retro review\""));
 
