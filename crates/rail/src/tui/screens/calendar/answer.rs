@@ -15,10 +15,8 @@ use super::details::{calendar_line, title, when_line, word};
 use super::undo::{LastWrite, UndoRecord};
 use crate::tui::app::Effect;
 use crate::tui::data::SentAnswer;
-use crate::tui::keys::Action;
 use crate::tui::modals::prompt::{Check, Make};
 use crate::tui::modals::{AnswerBox, Command, Modal, TextPrompt};
-use crate::tui::screens::mail::UNDO_TICKS;
 use crate::tui::screens::mail::status::error_line;
 
 const NOTE_TITLE: &str = "Note to the organizer";
@@ -135,12 +133,8 @@ impl CalendarScreen {
                 if undo_wanted {
                     return self.undo_waited(seq, last.rows);
                 }
-                if newest {
-                    self.answers.install(seq, UndoRecord::Write(last));
-                }
-                let key = self.ctx.keymap.label(Action::GlobalUndo);
-                let text = format!("{} · {key} undoes", done(sent));
-                self.status.notify_for(text, self.tick, UNDO_TICKS);
+                let installed = newest && self.answers.install(seq, UndoRecord::Write(last));
+                self.queued_notice(done(sent), installed);
             }
             Ok(RespondOutcome::Already) => {
                 let text = format!("You already {}.", verb(sent.answer));

@@ -256,6 +256,38 @@ async fn an_older_answers_reply_after_a_newer_ones_leaves_z_on_the_newer() {
     assert_eq!(fake.undo_requests(), [vec![token(1, &accepted)]]);
 }
 
+/// Two answers out; the newer one's reply comes first. The older one's notice, after it, says
+/// only what it sent: `z` takes back the newer one.
+#[tokio::test]
+async fn an_older_answers_reply_after_a_newer_ones_says_only_what_it_sent() {
+    let (mut screen, fake) = boxed().await;
+    let older = screen.update(Msg::Key(key(KeyCode::Char('d'))));
+    keys(&mut screen, &[KeyCode::Char('y')]).await;
+    let newer = screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    settle(&mut screen, newer).await;
+    settle(&mut screen, older).await;
+
+    assert_eq!(screen.status.notice(), Some("declined"));
+    press(&mut screen, KeyCode::Char('z')).await;
+    let accepted = token_of(&fake, Answer::Accepted);
+    assert_eq!(fake.undo_requests(), [vec![token(1, &accepted)]]);
+}
+
+/// Two answers out; the older one's reply comes while the newer one is still out, and says only
+/// what it sent. The newer one's reply then offers `z`.
+#[tokio::test]
+async fn an_older_answers_reply_while_a_newer_one_is_out_says_only_what_it_sent() {
+    let (mut screen, _fake) = boxed().await;
+    let older = screen.update(Msg::Key(key(KeyCode::Char('d'))));
+    keys(&mut screen, &[KeyCode::Char('y')]).await;
+    let newer = screen.update(Msg::Key(key(KeyCode::Char('a'))));
+
+    settle(&mut screen, older).await;
+    assert_eq!(screen.status.notice(), Some("declined"));
+    settle(&mut screen, newer).await;
+    assert_eq!(screen.status.notice(), Some("accepted · z undoes"));
+}
+
 /// `z` while the decline is out, then the accept: the `z` came before the accept, so the
 /// accept's reply takes nothing back and leaves it for `z`.
 #[tokio::test]
