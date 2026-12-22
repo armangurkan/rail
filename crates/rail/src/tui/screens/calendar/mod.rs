@@ -497,6 +497,8 @@ mod read_tests;
 #[cfg(test)]
 mod reopen_tests;
 #[cfg(test)]
+mod undo_deletions_tests;
+#[cfg(test)]
 mod undo_order_tests;
 #[cfg(test)]
 mod undo_tests;

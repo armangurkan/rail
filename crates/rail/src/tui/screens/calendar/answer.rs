@@ -4,6 +4,8 @@
 //! and the daemon cannot drift. The notice names what was sent, which the answer carries back,
 //! so a choice moved while the request is out does not change it.
 
+use std::collections::BTreeSet;
+
 use rail_core::calendar::model::Answer;
 use rail_core::ops::{
     CalendarRespondRequest, EventSummary, OpError, RespondOutcome, RespondTarget, checked_note,
@@ -24,22 +26,25 @@ const NOTE_LABEL: &str = "Note: ";
 const NOTE_HINT: &str = "Enter send · Esc cancel";
 
 /// The event the open answer box, or the note prompt after it, answers, the newest write or
-/// note save `z` can take back, the newest answer still waiting for its reply, and the order of
-/// the actions `z` may take back.
+/// note save `z` can take back, the newest answer and the deletions still waiting for their
+/// replies, and the order of the actions `z` may take back.
 #[derive(Default)]
 pub(super) struct Answers {
     target: Option<i64>,
     pub(super) last: Option<UndoRecord>,
-    /// How many actions took a place in send order, of every kind `z` orders: an answer or a
-    /// stored event's deletion when sent; an event save, a note save or a kept note's removal
-    /// (which `z` cannot take back) when its reply comes. The newest one's place; an answer's
-    /// number is its place.
+    /// How many actions took a place in send order, of every kind `z` orders: an answer, a
+    /// stored event's deletion or a new event's removal (which leaves nothing for `z`) when
+    /// sent; an event save, a note save or a kept note's removal (which `z` cannot take back)
+    /// when its reply comes. The newest one's place; the number of an answer, a deletion or a
+    /// new event's removal is its place.
     pub(super) stamps: u64,
     /// The place of the newest action whose record was installed or spent: an older action's
     /// reply never becomes what `z` takes back.
     pub(super) installed: u64,
     /// The number of the newest answer sent, until its reply comes back.
     pub(super) waiting: Option<u64>,
+    /// The numbers of the stored events' deletions sent, until their replies come back.
+    pub(super) deleting: BTreeSet<u64>,
     /// `z` came while `waiting`: that answer, once queued, is taken back at once.
     pub(super) undo_wanted: bool,
 }

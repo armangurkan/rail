@@ -32,14 +32,14 @@ const KEEP_LINE: &str = "Yes reviews the text; no discards it.";
 const NOT_REGULAR: &str = "the event file is not a regular file";
 const NOTHING_WRITTEN: &str = "Nothing written, so no event was added.";
 
-/// The write flow: the calendars the picker offered, the stage, how many requests were sent,
-/// and the newest deletion still waiting for its answer.
+/// The write flow: the calendars the picker offered, the stage, how many reads and saves were
+/// sent, and the newest deletion still waiting for its answer.
 #[derive(Default)]
 pub(super) struct Editing {
     /// The calendars the open picker lists, in its rows' order.
     pub(super) choices: Vec<CalendarInfo>,
     pub(super) stage: Stage,
-    /// How many reads, saves and deletions were sent: the newest one's number.
+    /// How many reads and saves were sent: the newest one's number.
     pub(super) sent: u64,
     /// The newest deletion or removal sent, until its answer comes back.
     pub(super) waiting: Option<Waiting>,

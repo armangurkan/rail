@@ -23,7 +23,7 @@ use crate::tui::screens::mail::status::NOTICE_TICKS;
 use crate::tui::test_util::{key, settle};
 
 /// Budget sync, as a guest who has not answered: `y` answers it, `a` writes its note.
-fn guest() -> EventSummary {
+pub(super) fn guest() -> EventSummary {
     EventSummary {
         my_response: Response::NeedsAction,
         ..budget()
@@ -31,13 +31,18 @@ fn guest() -> EventSummary {
 }
 
 /// Budget sync's note, changed.
-const CHANGED: &str = "Ask for Q4.\nAnd travel.";
+pub(super) const CHANGED: &str = "Ask for Q4.\nAnd travel.";
 
 /// Friday with Budget sync (a guest's, its note stored) and Retro review (the account's own),
 /// Budget sync chosen.
 async fn friday() -> Flow {
+    friday_with(vec![guest(), retro()]).await
+}
+
+/// `friday` with `events`, the first of them Budget sync.
+pub(super) async fn friday_with(events: Vec<EventSummary>) -> Flow {
     let setup = Setup {
-        events: vec![guest(), retro()],
+        events,
         calendars: vec![work_calendar(None)],
         ..Setup::october()
     };

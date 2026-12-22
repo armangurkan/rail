@@ -14,7 +14,7 @@ use super::CalendarScreen;
 use super::details::{title, when_line};
 use super::edit::Next;
 use super::editing::Stage;
-use super::undo::{LastWrite, UndoRecord};
+use super::undo::LastWrite;
 use crate::tui::app::Effect;
 use crate::tui::event_file::summary::{delete_rows, guests_told};
 use crate::tui::modals::{DeleteBox, Modal};
@@ -31,17 +31,14 @@ pub(super) enum Doomed {
     New { row: RowToken, title: String },
 }
 
-/// The newest deletion or removal sent, until its answer comes back.
+/// The newest deletion or removal sent, until its answer comes back: what its notice names.
+/// `Answers::deleting` holds every deletion still out, for `z`.
 pub(super) struct Waiting {
     seq: u64,
     /// The event's title, escaped.
     title: String,
     /// A deletion of the whole series.
     series: bool,
-    /// A deletion of a stored event: its place in send order, which `z` compares with an answer
-    /// still out. `None` for the removal of a new event Rail is still adding, which leaves no
-    /// record for `z` (`removed`) and so is never newer for it.
-    pub(super) stamp: Option<u64>,
 }
 
 impl CalendarScreen {
@@ -109,7 +106,8 @@ impl CalendarScreen {
     }
 
     /// The delete box answered yes: `calendar.delete` with grace for the event it was opened
-    /// on, in `scope`, or the new event taken back, whatever is chosen now.
+    /// on, in `scope`, or the new event taken back, whatever is chosen now. Only the deletion
+    /// joins those `z` looks at: the removal leaves nothing for it (`removed`).
     pub(super) fn delete_chosen(&mut self, scope: WriteScope) -> Vec<Effect> {
         let doomed = match std::mem::take(&mut self.editing.stage) {
             Stage::Delete(doomed) => *doomed,
@@ -118,9 +116,8 @@ impl CalendarScreen {
                 return Vec::new();
             }
         };
-        self.editing.sent += 1;
-        let seq = self.editing.sent;
-        let (effect, title, series, stamp) = match doomed {
+        let seq = self.answers.stamp();
+        let (effect, title, series) = match doomed {
             Doomed::Stored(shown) => {
                 let request = CalendarDeleteRequest {
                     event: shown.event.id,
@@ -130,17 +127,12 @@ impl CalendarScreen {
                 };
                 let series = scope == WriteScope::Series;
                 let title = title(&shown.event.summary);
-                let stamp = Some(self.answers.stamp());
-                (self.ctx.link.delete(request, seq), title, series, stamp)
+                self.answers.deleting.insert(seq);
+                (self.ctx.link.delete(request, seq), title, series)
             }
-            Doomed::New { row, title } => (self.ctx.link.remove_new(row, seq), title, false, None),
+            Doomed::New { row, title } => (self.ctx.link.remove_new(row, seq), title, false),
         };
-        self.editing.waiting = Some(Waiting {
-            seq,
-            title,
-            series,
-            stamp,
-        });
+        self.editing.waiting = Some(Waiting { seq, title, series });
         vec![effect]
     }
 
@@ -149,26 +141,21 @@ impl CalendarScreen {
         self.editing.waiting.take_if(|waiting| waiting.seq == seq)
     }
 
-    /// `calendar.delete` answered: the newest deletion's notice, and `z` can take it back unless
-    /// a newer action's record was installed or spent first, when the notice offers no `z`; an
-    /// older one a later `x` replaced says nothing. A refusal always says why.
+    /// `calendar.delete` answered: the deletion's record for `z` (`install_deletion`), and the
+    /// newest one's notice, which offers `z` when the record is what `z` takes back. An older
+    /// one a later `x` replaced says nothing. A refusal always says why.
     pub(super) fn deleted(&mut self, seq: u64, result: Result<CalendarWriteResponse, OpError>) {
         let newest = self.newest(seq);
+        self.answers.deleting.remove(&seq);
         let written = match result {
             Ok(written) => written,
             Err(error) => return self.change_failed("Could not delete the event", &error),
         };
-        let Some(Waiting {
-            title,
-            series,
-            stamp,
-            ..
-        }) = newest
-        else {
+        let last = LastWrite::new(written.row, None, self.tick);
+        let undoable = self.answers.install_deletion(seq, last);
+        let Some(Waiting { title, series, .. }) = newest else {
             return;
         };
-        let record = UndoRecord::Write(LastWrite::new(written.row, None, self.tick));
-        let undoable = stamp.is_some_and(|stamp| self.answers.install(stamp, record));
         let series = if series { " for the series" } else { "" };
         self.queued_notice(format!("deleted \"{title}\"{series}"), undoable);
     }

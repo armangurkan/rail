@@ -3,7 +3,8 @@
 //! goes with `calendar.undo`, and an answer gets mail's words; a note save goes as
 //! `note_undo` says. A late reply from an older action never takes the newer one's place.
 //! While the newest action still out is an answer, `z` waits for its reply; a newer deletion
-//! or note save still out makes it take back the record it holds instead. Mail keeps its own
+//! or note save still out makes it take back the record it holds instead. A deletion queued
+//! while a later one is out leaves no record, its own or an older one. Mail keeps its own
 //! record, so each screen's `z` takes back its own.
 
 use std::time::Instant;
@@ -64,6 +65,17 @@ impl Answers {
             self.installed = stamp;
             self.last = None;
         }
+    }
+
+    /// `last`, from the deletion at `stamp`, becomes what `z` takes back as `install` says;
+    /// whether it did. With a later deletion still out it only spends an older record: no
+    /// notice names it then, and a `z` is meant for the later one.
+    pub(super) fn install_deletion(&mut self, stamp: u64, last: LastWrite) -> bool {
+        if self.deleting.last().is_some_and(|&later| later > stamp) {
+            self.spend(stamp);
+            return false;
+        }
+        self.install(stamp, UndoRecord::Write(last))
     }
 
     /// A calendar write `z` can take back, from the action that is the newest now: an event
@@ -145,22 +157,18 @@ impl CalendarScreen {
     }
 
     /// Whether `z` waits for the answer still out: it is the newest action still out and newer
-    /// than the record. A deletion of a stored event still out (`editing.waiting`) is newer when
-    /// sent after it; the removal of a new event has no stamp and leaves no record, so it never
-    /// is. A note save still out is always newer: no key sends an answer while it is out
+    /// than the record. A deletion of a stored event still out (`Answers::deleting`) is newer
+    /// when sent after it; the removal of a new event leaves nothing for `z`, so it never is. A
+    /// note save still out is always newer: no key sends an answer while it is out
     /// (`holds_for_save`).
     fn waits_for_answer(&self) -> bool {
         let Some(seq) = self.answers.waiting else {
             return false;
         };
-        let deletion = self
-            .editing
-            .waiting
-            .as_ref()
-            .and_then(|waiting| waiting.stamp);
+        let deletion = self.answers.deleting.last();
         seq > self.answers.installed
             && !self.saving_note()
-            && deletion.is_none_or(|stamp| stamp < seq)
+            && deletion.is_none_or(|&deletion| deletion < seq)
     }
 
     /// The rows of answer `seq`, which `z` waited for, taken back now that it is queued; a
