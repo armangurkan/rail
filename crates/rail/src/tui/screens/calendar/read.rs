@@ -154,6 +154,14 @@ impl CalendarScreen {
         self.read_if_due()
     }
 
+    /// This screen's disable was answered: the grid reads again now when shown, or its reads
+    /// go stale. The answer does not wait for a status without the calendar, which may never
+    /// come: an engine that fails to start again puts its status on the board without a push.
+    pub(super) fn calendar_turned_off(&mut self) -> Vec<Effect> {
+        self.reads.fresh = false;
+        self.read_if_due()
+    }
+
     /// There is a grid to fill: the body is `Events` and the daemon is connected.
     fn grid_up(&self) -> bool {
         self.status.daemon == DaemonState::Connected && self.body() == Body::Events

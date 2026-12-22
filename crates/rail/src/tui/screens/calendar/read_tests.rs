@@ -9,11 +9,11 @@ use std::sync::Arc;
 use crossterm::event::KeyCode;
 use jiff::civil::{Date, date};
 use jiff::tz::{Offset, TimeZone};
-use rail_core::ops::EventSummary;
 use rail_core::ops::{
     AccountSyncStatus, CalendarEventsResponse, CalendarQueueDepth, CalendarSyncStatus, OpError,
     SyncPhase,
 };
+use rail_core::ops::{CalendarDisableResponse, EventSummary};
 
 use super::CalendarScreen;
 use super::fixtures::all_day;
@@ -474,4 +474,30 @@ async fn a_calendar_turned_off_reads_once_and_its_next_status_reads_nothing() {
     assert_eq!(reads(&fake).len(), 4, "turning it off reads again");
     daemon(&mut screen, DaemonEvent::Progress(Box::new(home_off()))).await;
     assert_eq!(reads(&fake).len(), 4, "still off: {:?}", reads(&fake));
+}
+
+#[tokio::test]
+async fn turning_a_calendar_off_here_reads_again_on_its_answer_alone() {
+    let (mut screen, fake) = both_shown().await;
+    let off = Ok(CalendarDisableResponse {
+        account: "home".into(),
+        dropped: 0,
+    });
+    let effects = screen.update(Msg::Task(TaskResult::Calendar(CalendarEvent::Disabled {
+        account: "home".into(),
+        result: off,
+    })));
+    settle(&mut screen, effects).await;
+    assert_eq!(
+        reads(&fake)[2..],
+        [FakeRead::List { id: 3 }, events_read(4, OCTOBER)],
+        "the answer reads again, with no status of home's"
+    );
+    screen.update(answered(4, vec![on_the_30th(1, "Work's")]));
+    let drawn: Vec<&str> = screen
+        .drawn_events()
+        .iter()
+        .map(|e| e.summary.get().as_str())
+        .collect();
+    assert_eq!(drawn, ["Work's"], "home's event is gone, work's stays");
 }
