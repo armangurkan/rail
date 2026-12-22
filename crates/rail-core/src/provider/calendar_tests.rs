@@ -8,7 +8,7 @@ use crate::calendar::change::ChangeScope;
 use crate::config::{AccountConfig, AccountKind, Config, General, SecretsBackend};
 use crate::paths::Paths;
 use crate::provider::ProviderError;
-use crate::provider::calendar::{EventTarget, https_link};
+use crate::provider::calendar::{EventTarget, https_link, known_zone};
 use crate::provider::tokens::{AccessTokens, GrantedToken};
 use crate::sync::manager::ProviderRequest;
 use crate::sync::providers::{gmail_for, graph_for};
@@ -120,6 +120,18 @@ fn a_target_addresses_its_occurrence_or_its_series_and_refuses_a_series_with_no_
             )),
         ]
     );
+}
+
+/// Chrome, Safari and Node give a user in India the zone's old name, and Ubuntu leaves that name
+/// out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn a_zone_by_its_old_name_is_kept_and_a_windows_name_is_not() {
+    // Act
+    let zones = ["Asia/Calcutta", "Asia/Kolkata", "India Standard Time"].map(known_zone);
+
+    // Assert
+    let kept = |name: &str| Some(name.to_string());
+    assert_eq!(zones, [kept("Asia/Calcutta"), kept("Asia/Kolkata"), None]);
 }
 
 /// A user name or password before the host is how a link shows one site and opens another:

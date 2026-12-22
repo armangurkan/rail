@@ -141,6 +141,14 @@ fn a_bad_date_a_backward_span_a_long_span_and_an_unknown_zone_are_invalid_input(
     }
 }
 
+/// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn a_span_in_a_zone_by_its_old_name_starts_at_that_zones_midnight() {
+    let india = span("2026-11-01", "2026-11-02", "Asia/Calcutta").checked();
+    let midnight: Timestamp = "2026-10-31T18:30:00Z".parse().unwrap();
+    assert_eq!(india.map(|span| span.instants().0), Ok(midnight));
+}
+
 /// Needs the system time zone database for `America/Los_Angeles`.
 #[test]
 fn a_span_starts_and_ends_at_local_midnight_whatever_the_day_length() {
@@ -249,6 +257,20 @@ fn a_join_link_over_the_line_limit_is_left_out_rather_than_cut() {
         ..event_row()
     });
     assert_eq!(at_limit.join_url.unwrap().get(), &link(MAX_LINE_CHARS));
+}
+
+/// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn an_event_zone_by_its_old_name_is_sent_as_the_provider_gave_it() {
+    let when = EventWhen::from(EventTime::Timed {
+        start: Timestamp::from_second(0).unwrap(),
+        end: Timestamp::from_second(60).unwrap(),
+        zone: Some("Asia/Calcutta".into()),
+    });
+    let EventWhen::Timed { time_zone, .. } = when else {
+        panic!("a timed event stays timed");
+    };
+    assert_eq!(time_zone.as_deref(), Some("Asia/Calcutta"));
 }
 
 #[test]

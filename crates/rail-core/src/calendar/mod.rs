@@ -27,3 +27,6 @@ pub mod model;
 pub mod provider_rules;
 #[cfg(test)]
 mod provider_rules_tests;
+pub(crate) mod zones;
+#[cfg(test)]
+mod zones_tests;

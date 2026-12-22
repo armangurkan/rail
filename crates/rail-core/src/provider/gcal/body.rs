@@ -58,7 +58,7 @@ pub(super) fn to_html(text: &str) -> String {
 /// makes no second meeting.
 ///
 /// # Errors
-/// A zone jiff cannot load for a timed event, or a repeat Rail cannot write, in Rail's words.
+/// A zone Rail does not know for a timed event, or a repeat Rail cannot write, in Rail's words.
 pub(super) fn create_body(draft: &EventDraft, zone: &str, key: &str) -> Result<Value, String> {
     let mut body = Map::new();
     body.insert("id".into(), json!(key));
@@ -96,7 +96,7 @@ pub(super) fn create_body(draft: &EventDraft, zone: &str, key: &str) -> Result<V
 /// builds it from the event's own copy `raw`. A meeting is Meet, under `request_id`.
 ///
 /// # Errors
-/// A zone jiff cannot load for timed times, in Rail's words.
+/// A zone Rail does not know for timed times, in Rail's words.
 pub(super) fn update_body(
     changes: &EventChanges,
     zone: &str,

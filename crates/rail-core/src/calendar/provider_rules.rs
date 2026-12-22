@@ -90,8 +90,8 @@ pub fn change_with_join_text(
 
 /// Why Microsoft 365 cannot take an event with `times` in `zone` (`repeats`: the event repeats),
 /// in the words to show; `None` when it can. The checks, in order:
-/// - a zone jiff cannot load gives the words `calendar.events` gives, so no later words name a
-///   zone jiff refuses;
+/// - a zone Rail does not know gives the words `calendar.events` gives, so no later words name
+///   it;
 /// - an all-day or repeating event needs the zone's Windows name, which Rail's table may lack;
 /// - a timed repeating event whose local start, then whose local end, happens twice (the day
 ///   the clocks go back): Microsoft 365 takes a series' times as wall times in a named zone and

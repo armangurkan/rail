@@ -440,6 +440,23 @@ fn utc_known_zone_and_date_starts_are_placed_in_time() {
     );
 }
 
+/// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn a_start_in_a_zone_by_its_old_name_is_placed_in_time() {
+    let india = request(&[
+        "DTSTART;TZID=Asia/Calcutta:20251008T090000",
+        "DTEND;TZID=Asia/Calcutta:20251008T100000",
+    ])
+    .found("read");
+    assert_eq!(
+        india.starts,
+        Some(InviteStart::Instant {
+            start: at("2025-10-08T03:30:00Z"),
+            end: at("2025-10-08T04:30:00Z"),
+        })
+    );
+}
+
 #[test]
 fn an_unknown_zone_or_none_keeps_the_wall_clock_as_text() {
     let windows = request(&[

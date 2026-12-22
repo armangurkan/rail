@@ -15,6 +15,7 @@ use crate::calendar::event::{EventChanges, EventDraft};
 use crate::calendar::model::{
     Answer, Attendee, CalendarWindow, RemoteCalendar, RemoteEvent, Response,
 };
+use crate::calendar::zones::named_zone;
 
 /// The most pages one read follows. A read with more fails rather than return part of itself.
 pub const MAX_CALENDAR_PAGES: usize = 100;
@@ -252,9 +253,9 @@ pub(crate) fn hex_color(text: &str) -> Option<String> {
     (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| text.to_string())
 }
 
-/// `name` when it names a time zone jiff knows (an IANA name; Windows names are not).
+/// `name` when it names a time zone Rail knows (an IANA name; Windows names are not).
 pub(crate) fn known_zone(name: &str) -> Option<String> {
-    jiff::tz::TimeZone::get(name).ok().map(|_| name.to_string())
+    named_zone(name).map(|_| name.to_string())
 }
 
 /// `text` as a link the user may open: `https://` with a host and no user name or password,

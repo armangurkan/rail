@@ -27,7 +27,7 @@ const WORKDAYS: [&str; 5] = ["monday", "tuesday", "wednesday", "thursday", "frid
 /// a timed event, and as the date itself for an all-day one, as RFC 5545 asks for each.
 ///
 /// # Errors
-/// A last day that is not a date, a zone jiff cannot load for a timed last day, or a day
+/// A last day that is not a date, a zone Rail does not know for a timed last day, or a day
 /// outside the range Rail handles, in Rail's words for each.
 pub(crate) fn google_rule(repeat: &Repeat, all_day: bool, zone: &str) -> Result<String, String> {
     let every = match repeat.every {

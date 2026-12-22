@@ -78,7 +78,7 @@ pub(super) fn event(
     }))
 }
 
-/// A timed event's instants and zone (its own, else its calendar's, when jiff knows it), or
+/// A timed event's instants and zone (its own, else its calendar's, when Rail knows it), or
 /// an all-day event's dates.
 fn time(
     start: Option<&EventDateTime>,

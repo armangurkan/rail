@@ -76,6 +76,14 @@ fn a_time_that_happens_twice_takes_the_earlier_instant() {
     assert_eq!(instant, Ok(utc("2026-11-01T08:30:00Z")), "at -07:00");
 }
 
+/// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn a_wall_time_in_a_zone_by_its_old_name_is_read() {
+    let instant = wall_instant(date(2026, 3, 8), at(9, 0), "Asia/Calcutta");
+
+    assert_eq!(instant, Ok(utc("2026-03-08T03:30:00Z")), "at +05:30");
+}
+
 #[test]
 fn an_unknown_zone_and_a_day_past_the_last_instant_are_refused_with_the_existing_words() {
     let day = date(2026, 3, 8);
