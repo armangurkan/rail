@@ -349,3 +349,6 @@ async fn split_daemon_storage_failure_stays_public_until_admission_recovers() {
     wait_ready(&client).await;
     daemon.stop().await;
 }
+
+#[path = "split_repair_queue_tests.rs"]
+mod repair_queue;
