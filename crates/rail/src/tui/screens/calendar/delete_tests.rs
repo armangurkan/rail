@@ -3,6 +3,8 @@
 //! newest deletion's said, and hiding while the read is out. And a new event Rail is still
 //! adding, taken back with `calendar.undo`, with the doubt it may leave listed in `:errors`.
 
+use std::sync::Arc;
+
 use crossterm::event::KeyCode;
 use rail_core::calendar::model::Response;
 use rail_core::config::AccountKind;
@@ -12,6 +14,7 @@ use rail_core::ops::{
 };
 
 use super::choice_tests::pass_completes;
+use super::details_mark_tests::keymap_from;
 use super::edit_tests::{BUDGET, READING, answers, budget, budget_detail, chosen, work_calendar};
 use super::fixtures::{Setup, organized, timed};
 use super::new_event_tests::{Flow, flow_with};
@@ -214,6 +217,18 @@ async fn y_sends_the_deletion_with_grace_and_z_takes_it_back() {
         client_token: token,
     };
     assert_eq!(flow.fake.undo_requests(), [vec![queued]]);
+}
+
+/// `[keys] "global.undo" = "U"`: the deleted notice names it.
+#[tokio::test]
+async fn the_deleted_notice_names_the_key_undo_has() {
+    let mut flow = boxed(budget()).await;
+    let keymap = keymap_from("[keys]\n\"global.undo\" = \"U\"\n");
+    flow.screen.set_keymap(Arc::new(keymap));
+
+    flow.press(KeyCode::Char('y')).await;
+
+    assert_eq!(flow.notice(), Some("deleted \"Budget sync\" · U undoes"));
 }
 
 #[tokio::test]
