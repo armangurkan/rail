@@ -60,7 +60,7 @@ pub enum CalendarOutboxWrite {
     /// provider made a new event: a create row is then marked in doubt (`landed`), at the
     /// write's time. Nothing marks any other kind, and nothing clears the mark. A create that
     /// fails with `CREATE_GONE` is marked `landed = 'gone'`: no later write turns that back to
-    /// `'maybe'`, and the row keeps that error however it fails later.
+    /// `'maybe'`, and the row takes that error again whenever it moves to `failed`.
     Sent { id: i64, found: Option<String> },
     Fail {
         id: i64,
