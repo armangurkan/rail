@@ -1,8 +1,10 @@
 //! The calendar's writes. A sync pass collects everything first, then replaces an account's
 //! calendar list and each calendar's events with what the provider returned, so the store holds
 //! exactly the provider's last answer. Rows are upserted, never deleted and inserted again, so a
-//! calendar or event that is still there keeps its id, and neither `calendars.id` nor
-//! `events.id` is ever reused. Every write runs in one `IMMEDIATE` transaction on the writer's
+//! calendar or event that is still there keeps its id. An `events.id` is never given out twice:
+//! the table has had AUTOINCREMENT since it was made (13). A `calendars.id` is given to no other
+//! calendar from the upgrade to 17 on; an id freed before that upgrade can come once more
+//! (`0017_calendar_ids.sql`). Every write runs in one `IMMEDIATE` transaction on the writer's
 //! connection (`Store::calendar_write`).
 
 use std::collections::BTreeSet;
