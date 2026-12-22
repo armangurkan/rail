@@ -520,21 +520,22 @@ async fn turn_off(screen: &mut CalendarScreen, account: &str) {
     press(screen, KeyCode::Char('y')).await;
 }
 
-/// Home's event on the 30th chosen and its details read; then home's calendar turned off here.
-/// The list, the month and the chosen event are read again at once. Until the month's answer
-/// comes, the grid and the details keep home's event; with it, the choice and its details go
-/// and work's event stays.
-#[tokio::test]
-async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_the_month_answers() {
-    let (mut screen, fake) = both_shown().await;
+/// The event whose details the screen holds.
+fn detailed(screen: &CalendarScreen) -> Option<i64> {
+    let held = screen.choice.detail.held.as_ref();
+    held.map(|detail| detail.event.id)
+}
+
+/// Home's event on the 30th chosen in `both_shown`'s month, and its details read.
+async fn choose_homes_event(screen: &mut CalendarScreen, fake: &FakeCalendar) {
     for code in [KeyCode::Char('j'); 3] {
-        press(&mut screen, code).await;
+        press(screen, code).await;
     }
     for code in [KeyCode::Char('h'), KeyCode::Char('K'), KeyCode::Enter] {
-        press(&mut screen, code).await;
+        press(screen, code).await;
     }
     assert_eq!(screen.choice.id, Some(2), "home's event is chosen");
-    assert_eq!(reads(&fake)[2..], [FakeRead::Event { id: 1, event: 2 }]);
+    assert_eq!(reads(fake)[2..], [FakeRead::Event { id: 1, event: 2 }]);
     let detail = EventDetail {
         event: on_the_30th(2, "Home's"),
         body: None,
@@ -548,8 +549,17 @@ async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_th
         id: 1,
         result,
     })));
-    let held = |screen: &CalendarScreen| screen.choice.detail.held.as_ref().map(|d| d.event.id);
-    assert_eq!(held(&screen), Some(2), "its details hold it");
+    assert_eq!(detailed(screen), Some(2), "its details hold it");
+}
+
+/// Home's event chosen and its details read; then home's calendar turned off here. The list,
+/// the month and the chosen event are read again at once. The month's answer comes first:
+/// until then the grid, the choice and the details keep home's event; with it, the choice and
+/// its details go and work's event stays.
+#[tokio::test]
+async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_the_month_answers() {
+    let (mut screen, fake) = both_shown().await;
+    choose_homes_event(&mut screen, &fake).await;
 
     turn_off(&mut screen, "home").await;
 
@@ -568,7 +578,7 @@ async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_th
         "until the month answers"
     );
     assert_eq!(screen.choice.id, Some(2), "until the month answers");
-    assert_eq!(held(&screen), Some(2), "until the month answers");
+    assert_eq!(detailed(&screen), Some(2), "until the month answers");
     screen.update(answered(4, vec![on_the_30th(1, "Work's")]));
     assert_eq!(
         drawn(&screen),
@@ -576,7 +586,7 @@ async fn turning_a_calendar_off_reads_at_once_and_drops_its_chosen_event_when_th
         "home's event is gone, work's stays"
     );
     assert_eq!(screen.choice.id, None, "the choice goes with it");
-    assert_eq!(held(&screen), None, "and so do its details");
+    assert_eq!(detailed(&screen), None, "and so do its details");
 }
 
 /// A pass of work's sends a read; before it is answered, home's calendar is turned off here,
