@@ -345,7 +345,8 @@ impl fmt::Debug for CalendarChangeRequest {
 }
 
 impl fmt::Debug for CalendarChangeResponse {
-    /// Ids, kinds and states, the file's length, and the changes' lengths and times.
+    /// Ids, kinds and states, the file's length, the changes' lengths and times, and a new
+    /// event's zone.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CalendarChangeResponse")
             .field("kind", &self.kind)
