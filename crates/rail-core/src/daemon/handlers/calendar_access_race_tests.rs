@@ -32,8 +32,8 @@ use crate::store::Store;
 use crate::store::calendar::{CalendarOutcome, CalendarWrite};
 use crate::test_support::{daemon_context, start_daemon};
 
-/// How long a test lets the disable run before it lets the held change go: today the disable
-/// ends first, and with the gate it waits.
+/// How long a test lets the disable run before it lets the held change go: without the calendar
+/// gate the disable ends first, and with it the disable waits.
 const DISABLE_WAIT: Duration = Duration::from_secs(2);
 
 /// Time for a request to reach the calendar gate and wait there.
