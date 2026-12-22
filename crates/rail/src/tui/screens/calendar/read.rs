@@ -132,11 +132,11 @@ impl CalendarScreen {
         self.read_range()
     }
 
-    /// The statuses changed: a completed pass, a calendar status that went away (the calendar
-    /// was turned off, here or elsewhere), or a change in the changes waiting to be sent
-    /// (`writes_changed`), re-reads now when shown, or marks the reads stale when hidden; both
-    /// at once read once. A change that brings the grid reads; one that takes it away marks
-    /// the reads stale.
+    /// The statuses changed, or this screen's save took a queued change's place: a completed
+    /// pass, a calendar status that went away (the calendar was turned off, here or elsewhere),
+    /// or a change in the changes waiting to be sent (`writes_changed`, which that save passes),
+    /// re-reads now when shown, or marks the reads stale when hidden; both at once read once. A
+    /// change that brings the grid reads; one that takes it away marks the reads stale.
     pub(super) fn passes_seen(&mut self, writes_changed: bool) -> Vec<Effect> {
         let mut rose = false;
         for account in &self.accounts {

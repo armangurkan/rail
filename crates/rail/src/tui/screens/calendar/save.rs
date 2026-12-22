@@ -72,7 +72,8 @@ impl CalendarScreen {
     /// Only the save the box waits on counts. Queued: the box closes, the file goes, a replaced
     /// row's `:errors` entry stops offering it, and `z` can take the save back. Refused: the box
     /// stays with why, so `e` still has the text. A save in a queued change's place reads the
-    /// shown range again, because the queue's count is unchanged and no status says so.
+    /// shown range again: a waiting new event replaced leaves the queue's count unchanged, so no
+    /// status says so. A failed change replaced moves a count, and its status reads once more.
     fn save_answered(
         &mut self,
         seq: u64,
