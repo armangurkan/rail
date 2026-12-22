@@ -215,3 +215,108 @@ fn review_never_clears_a_suspension_on_a_pending_job() {
         "a background pass never clears a suspension"
     );
 }
+
+/// Saves a lesson for one conversation, or forgets it, in the first split.
+fn teach(
+    db: &mut Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+    decision: RuleDecision,
+    forget: bool,
+) {
+    let read = SplitTeachReadRequest {
+        thread: thread_ref(db, id).unwrap().unwrap(),
+        expected_revision: snapshot.revision.clone(),
+    };
+    let selected = teach_read(db, &read).unwrap();
+    let request = SplitTeachApplyRequest {
+        thread: read.thread,
+        split_id: snapshot.definitions[0].id,
+        decision,
+        learn_similar: !forget,
+        forget_example: forget,
+        expected_revision: read.expected_revision,
+        expected_rules_revision: selected.rules.rules_revision,
+        expected_epoch: selected.epoch,
+    };
+    write(db, |tx| rules::teach_apply(tx, &request, 1));
+}
+
+fn review(db: &mut Connection) {
+    let generation = runtime(db).unwrap().generation;
+    while let Some(page) = next_page(db, generation).unwrap() {
+        write(db, |tx| apply_page(tx, &page));
+    }
+}
+
+fn due(db: &Connection) -> Vec<i64> {
+    crate::store::splits::due_threads_for_account(db, 1, 30, 10)
+        .unwrap()
+        .iter()
+        .map(|thread| thread.thread_id)
+        .collect()
+}
+
+/// `inbox_fixture` with one more incident, so that two conversations can teach.
+fn two_teachers() -> (Connection, SplitSnapshot) {
+    let (mut db, snapshot) = inbox_fixture();
+    seed(&db, 1, 6);
+    db.execute("UPDATE messages SET subject='Alert INC-' || id, body_text='Production checkout is unavailable. Customers cannot place orders. Page the on-call engineer.' WHERE thread_id=6", []).unwrap();
+    crate::store::mark_split_fixture_bodies(&db).unwrap();
+    write(&mut db, |tx| mark_dirty(tx, &[6], DirtyReason::Semantic));
+    (db, snapshot)
+}
+
+#[test]
+fn an_opposing_lesson_gives_a_reviewed_conversation_back_to_the_hosted_model() {
+    let (mut db, snapshot) = two_teachers();
+    teach(&mut db, &snapshot, 1, RuleDecision::Include, false);
+    review(&mut db);
+    assert_eq!(due(&db), vec![4], "the lesson files conversation 3");
+    teach(&mut db, &snapshot, 6, RuleDecision::Exclude, false);
+    review(&mut db);
+    assert_eq!(due(&db), vec![3, 4], "no lesson decides conversation 3");
+}
+
+#[test]
+fn the_check_of_recorded_decisions_leaves_an_account_to_its_review() {
+    let (mut db, snapshot) = two_teachers();
+    for id in [1, 6] {
+        teach(&mut db, &snapshot, id, RuleDecision::Include, false);
+    }
+    review(&mut db);
+    // Conversation 3 names the newer lesson. The review files it again by the older one.
+    teach(&mut db, &snapshot, 6, RuleDecision::Include, true);
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), vec![4]);
+    review(&mut db);
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), vec![4]);
+}
+
+#[test]
+fn the_check_of_recorded_decisions_covers_an_account_without_a_lesson() {
+    let (mut db, snapshot) = inbox_fixture();
+    let undo = teach_first_thread(&mut db, snapshot);
+    review(&mut db);
+    assert_eq!(due(&db), vec![4]);
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 2));
+    // The review of another account does not hold this one.
+    db.execute(
+        "INSERT INTO split_personal_reviews(account_id,token,until_row) VALUES(2,randomblob(16),0)",
+        [],
+    )
+    .unwrap();
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), vec![1, 3, 4]);
+}
+
+#[test]
+fn the_check_of_recorded_decisions_needs_a_recorded_decision() {
+    let (mut db, _) = inbox_fixture();
+    assert_eq!(due(&db), vec![1, 3, 4]);
+    db.execute("UPDATE split_jobs SET suspended=1 WHERE thread_id=4", [])
+        .unwrap();
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), vec![1, 3]);
+}

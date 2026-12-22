@@ -308,8 +308,8 @@ fn needs_mail_evidence(
     request: &EvaluationRequest,
     input: &PreparedInput,
 ) -> StoreResult<bool> {
-    // Only enrich an already-scheduled, consented evaluation. A Teach action,
-    // background review or cache miss never creates an additional provider job.
+    // Only enrich an already-scheduled, consented evaluation. A missing answer here
+    // never creates a provider job of its own.
     Ok(request.questions.len() < 20
         && input.canonical.completeness.is_complete()
         && request.state["messages"]

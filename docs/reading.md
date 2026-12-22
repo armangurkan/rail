@@ -240,8 +240,9 @@ second conversation to see what actually filed it.
 
 To withdraw an example later, open **Teach me** on the conversation you used,
 select its split, press `t`, then `f`. Forgetting an example preserves the
-individual filing. Stored examples are local to this profile. Each account and
-split has its own choices.
+individual filing. Other conversations that only this example had filed go back
+to the usual split rules and Jev answer. Stored examples are local to this
+profile. Each account and split has its own choices.
 
 When Jev makes a filing, **Teach me** shows which version of the question Rail
 sent. **Question v3** is used for new evaluations. An

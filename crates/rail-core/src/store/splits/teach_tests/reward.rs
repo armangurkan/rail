@@ -457,3 +457,146 @@ fn reward_point_suspends_the_job_its_vote_resolves() {
     );
     assert!(suspended(&db), "the reward vote resolved thread 3 locally");
 }
+
+/// Rejects the proposal shown for one conversation: the opposite becomes a feedback lesson.
+fn reject(db: &mut Connection, config: &SplitSnapshot, id: i64) {
+    let request = offer(db, config, id);
+    let admission = prepare_feedback(db, &request).unwrap();
+    write(db, |tx| rules::teach_feedback(tx, &request, &admission, 9));
+}
+
+fn train(db: &mut Connection) {
+    let trained = reward::candidate(db).unwrap().unwrap().train();
+    assert!(write(db, |tx| reward::publish(tx, &trained)));
+}
+
+fn review(db: &mut Connection) {
+    use super::super::personal_review::{apply_page, next_page};
+    let generation = runtime(db).unwrap().generation;
+    while let Some(page) = next_page(db, generation).unwrap() {
+        write(db, |tx| apply_page(tx, &page));
+    }
+}
+
+/// The local source of conversation 3 and whether its job is in the queue.
+fn third(db: &Connection, config: &SplitSnapshot) -> (ResolutionSource, bool) {
+    let split = config.definitions[0].id;
+    let source = view::resolve_thread(db, 3, &[]).unwrap()[&split].source;
+    let queued = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM split_jobs WHERE thread_id=3 AND suspended=0)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (source, queued)
+}
+
+/// Conversation 3 is filed by the vote of a trained model.
+fn voted() -> (Connection, SplitSnapshot) {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    reject(&mut db, &config, 1);
+    train(&mut db);
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    (db, config)
+}
+
+#[test]
+fn a_new_model_without_a_vote_gives_the_conversation_back_to_the_hosted_model() {
+    let (mut db, config) = voted();
+    reject(&mut db, &config, 4);
+    review(&mut db);
+    assert_eq!(
+        third(&db, &config),
+        (ResolutionSource::None, false),
+        "the conversation waits while the new model trains"
+    );
+    train(&mut db);
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::None, true));
+}
+
+#[test]
+fn a_recheck_that_withdraws_a_vote_gives_the_conversation_back_to_the_hosted_model() {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    reject(&mut db, &config, 1);
+    train(&mut db);
+    write(&mut db, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    // The recheck of conversation 3 still waits when the next model is ready.
+    reject(&mut db, &config, 4);
+    train(&mut db);
+    let point = reward::pending_point(&db).unwrap().unwrap();
+    assert!(write(&mut db, |tx| reward::apply_point(tx, &point)));
+    assert_eq!(third(&db, &config), (ResolutionSource::None, true));
+}
+
+#[test]
+fn a_withdrawn_lesson_does_not_wait_for_a_model_that_trains() {
+    let (mut db, mut config) = fixture();
+    setup(&mut db, &mut config);
+    reject(&mut db, &config, 4);
+    let read = teach_read(&db, &read_request(&db, &config, 1)).unwrap();
+    let lesson = SplitTeachApplyRequest {
+        learn_similar: true,
+        ..choice(&read, config.definitions[0].id)
+    };
+    let saved = write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+    let undo = undo_choice(&lesson, &saved);
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 10));
+    review(&mut db);
+    assert!(reward::candidate(&db).unwrap().is_some(), "a model trains");
+    assert_eq!(third(&db, &config), (ResolutionSource::None, true));
+}
+
+/// Conversation 3 keeps the vote of the first split and has the second question open.
+fn voted_with_a_second_split() -> (Connection, SplitSnapshot) {
+    let (mut db, mut config) = voted();
+    let mut second = definition();
+    second.name = "Outages".into();
+    second.question = "Active customer outages".into();
+    config.definitions.push(second);
+    config.revision = ConfigRevision::from_bytes(b"second question");
+    write(&mut db, |tx| reconcile(tx, &config));
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, true));
+    (db, config)
+}
+
+#[test]
+fn a_recheck_without_a_recorded_vote_never_clears_a_suspension() {
+    let (mut db, config) = voted_with_a_second_split();
+    // Changed mail clears the vote and asks for a recheck.
+    write(&mut db, |tx| mark_dirty(tx, &[3], DirtyReason::Semantic));
+    db.execute("UPDATE split_jobs SET suspended=1 WHERE thread_id=3", [])
+        .unwrap();
+    let point = reward::pending_point(&db).unwrap().unwrap();
+    assert!(write(&mut db, |tx| reward::apply_point(tx, &point)));
+    assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
+}
+
+#[test]
+fn a_vote_waits_only_for_the_model_that_gave_it() {
+    let (mut db, mut config) = voted_with_a_second_split();
+    // The second split has no question left for conversation 3.
+    let read = teach_read(&db, &read_request(&db, &config, 3)).unwrap();
+    let by_hand = choice(&read, config.definitions[1].id);
+    write(&mut db, |tx| rules::teach_apply(tx, &by_hand, 9));
+    // The next model of the first split cannot read its lessons, so it never votes.
+    reject(&mut db, &config, 4);
+    db.execute("UPDATE split_personal_examples SET features=X'FF'", [])
+        .unwrap();
+    train(&mut db);
+    // The models of the second split and of the other account train.
+    reject(&mut db, &config, 2);
+    config.definitions.reverse();
+    reject(&mut db, &config, 1);
+    config.definitions.reverse();
+    review(&mut db);
+    assert_eq!(third(&db, &config), (ResolutionSource::None, true));
+}

@@ -327,24 +327,40 @@ pub(super) fn refresh_job_with_eligibility(
     Ok(())
 }
 
-/// After a background writer (Teach me review, reward recheck) changes a conversation's local
-/// decision, suspend its existing job if no question is left for the hosted model. A background
-/// writer never creates a job and never clears a suspension: new provider work starts only from
-/// mail, setup or the user.
-pub(super) fn refresh_existing_job(conn: &Connection, id: i64) -> StoreResult<()> {
-    if !conn
-        .prepare_cached("SELECT 1 FROM split_jobs WHERE thread_id=?1")?
-        .exists([id])?
-    {
+/// Refresh the job after a background writer (Teach me review, reward recheck, check of recorded
+/// decisions) looked at a conversation. When a recorded lesson or vote no longer holds, its
+/// question goes back to the hosted model: the job is created, or its suspension is cleared.
+/// Without a record a background writer never creates a job and never clears a suspension: other
+/// new provider work starts only from mail, setup or the user. While the model of a recorded vote
+/// still trains, the job stays as it is.
+pub(super) fn refresh_background_job(
+    conn: &Connection,
+    id: i64,
+    had_local_decision: bool,
+) -> StoreResult<()> {
+    if (!had_local_decision || vote_awaits_model(conn, id)?) && thread_pending(conn, id)? {
         return Ok(());
     }
-    if !view::eligible_thread(conn, id)? {
-        return suspend_job(conn, id, false);
-    }
-    if !thread_pending(conn, id)? {
-        suspend_job(conn, id, true)?;
-    }
-    Ok(())
+    refresh_job(conn, id)
+}
+
+/// Whether a lesson or a trained vote is recorded for this conversation, current or not.
+pub(super) fn has_local_decision(conn: &Connection, id: i64) -> StoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM split_memberships WHERE thread_id=?1 AND personal_revision IS NOT NULL",
+        )?
+        .exists([id])?)
+}
+
+fn vote_awaits_model(conn: &Connection, id: i64) -> StoreResult<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM split_memberships m JOIN threads t ON t.id=m.thread_id
+            JOIN split_reward_models r ON r.account_id=t.account_id AND r.split_id=m.split_id
+            WHERE m.thread_id=?1 AND m.reward_version IS NOT NULL AND r.wanted<>r.active",
+        )?
+        .exists([id])?)
 }
 
 /// Whether an enabled question split still waits for a hosted answer for this conversation:

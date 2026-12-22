@@ -73,6 +73,7 @@ pub fn spawn_service(
         next_wake: None,
         undo_wake: None,
         cycle_requested: false,
+        settled_lessons: None,
         #[cfg(test)]
         admission: service.admission.clone(),
     };
@@ -118,6 +119,8 @@ struct Actor {
     next_wake: Option<i64>,
     undo_wake: Option<i64>,
     cycle_requested: bool,
+    /// The lesson clock of the last check for withdrawn local decisions.
+    settled_lessons: Option<i64>,
     #[cfg(test)]
     admission: Arc<support::AdmissionLatch>,
 }
@@ -402,16 +405,17 @@ impl Actor {
     async fn cycle(&mut self) -> Result<(), OpError> {
         self.drain_ready().await?;
         let now = self.clock.now();
-        let (state, personal, learning) = read(self.db.clone(), move |conn| {
+        let settled = self.settled_lessons;
+        let (state, personal, moved, learning) = read(self.db.clone(), move |conn| {
             let state = repository::dispatch_status(conn, now)?;
-            let page = if state.runtime.enabled && state.runtime.ready {
-                repository::personal_review::next_page(conn, state.runtime.generation)?
-            } else {
-                None
-            };
-            let learning =
-                state.runtime.enabled && state.runtime.ready && repository::reward::has_work(conn)?;
-            Ok((state, page, learning))
+            if !state.runtime.enabled || !state.runtime.ready {
+                return Ok((state, None, None, false));
+            }
+            let lessons = repository::personal_review::lesson_clock(conn)?;
+            let moved = (settled != Some(lessons)).then_some(lessons);
+            let page = repository::personal_review::next_page(conn, state.runtime.generation)?;
+            let learning = repository::reward::has_work(conn)?;
+            Ok((state, page, moved, learning))
         })
         .await?;
         if learning {
@@ -423,6 +427,10 @@ impl Actor {
             })
             .await?;
             self.cycle_requested = true;
+        }
+        if let Some(lessons) = moved {
+            self.write(SplitWrite::SettleLocalDecisions).await?;
+            self.settled_lessons = Some(lessons);
         }
         if self.allowed(&state)
             && state.provider_retry_after.is_none()

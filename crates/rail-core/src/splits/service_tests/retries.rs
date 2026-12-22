@@ -305,7 +305,7 @@ async fn split_service_locally_resolved_retry_does_not_starve_the_next_job() {
 /// Account 1 holds A (thread 1, prepared, an incident) due at NOW+2 and B (thread 3, a
 /// newsletter) due at NOW+3, both as retries, and thread 5, an incident like A. A provider
 /// cooldown until NOW+20 holds dispatch without a failed hosted call.
-async fn held_retries_in_one_account() -> (Fixture, SplitId) {
+pub(super) async fn held_retries_in_one_account() -> (Fixture, SplitId) {
     let mut fixture = Fixture::with_seed(5, 100, |conn| {
         conn.execute_batch(
             "UPDATE messages SET subject='Alert INC-' || id, body_text='Production checkout is unavailable. Customers cannot place orders. Page the on-call engineer.';
@@ -348,7 +348,7 @@ async fn held_retries_in_one_account() -> (Fixture, SplitId) {
     (fixture, split)
 }
 
-async fn prepare_conversation(fixture: &Fixture, id: i64) {
+pub(super) async fn prepare_conversation(fixture: &Fixture, id: i64) {
     let thread = fixture.read(|c| repository::thread_ref(c, id).unwrap().unwrap());
     let raw = fixture.read(|c| repository::raw_conversation(c, &thread).unwrap());
     let input = PreparedInput {
