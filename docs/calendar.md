@@ -761,10 +761,11 @@ of a change, a deletion or a removal of a new event that fails says why in the k
   nor deleted again (`This event is waiting to be deleted; undo the delete first.`); `z`, or
   `rail calendar undo`, takes the deletion back.
 - **A new event not sent yet:** `e` opens its file again as you saved it, its `Start` and `End` in
-  the system's time zone when you saved it in another, and saving it takes the queued one's place
-  (`saved the new event "Lunch" again · z removes it`). `x` asks `Remove the new event`, saying
-  Rail has not confirmed it with the calendar yet, and `y` takes it back:
-  `removed the new event "Lunch"`. Once it is being sent it is too late: `e` says
+  the system's time zone when you saved it in another (a time moved into the hour the clocks go
+  back reads as the earlier of the two, so saving can make it an hour earlier), and saving it
+  takes the queued one's place (`saved the new event "Lunch" again · z removes it`). `x` asks
+  `Remove the new event`, saying Rail has not confirmed it with the calendar yet, and `y` takes it
+  back: `removed the new event "Lunch"`. Once it is being sent it is too late: `e` says
   `Rail has sent that change, or is sending it now; edit the event again once the next sync shows it.`
   and `x` says `Too late: Rail is adding this event now. Delete it once the next sync shows it.`
 - **The file** of an edit is deleted as a new event's is.
@@ -902,7 +903,8 @@ refused with the reason; `rail calendar retry` looks for it before sending it ag
 `rail calendar undo` takes it back with a warning (see
 [Changes waiting to be sent](#changes-waiting-to-be-sent)). A new event saved while the system
 was in another time zone opens with its `Start` and `End` moved to the system's zone, at the same
-times.
+times, except that a time moved into the hour the clocks go back reads as the earlier of the two,
+so saving can make it an hour earlier.
 
 ## Changes waiting to be sent
 
