@@ -5,7 +5,9 @@
 use rail_core::splits::SplitViewRevision;
 
 use super::*;
+use crate::cmd::mail::tests::built;
 use crate::tui::modals::Modal;
+use crate::tui::screens::mail::MailContext;
 
 /// Accepts a Ready list at view revision 7, then chooses Jev setup settings, which stores the
 /// choice and sends a List. Returns the Ready list the inactive answers are built from.
@@ -198,23 +200,38 @@ async fn palette_disable_entry_keeps_its_direction() {
     f.stop().await;
 }
 
-/// A profile with sorting off whose Jev key and saved settings remain: the config keeps the
-/// `[split_inboxes]` accounts, and both startup flags are set as `rail` sets them for a saved key
-/// and saved settings. The config has no setup record, so the daemon's key step deletes nothing.
-async fn disabled_with_saved_key_and_settings() -> Fixture {
-    let mut f = Fixture::new().await;
-    std::fs::write(
-        f.paths.config_file(),
-        format!("{CONFIG}[split_inboxes]\nenabled=false\naccounts=['w@example.com']\n"),
-    )
-    .unwrap();
-    f.screen.ctx.split_setup_recorded = true;
-    f.screen.ctx.split_saved_data = true;
+/// A finished Jev setup without a split definition: sorting off, the settings, and the record of
+/// the key. The record names the file key store, which holds no key here, so the daemon's key step
+/// deletes only the record.
+const SETUP_WITHOUT_SPLITS: &str = "[split_inboxes]\nenabled=false\naccounts=['w@example.com']\ndaily_request_limit=100\n[split_inboxes.setup]\nsetup_version=1\ncredential_backend='file'\ncredential_ref='00000000-0000-4000-8000-000000000001'\n";
+
+/// Starts Rail again: a new screen, with the context `rail` builds from the config file as it is
+/// now, and the daemon's answer to its first List. The links and the opener stay the fixture's.
+async fn restart(f: &mut Fixture) {
+    let text = std::fs::read_to_string(f.paths.config_file()).unwrap();
+    let ctx = MailContext {
+        link: f.screen.ctx.link.clone(),
+        calendar: f.screen.ctx.calendar.clone(),
+        opener: f.screen.ctx.opener.clone(),
+        ..built(&f.paths, &text)
+    };
+    f.screen = MailScreen::new(ctx, work_and_home());
     let read = f.screen.read_split_snapshot();
     settle(&mut f.screen, read).await;
     let snapshot = f.screen.split.snapshot.as_ref().expect("a List");
     assert_eq!(snapshot.feature_state, SplitFeatureState::Disabled);
     assert!(snapshot.definitions.is_empty());
+}
+
+/// A profile with sorting off whose Jev key and saved settings remain, just after a start.
+async fn disabled_with_saved_key_and_settings() -> Fixture {
+    let mut f = Fixture::new().await;
+    std::fs::write(
+        f.paths.config_file(),
+        format!("{CONFIG}{SETUP_WITHOUT_SPLITS}"),
+    )
+    .unwrap();
+    restart(&mut f).await;
     f
 }
 
@@ -302,6 +319,29 @@ async fn split_cleanup_stays_offered_for_a_saved_key_after_the_setup_wizard_is_c
 async fn split_cleanup_disappears_after_the_key_of_a_key_only_config_is_deleted() {
     let mut f = disabled_with_only_a_saved_key().await;
     clean_up(&mut f, "k").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
+
+/// Each restart reads the config that the cleanup before it left.
+#[tokio::test]
+async fn split_cleanup_is_offered_after_a_restart_until_the_data_is_deleted() {
+    let mut f = disabled_with_saved_key_and_settings().await;
+    clean_up(&mut f, "k").await;
+    restart(&mut f).await;
+    assert!(
+        !f.screen.ctx.split_setup_recorded,
+        "the key's record is gone"
+    );
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "split data remains after a key-only cleanup"
+    );
+    clean_up(&mut f, "d").await;
+    restart(&mut f).await;
     assert!(
         !f.screen.split_action_available(Action::SplitCleanup),
         "nothing is left to delete"

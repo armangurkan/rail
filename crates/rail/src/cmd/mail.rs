@@ -313,7 +313,7 @@ fn asks_terminal(term: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rail_core::config::splits::{SplitEdit, commit};
     use rail_core::splits::ConfigRevision;
@@ -382,7 +382,7 @@ mod tests {
     }
 
     /// The mail context `rail` would build over `text`.
-    fn built(paths: &Paths, text: &str) -> MailContext {
+    pub(crate) fn built(paths: &Paths, text: &str) -> MailContext {
         let file = paths.config_file();
         let config = rail_core::config::parse(text, &file).unwrap();
         let keymap = Arc::new(
