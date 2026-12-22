@@ -256,6 +256,22 @@ fn no_debug_shows_a_title_a_description_the_file_an_address_or_a_token() {
     assert!(printed[4].contains("12"), "{}", printed[4]);
 }
 
+/// A new event's zone is not secret, so the answer's `Debug` names it.
+#[test]
+fn a_change_answer_debugs_its_zone() {
+    let answer = CalendarChangeResponse {
+        zone: Some("America/New_York".into()),
+        ..answer_with_text()
+    };
+
+    let shown = format!("{answer:?}");
+
+    assert!(
+        shown.contains(r#"zone: Some("America/New_York")"#),
+        "{shown}"
+    );
+}
+
 /// A writable calendar of the account `work`, named `name`.
 fn calendar(name: &str) -> CalendarInfo {
     CalendarInfo {

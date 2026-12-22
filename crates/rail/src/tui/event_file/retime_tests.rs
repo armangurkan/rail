@@ -68,3 +68,48 @@ fn crlf_line_ends_come_back_plain() {
 
     assert_eq!(opened(&queued), MOVED);
 }
+
+/// Only a timed file from another zone is written again: whole days, and a file already in the
+/// zone, keep even their line ends.
+#[test]
+fn whole_days_and_a_file_already_in_the_zone_keep_their_line_ends() {
+    let days = "Title: Off\r\nStart: 2030-01-07\r\nEnd: 2030-01-07\r\n";
+    assert_eq!(opened(days), days);
+    let same = QUEUED.replace('\n', "\r\n");
+    let kept = retimed(&same, "America/Los_Angeles", &ctx(FileMode::Create));
+    assert_eq!(kept, same);
+}
+
+#[test]
+fn a_file_that_asks_for_a_meeting_is_moved_too() {
+    let queued = "Title: Lunch\nStart: 2030-01-07 12:00\nEnd: 2030-01-07 12:30\nMeeting: meet\n";
+
+    let moved = "Title: Lunch\nStart: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\nMeeting: meet\n";
+    assert_eq!(opened(queued), moved);
+}
+
+#[test]
+fn a_tab_led_continuation_of_a_moved_header_is_dropped_too() {
+    let queued = "Title: Lunch\nStart:\n\t2030-01-07 12:00\nEnd: 2030-01-07 12:30\n";
+
+    let moved = "Title: Lunch\nStart: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n";
+    assert_eq!(opened(queued), moved);
+}
+
+#[test]
+fn an_indented_line_of_the_description_after_a_moved_end_is_kept() {
+    let queued = "Title: Lunch\nStart: 2030-01-07 12:00\nEnd: 2030-01-07 12:30\n\nAgenda:\n\
+        \x20 numbers first\n";
+
+    let moved = "Title: Lunch\nStart: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n\nAgenda:\n\
+        \x20 numbers first\n";
+    assert_eq!(opened(queued), moved);
+}
+
+#[test]
+fn a_header_written_with_a_space_before_its_colon_is_moved() {
+    let queued = "Title: Lunch\nStart : 2030-01-07 12:00\nEnd : 2030-01-07 12:30\n";
+
+    let moved = "Title: Lunch\nStart: 2030-01-07 09:00\nEnd: 2030-01-07 09:30\n";
+    assert_eq!(opened(queued), moved);
+}
