@@ -911,9 +911,9 @@ refused with the reason; `rail calendar retry` looks for it before sending it ag
 
 ### A new event saved in another time zone
 
-A new event still waiting, or one that failed, can have been saved while the system was in
-another time zone. The calendar screen and `rail calendar edit --change` open it so that a save
-keeps its times:
+A new event still waiting, or a failed one that can be edited again, can have been saved while the
+system was in another time zone. The calendar screen and `rail calendar edit --change` open it so
+that a save keeps its times:
 
 - **Once, or on whole days:** `Start` and `End` are moved to the system's zone, at the same times.
   Whole days are the same dates.
