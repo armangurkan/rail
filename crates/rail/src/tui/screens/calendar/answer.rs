@@ -32,8 +32,10 @@ const NOTE_HINT: &str = "Enter send · Esc cancel";
 pub(super) struct Answers {
     target: Option<i64>,
     pub(super) last: Option<UndoRecord>,
-    /// How many actions `z` may take back were sent or installed, of every kind: the newest
-    /// one's place in send order. An answer's number is its place.
+    /// How many actions took a place in send order, of every kind `z` orders: an answer or a
+    /// stored event's deletion when sent; an event save, a note save or a kept note's removal
+    /// (which `z` cannot take back) when its reply comes. The newest one's place; an answer's
+    /// number is its place.
     pub(super) stamps: u64,
     /// The place of the newest action whose record was installed or spent: an older action's
     /// reply never becomes what `z` takes back.
