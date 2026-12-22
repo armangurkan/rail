@@ -63,57 +63,68 @@ fn a_lesson_answers_the_open_question_beside_the_vote_of_another_split() {
     assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
 }
 
+/// A stored answer of the hosted model holds whatever it says: yes, unsure or no.
 #[test]
 fn a_lesson_answers_the_open_question_beside_the_hosted_answer_of_another_split() {
-    let (mut db, mut config) = fixture();
-    setup(&mut db, &mut config);
-    let mut outages = definition();
-    outages.name = "Outages".into();
-    outages.question = "Active customer outages".into();
-    config.definitions.push(outages);
-    config.revision = ConfigRevision::from_bytes(b"two questions");
-    write(&mut db, |tx| reconcile(tx, &config));
-    let (first, second) = (config.definitions[0].id, config.definitions[1].id);
-    let sources = |db: &Connection| {
-        let resolved = view::resolve_thread(db, 3, &[]).unwrap();
-        (resolved[&first].source, resolved[&second].source)
-    };
-    let input = input_of_three(&db);
-    seed_model_prediction(&mut db, 3, first);
-    // Both splits have a lesson that fits conversation 3.
-    teach_with_a_fifth(&mut db, &config, first);
-    let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
-    let lesson = SplitTeachApplyRequest {
-        learn_similar: true,
-        ..choice(&read, second)
-    };
-    write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
-    let before = (ResolutionSource::Model, ResolutionSource::None);
-    assert_eq!(sources(&db), before);
-    assert!(write(&mut db, |tx| prepare(tx, &input)));
-    let after = (ResolutionSource::Model, ResolutionSource::Personal);
-    assert_eq!(sources(&db), after);
+    for hosted in [0.99, 0.5, 0.1] {
+        let (mut db, mut config) = fixture();
+        setup(&mut db, &mut config);
+        let mut outages = definition();
+        outages.name = "Outages".into();
+        outages.question = "Active customer outages".into();
+        config.definitions.push(outages);
+        config.revision = ConfigRevision::from_bytes(b"two questions");
+        write(&mut db, |tx| reconcile(tx, &config));
+        let (first, second) = (config.definitions[0].id, config.definitions[1].id);
+        let sources = |db: &Connection| {
+            let resolved = view::resolve_thread(db, 3, &[]).unwrap();
+            (resolved[&first].source, resolved[&second].source)
+        };
+        let input = input_of_three(&db);
+        seed_model_prediction(&mut db, 3, first);
+        let answer = "UPDATE split_predictions SET probability=?1 WHERE thread_id=3";
+        assert_eq!(db.execute(answer, [hosted]).unwrap(), 1);
+        write(&mut db, |tx| view::reproject(tx, &[3]));
+        // Both splits have a lesson that fits conversation 3.
+        teach_with_a_fifth(&mut db, &config, first);
+        let read = teach_read(&db, &read_request(&db, &config, 5)).unwrap();
+        let lesson = SplitTeachApplyRequest {
+            learn_similar: true,
+            ..choice(&read, second)
+        };
+        write(&mut db, |tx| rules::teach_apply(tx, &lesson, 9));
+        let before = (ResolutionSource::Model, ResolutionSource::None);
+        assert_eq!(sources(&db), before, "hosted: {hosted}");
+        assert!(write(&mut db, |tx| prepare(tx, &input)));
+        let after = (ResolutionSource::Model, ResolutionSource::Personal);
+        assert_eq!(sources(&db), after, "hosted: {hosted}");
+    }
 }
 
 #[test]
 fn a_repeated_preparation_writes_nothing() {
+    const NEWSLETTER: &str = "UPDATE messages SET subject='Community newsletter',body_text=
+        'Read our latest articles and attend our webinar.' WHERE thread_id=3";
+    const THANKS: &str = "UPDATE messages SET body_text='Thanks' WHERE thread_id=3";
     let filed = (ResolutionSource::Personal, false);
     let open = (ResolutionSource::None, true);
-    for (is_newsletter, state) in [(false, filed), (true, open)] {
+    for (case, mail, has_lesson, state) in [
+        ("a lesson fits", "", true, filed),
+        ("no lesson fits", NEWSLETTER, true, open),
+        ("too little text to compare", THANKS, true, open),
+        ("the account has no lesson", "", false, open),
+    ] {
         let (mut db, mut config) = fixture();
         setup(&mut db, &mut config);
-        db.execute(
-            "UPDATE messages SET subject='Community newsletter',body_text=
-            'Read our latest articles and attend our webinar.' WHERE thread_id=3 AND ?1",
-            [is_newsletter],
-        )
-        .unwrap();
-        teach_with_a_fifth(&mut db, &config, config.definitions[0].id);
+        db.execute_batch(mail).unwrap();
+        if has_lesson {
+            teach_with_a_fifth(&mut db, &config, config.definitions[0].id);
+        }
         let input = input_of_three(&db);
         assert!(write(&mut db, |tx| prepare(tx, &input)));
-        assert_eq!(third(&db, &config), state);
+        assert_eq!(third(&db, &config), state, "{case}");
         let written = rows_written(&db);
         assert!(write(&mut db, |tx| prepare(tx, &input)));
-        assert_eq!(rows_written(&db), written, "newsletter: {is_newsletter}");
+        assert_eq!(rows_written(&db), written, "{case}");
     }
 }
