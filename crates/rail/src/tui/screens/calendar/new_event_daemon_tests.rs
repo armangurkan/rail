@@ -1,9 +1,11 @@
 //! `n` against the real daemon (`test_daemon`), its store read afterwards: a save for a
-//! calendar that left the store while the editor was open.
+//! calendar that left the store while the editor was open, and a file near the size limit.
 
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::KeyCode;
+use rail_core::calendar::change::CalendarChange;
+use rail_core::daemon::MAX_FRAME_BYTES;
 use rail_core::paths::Paths;
 
 use super::fixtures::statuses;
@@ -78,4 +80,39 @@ async fn a_new_event_for_a_calendar_removed_while_its_editor_was_open_is_refused
     let later = later.lock().unwrap().clone();
     assert_eq!(later.len(), 1, "home's calendar was stored");
     assert_ne!(later[0], removed, "home's calendar has an id of its own");
+}
+
+/// 17 KiB under `MAX_FRAME_BYTES`, the cap of the screen's read. The daemon keeps 16 KiB of each
+/// reply for its envelope and refuses a new event whose `calendar.change` answer would not fit
+/// in the rest, so a file of this size is a little under the largest one it keeps.
+const NEAR_THE_LIMIT: usize = MAX_FRAME_BYTES - 17 * 1024;
+
+/// A file near the size limit, valid once its description's trailing spaces are trimmed, is
+/// saved through the daemon: work's calendar gets one queued new event whose text is the whole
+/// file, and the screen says it was added.
+#[tokio::test]
+async fn a_valid_file_near_the_limit_is_saved_through_the_daemon_with_its_whole_text() {
+    let (daemon, work) = RealDaemon::start(&work_and_home_accounts()[..1], |seed| {
+        let work = seed.account("work");
+        seed.calendars(work, vec![writable("primary", "Work")]);
+        work
+    })
+    .await;
+    let mut flow = shown(&daemon).await;
+    let text = format!("{TYPED}{}", " ".repeat(NEAR_THE_LIMIT - TYPED.len()));
+    flow.editor_writes(text.clone(), 0);
+
+    flow.press(KeyCode::Char('n')).await;
+    flow.press(KeyCode::Char('y')).await;
+
+    let rows = daemon.writes(&[work]);
+    let [row] = rows.as_slice() else {
+        panic!("one queued change: {rows:?}");
+    };
+    let Some(CalendarChange::Create { text: queued, .. }) = &row.change else {
+        panic!("a new event: {row:?}");
+    };
+    let (sent, saved) = (queued.len(), text.len());
+    assert!(*queued == text, "the whole file: {sent} of {saved} bytes");
+    assert_eq!(flow.notice(), Some("added \"Budget sync\" · z undoes"));
 }
