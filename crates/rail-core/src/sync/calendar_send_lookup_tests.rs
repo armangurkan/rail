@@ -531,6 +531,19 @@ async fn a_first_try_taken_id_whose_lookup_fails_fails_in_doubt_with_the_taken_w
     assert_failed_in_doubt(&row(&rig, id), TAKEN);
 }
 
+/// The lookup before failing finds nothing: the failure stands, in doubt, with its words.
+#[tokio::test(start_paused = true)]
+async fn a_first_try_taken_id_whose_lookup_finds_nothing_keeps_the_taken_words() {
+    let rig = Rig::new();
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+
+    let taken = Created::Taken(ProviderError::permanent(TAKEN));
+    let id = first_google_try(&rig, taken).await;
+
+    assert_eq!(rig.h.mock.lookups().len(), 1);
+    assert_failed_in_doubt(&row(&rig, id), TAKEN);
+}
+
 /// A 404 on a first try is about the calendar: nothing was made, so nothing is looked up.
 #[tokio::test(start_paused = true)]
 async fn a_404_on_a_first_try_makes_no_lookup() {
@@ -544,4 +557,24 @@ async fn a_404_on_a_first_try_makes_no_lookup() {
     let failed = (row.state, row.in_doubt);
     assert_eq!(failed, (CalendarOutboxState::Failed, false), "{row:?}");
     assert_eq!(rig.h.mock.lookups(), Vec::<LookupCall>::new());
+}
+
+/// The one lookup before failing finds the event deleted or moved: the row says so, and its
+/// retry posts nothing, even when Google no longer shows the event at all.
+#[tokio::test(start_paused = true)]
+async fn a_first_try_whose_lookup_finds_the_event_gone_is_never_posted_again() {
+    let rig = Rig::new();
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Gone);
+    let taken = Created::Taken(ProviderError::permanent(TAKEN));
+    let id = first_google_try(&rig, taken).await;
+    let first = row(&rig, id);
+
+    retry(&rig, id);
+    rig.h.mock.set_lookup(&key(1), KeyLookup::Absent);
+    rig.h.mock.queue_create(Created::Made(Some(key(1))));
+    send_due(&rig, AccountKind::Gmail).await;
+
+    assert_eq!(keys_posted(&rig), [key(1)], "posted by the first try alone");
+    assert_failed_in_doubt(&first, CREATE_GONE);
+    assert_failed_in_doubt(&row(&rig, id), CREATE_GONE);
 }

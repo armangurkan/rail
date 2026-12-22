@@ -886,8 +886,9 @@ refusing it. When a try ended without an answer (a timeout, a dropped connection
 restart while it was sending, or no connection at all, such as a save made offline), the event may
 already exist. Rail says it could not tell whether the calendar added it, and the change can only
 be retried or taken back. A retry first looks for the event, and sends it again only when it is
-not found. Taking back such a change cannot remove an event an earlier try added; delete it in
-the calendar if it shows after the next sync.
+not found. On Google Calendar, once Rail has seen that an earlier try added the event and that it
+was deleted or moved since, no retry sends it again. Taking back such a change cannot remove an
+event an earlier try added; delete it in the calendar if it shows after the next sync.
 
 A Microsoft 365 new event in that state is never sent again on its own: Rail looks for it after a
 pause, and when it does not find it the change fails and waits for a retry. Two Microsoft 365

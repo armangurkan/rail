@@ -2,7 +2,8 @@
 //! without Rail learning the answer leaves the row in doubt: the event may exist. So a resend
 //! looks the key up first, a failure about to give up on a row in doubt looks once, and so does
 //! a create whose answer named no usable id or said the key was used. A found event settles the
-//! row as sent. A lookup counts no attempt of its own and sends nothing.
+//! row as sent; one deleted or moved since fails it, and no retry sends it again. A lookup
+//! counts no attempt of its own and sends nothing.
 
 use super::calendar::CalendarTask;
 use super::calendar_send::{Called, Unsent};
@@ -95,7 +96,8 @@ impl CalendarTask {
 
     /// `called` as it settles `row`, unless it would fail a create in doubt (one that was, or
     /// that this try leaves so) and no lookup ran in this send (`looked`): then one lookup
-    /// first, and a found event is sent instead.
+    /// first, and a found event is sent instead. One deleted or moved since fails with the gone
+    /// words, which keep a later retry from sending it again.
     pub(super) async fn before_failing(
         &self,
         row: &CalendarOutboxRow,
@@ -108,7 +110,8 @@ impl CalendarTask {
         }
         match self.look_up(row, key).await {
             Ok(KeyLookup::Live(id)) => went(Some(id)),
-            Ok(KeyLookup::Gone | KeyLookup::Absent) | Err(_) => called,
+            Ok(KeyLookup::Gone) => in_doubt(ProviderError::permanent(CREATE_GONE)),
+            Ok(KeyLookup::Absent) | Err(_) => called,
         }
     }
 
