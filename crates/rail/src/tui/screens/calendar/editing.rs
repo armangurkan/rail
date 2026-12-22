@@ -327,7 +327,7 @@ impl CalendarScreen {
         Vec::new()
     }
 
-    /// The box for a new event's `text`: its first error alone, or its rows and note, with the
+    /// The box for a new event's `text`: its first error alone, or its rows and notes, with the
     /// daemon's words when the calendar cannot make the meeting it asks for.
     fn review_new(&mut self, opened: Box<Opened>, text: String) -> Vec<Effect> {
         let icons = self.ctx.icons;

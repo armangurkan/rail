@@ -1,6 +1,7 @@
 //! A new event's file queued in another zone, opened again in the file's zone: its Start and
 //! End written at the same instants, and every other line, continuations and the description
-//! included, left as written.
+//! included, left as written. Where the moved file would read as another event, it opens as it
+//! was saved, in the zone it was saved in.
 
 use rail_core::ops::EventTimes;
 

@@ -94,8 +94,9 @@ impl CalendarScreen {
         }
     }
 
-    /// A waiting new event's saved `text`, opened again in create mode, its times written in the
-    /// screen's zone when it was queued in another; its save takes the place of the queued `row`.
+    /// A waiting new event's saved `text`, opened again in create mode: in the screen's zone when
+    /// it then reads as the same event, else in the zone it was saved in (see [`reopen_new`]). Its
+    /// save takes the place of the queued `row`.
     fn reopen_create(
         &mut self,
         row: RowToken,

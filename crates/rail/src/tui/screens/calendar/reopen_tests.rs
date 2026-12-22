@@ -43,6 +43,9 @@ const SAVED_TEXT: &str = "Title: Budget sync\nStart: 2025-10-10 15:30\nEnd: 2025
     Where: Room 4\nGuests:\nOptional:\nRepeat: no\n\nAgenda to follow.\n";
 /// The row the fake queues every write as.
 const QUEUED_ROW: i64 = 1;
+/// A new event's file that repeats at a time of day, as it was saved in New York.
+const LATE_CALL: &str = "Title: Late call\nStart: 2025-10-10 21:00\nEnd: 2025-10-10 21:30\n\
+    Repeat: weekdays\n";
 
 pub(super) fn row(row: i64) -> RowToken {
     RowToken {
@@ -114,6 +117,22 @@ pub(super) async fn new_event_chosen() -> Flow {
     )
     .await;
     flow.fake.change_answer(Ok(new_change()));
+    flow
+}
+
+/// The waiting new event chosen, `calendar.change` answering `LATE_CALL` queued in New York.
+async fn late_call_chosen() -> Flow {
+    let flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        text: Some(LATE_CALL.into()),
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
     flow
 }
 
@@ -246,19 +265,7 @@ async fn a_new_event_from_another_zone_saved_as_opened_says_so_and_sends_nothing
 /// the zone, and a save that changes only the title sends the same series.
 #[tokio::test]
 async fn a_repeating_new_event_from_another_zone_keeps_its_zone_and_the_box_names_it() {
-    let call = "Title: Late call\nStart: 2025-10-10 21:00\nEnd: 2025-10-10 21:30\n\
-        Repeat: weekdays\n";
-    let mut flow = chosen(
-        provisional(WriteState::Queued),
-        budget_detail(budget()),
-        None,
-    )
-    .await;
-    flow.fake.change_answer(Ok(CalendarChangeResponse {
-        text: Some(call.into()),
-        zone: Some("America/New_York".into()),
-        ..new_change()
-    }));
+    let mut flow = late_call_chosen().await;
     let seen = editor_edits(&flow, |text| {
         text.replace("Title: Late call", "Title: Night call")
     });
@@ -267,7 +274,7 @@ async fn a_repeating_new_event_from_another_zone_keeps_its_zone_and_the_box_name
 
     let opened = seen.lock().unwrap().clone();
     assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].1, call);
+    assert_eq!(opened[0].1, LATE_CALL);
     let shown = flow.shown();
     assert!(
         shown.contains("The times are in America/New_York, the time zone"),
@@ -286,6 +293,33 @@ async fn a_repeating_new_event_from_another_zone_keeps_its_zone_and_the_box_name
         end: RepeatEnd::Never,
     };
     assert_eq!(request.draft.repeat, Some(weekdays));
+}
+
+/// The zone stays while the box is open: after `e` in the box, and after a refused save and `e`,
+/// the box still names it, and each save sends it.
+#[tokio::test]
+async fn a_new_event_that_keeps_its_zone_keeps_it_when_its_text_is_opened_again() {
+    let mut flow = late_call_chosen().await;
+    flow.fake
+        .create_answer(Err(OpError::internal("the queue is full")));
+    editor_edits(&flow, |text| {
+        text.replace("Title: Late call", "Title: Night call")
+    });
+    let note = "The times are in America/New_York, the time zone";
+
+    for keys in ["e", "e", "ye"] {
+        for pressed in keys.chars() {
+            flow.press(KeyCode::Char(pressed)).await;
+        }
+        let shown = flow.shown();
+        assert!(shown.contains(note), "after {keys}: {shown}");
+    }
+    flow.press(KeyCode::Char('y')).await;
+
+    let zones: Vec<String> = (flow.fake.create_requests().into_iter())
+        .map(|request| request.zone)
+        .collect();
+    assert_eq!(zones, ["America/New_York"; 2]);
 }
 
 #[tokio::test]
