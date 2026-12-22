@@ -149,7 +149,8 @@ impl CalendarScreen {
         self.editing.waiting.take_if(|waiting| waiting.seq == seq)
     }
 
-    /// `calendar.delete` answered: the newest deletion's notice, and `z` can take it back; an
+    /// `calendar.delete` answered: the newest deletion's notice, and `z` can take it back unless
+    /// a newer action's record was installed or spent first, when the notice offers no `z`; an
     /// older one a later `x` replaced says nothing. A refusal always says why.
     pub(super) fn deleted(&mut self, seq: u64, result: Result<CalendarWriteResponse, OpError>) {
         let newest = self.newest(seq);
