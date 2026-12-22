@@ -107,9 +107,9 @@ pub struct NewCalendarWrite {
     /// Not sent before this, Unix seconds: the undo grace.
     pub not_before: i64,
     pub client_token: String,
-    /// The message whose invitation an answer replies to; only an answer has one. A message id
-    /// can be reused once its message is gone, so a reader also compares the remote id the
-    /// change's snapshot names.
+    /// The message whose invitation an answer replies to; only an answer has one. The id of a
+    /// message deleted before migration 18 can name another message, so a reader also compares
+    /// the remote id the change's snapshot names.
     pub message_id: Option<i64>,
     /// The event's iCalendar UID: an answer to a stored event copies it from the event, an
     /// answer to an invitation from the invitation.

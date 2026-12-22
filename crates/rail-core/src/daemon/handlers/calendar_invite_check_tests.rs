@@ -2,7 +2,7 @@
 //! through a real daemon: what is "not found", and the refusals in their order.
 
 use super::calendar_invite_tests::{
-    CORP, Came, WORK_ADDRESS, answer, budget, came, invited, primary, rows, weekly, work,
+    CORP, Came, Mail, WORK_ADDRESS, answer, budget, came, invited, primary, rows, weekly, work,
 };
 use super::calendar_read_tests::account;
 use crate::calendar::model::{Answer, EventStatus, RemoteEvent, Response};
@@ -449,16 +449,25 @@ async fn a_newer_request_for_the_series_leaves_an_occurrences_request_answerable
     assert_eq!((queued_or(came), queued), (Ok(()), vec![Some(request)]));
 }
 
-/// The store gives a deleted message's number to the next message: an answer chosen from
-/// the message that held it (by its provider id and account) is refused, and nothing is
-/// queued for the invitation now under that number.
+/// Message `id` of `m` is deleted, by a Rail from before the store kept the highest id
+/// deleted (migration 18): the next message stored gets that number.
+fn delete_as_before_the_upgrade(m: &Mail, id: i64) {
+    m.sql(&format!(
+        "DELETE FROM messages WHERE id = {id};
+         UPDATE message_ids SET highest_deleted = 0;"
+    ));
+}
+
+/// A number freed before migration 18 can name another message: an answer chosen from the
+/// message that held it (by its provider id and account) is refused, and nothing is queued
+/// for the invitation now under that number.
 #[tokio::test]
 async fn an_answer_chosen_from_a_message_whose_number_was_given_again_is_refused() {
     let (r, (work, first)) = invited(&[work()], |m| {
         let work = m.account("work", "tg", &["g1"]);
         m.calendar(work, primary(WORK_ADDRESS), Vec::new());
         let first = m.invite("g1", REQUEST);
-        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        delete_as_before_the_upgrade(m, first);
         m.deliver_at(work, "t2", &[("g2", BASE_MS)]);
         assert_eq!(
             m.message_id("g2"),
@@ -478,6 +487,37 @@ async fn an_answer_chosen_from_a_message_whose_number_was_given_again_is_refused
     let came = came(&r, &chosen_from_g1(first)).await;
 
     assert_eq!(came, not_found(first));
+    assert!(rows(&r, work).is_empty());
+}
+
+/// A number typed from an earlier listing, as `rsvp m<id>` is, whose message has left the
+/// store since: the message stored after it has another number, so the answer is refused and
+/// nothing is queued for that message's organizer.
+#[tokio::test]
+async fn an_answer_to_a_number_whose_message_left_goes_to_no_later_invitation() {
+    let (r, (work, listed)) = invited(&[work()], |m| {
+        let work = m.account("work", "tg", &["g1"]);
+        m.calendar(work, primary(WORK_ADDRESS), Vec::new());
+        let listed = m.invite("g1", REQUEST);
+        m.sql(&format!("DELETE FROM messages WHERE id = {listed};"));
+        m.deliver_at(work, "t2", &[("g2", BASE_MS)]);
+        let other = Invite {
+            uid: Some("other@example.net"),
+            organizer: Some("mallory@example.net"),
+            ..REQUEST
+        };
+        m.invite("g2", other);
+        (work, listed)
+    })
+    .await;
+    let typed = CalendarRespondRequest {
+        note: Some("Running late".into()),
+        ..answer(listed, Answer::Accepted, "tok-1")
+    };
+
+    let came = came(&r, &typed).await;
+
+    assert_eq!(came, not_found(listed));
     assert!(rows(&r, work).is_empty());
 }
 
@@ -529,7 +569,7 @@ async fn an_answer_chosen_in_one_account_is_refused_for_the_same_message_id_in_a
         let work = m.account("work", "tg", &["g1"]);
         m.calendar(work, primary(WORK_ADDRESS), Vec::new());
         let first = m.invite("g1", REQUEST);
-        m.sql(&format!("DELETE FROM messages WHERE id = {first};"));
+        delete_as_before_the_upgrade(m, first);
         let home = m.account("home", "th", &["g1"]);
         assert_eq!(
             m.message_id("g1"),

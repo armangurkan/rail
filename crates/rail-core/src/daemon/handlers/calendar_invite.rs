@@ -108,10 +108,10 @@ fn visible<'a>(
     Ok(None)
 }
 
-/// `Ok` unless `chosen` names another message than `invitation`, of `account`: the store
-/// gives a deleted message's number to the next message, in this account or another, and a
-/// provider id is unique only within its account. The refusal is the one for a message with
-/// no invitation.
+/// `Ok` unless `chosen` names another message than `invitation`, of `account`: a number freed
+/// before migration 18 can name another message, in this account or another, and a provider
+/// id is unique only within its account. The refusal is the one for a message with no
+/// invitation.
 fn same_message(
     chosen: Chosen<'_>,
     invitation: &StoredInvitation,

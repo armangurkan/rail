@@ -121,7 +121,7 @@ async fn after_esc_a_push_turning_the_calendar_off_says_nothing() {
     assert!(!line.starts_with(CALENDAR_OFF), "{line}");
 }
 
-/// The store gives a deleted message's number to the next message: a re-read that finds the
+/// A number freed before store schema 18 can name another message: a re-read that finds the
 /// box's number under another provider id closes it, as for a message that is gone.
 #[tokio::test]
 async fn a_reread_that_finds_another_message_under_the_boxs_number_closes_the_box() {

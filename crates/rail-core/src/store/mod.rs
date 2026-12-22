@@ -69,6 +69,8 @@ mod invitation_view_tests;
 pub mod invitations;
 #[cfg(test)]
 pub(crate) mod invitations_tests;
+#[cfg(test)]
+mod message_ids_tests;
 pub mod migrations;
 pub mod notes;
 #[cfg(test)]

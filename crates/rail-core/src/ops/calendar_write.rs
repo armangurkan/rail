@@ -332,9 +332,8 @@ pub enum RespondTarget {
     /// The invitation in a message, by the store's message id. The invitation sets what it
     /// covers, so `series` is refused. `message_remote` and `account` bind the answer to the
     /// message the front end chose: its provider id, and the name `config.toml` gives its
-    /// account (as `InvitationSummary::account` names it). The store gives a deleted message's
-    /// number to the next message, in any account, so the daemon refuses the answer when
-    /// either differs.
+    /// account (as `InvitationSummary::account` names it). The daemon refuses the answer when
+    /// either differs: a number freed before store schema 18 can name another message.
     Invitation {
         message: i64,
         #[serde(default)]

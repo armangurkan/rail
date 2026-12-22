@@ -255,6 +255,7 @@ that does not by itself mean Rail is broken.
   so the migration recreates them.
   Test main migrations on databases with split storage absent and installed. An additive
   migration leaves the optional schema in place. After rebuilding `messages`, also recreate
+  `message_ids_deleted`, which keeps a deleted message's id from being given to another one, and
   `split_invalidate_body` when the supported split schema is installed, and restore any
   active split-count triggers on rebuilt tables before publishing counts again.
 - The interface is opinionated, and wherever a choice is cheap it is offered. Rail picks one way

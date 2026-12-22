@@ -15,11 +15,15 @@ use crate::provider::{Body, Envelope, Mailbox, Relabel, RemoteId};
 use crate::sync::batch::{Batch, BatchOutcome, Origin, Prune, ResumeToken, StateUpdate, Sweep};
 use folder_snapshot::{changed_folders, folder_threads, kind_action_threads, store_folders};
 
-const UPSERT: &str = "INSERT INTO messages (account_id, thread_id, remote_id, message_id,
+/// A new message's id is above every stored one and above the highest one deleted (migration
+/// 18), so no message ever gets an id another one had. A message already stored keeps its id.
+const UPSERT: &str = "INSERT INTO messages (id, account_id, thread_id, remote_id, message_id,
     in_reply_to, references_ids, subject, from_json, to_json, cc_json, bcc_json, date, snippet,
     is_read, is_starred, is_draft, size, internal_date, origin, searched_at, synced_at,
     from_text, to_text, reply_to_json)
-  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+  VALUES ((SELECT max(highest_deleted, COALESCE((SELECT max(id) FROM messages), 0)) + 1
+      FROM message_ids),
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
     ?20, ?21, ?22, ?23, ?24)
   ON CONFLICT(account_id, remote_id) DO UPDATE SET
     thread_id = excluded.thread_id, message_id = excluded.message_id,

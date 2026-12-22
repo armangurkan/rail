@@ -168,17 +168,17 @@ All notable changes to Rail are recorded here. The format follows
   `calendar.note` to another key.
 - Split inboxes are off after installation or upgrade. Until you opt in for an account,
   Rail sends no mail or key check to TypeSafe for that account. An upgrade with split
-  inboxes off leaves the existing mail schema at version 17.
-- This version adds database migrations (schema v13 to v17: the calendar, its changes waiting to
-  be sent and its notes). An older Rail refuses the upgraded store. To keep a way back, copy the
-  store before you upgrade. First note the store's path, which `rail doctor` prints (it starts
-  the daemon if it is not running). Then stop the daemon (`rail daemon stop`) and run
-  `sqlite3 <store> ".backup '<copy>'"`. The copy holds your mail, so put it in a folder that
-  only you can open, such as the store's own. To go back, quit every Rail window and every
-  program that runs `rail mcp` (an open one starts the newer daemon again), stop the daemon and
-  put the older `rail` in place. Then run `sqlite3 <store> ".restore '<copy>'"` and start the
-  older Rail. What Rail stored after the copy is lost, such as calendar notes and changes still
-  waiting to be sent.
+  inboxes off leaves the existing mail schema at version 18.
+- This version adds database migrations (schema v13 to v18: the calendar, its changes waiting to
+  be sent, its notes, and message numbers that are never given out again). An older Rail refuses
+  the upgraded store. To keep a way back, copy the store before you upgrade. First note the
+  store's path, which `rail doctor` prints (it starts the daemon if it is not running). Then stop
+  the daemon (`rail daemon stop`) and run `sqlite3 <store> ".backup '<copy>'"`. The copy holds
+  your mail, so put it in a folder that only you can open, such as the store's own. To go back,
+  quit every Rail window and every program that runs `rail mcp` (an open one starts the newer
+  daemon again), stop the daemon and put the older `rail` in place. Then run
+  `sqlite3 <store> ".restore '<copy>'"` and start the older Rail. What Rail stored after the copy
+  is lost, such as calendar notes and changes still waiting to be sent.
 
 ## [0.11.0] - 2026-11-28
 

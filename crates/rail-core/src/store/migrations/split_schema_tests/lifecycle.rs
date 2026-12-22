@@ -4,7 +4,9 @@ use super::super::{
     LATEST_VERSION, SplitLayout, apply_migration, install_split_schema, migrate, migrate_up_to,
     split_schema, splits_installed, uninstall_split_schema,
 };
+use crate::provider::mock::envelope;
 use crate::store::{Store, StoreError};
+use crate::sync::batch::Batch;
 
 fn mail_and_consent(conn: &Connection) {
     conn.execute_batch(
@@ -445,4 +447,41 @@ fn the_calendar_id_migration_keeps_split_storage_and_every_calendar_reference() 
     assert_eq!(scalar(&conn, "SELECT calendar_id FROM events"), 4);
     let sequence = "SELECT seq FROM sqlite_sequence WHERE name = 'calendars'";
     assert_eq!(scalar(&conn, sequence), 4);
+}
+
+/// The message id migration (18) as an upgrade meets it on a store with split storage
+/// installed: split storage stays, with its body trigger, its consent and what it holds of
+/// the message, and the id of a message deleted afterwards is not given to a new one.
+#[test]
+fn the_message_id_migration_keeps_split_storage_and_gives_no_id_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.db");
+    let mut old = Store::open_at_version(&path, 17).unwrap();
+    let tx = old.conn.transaction().unwrap();
+    split_schema::install_objects(&tx, SplitLayout::Product).unwrap();
+    mail_and_consent(&tx);
+    tx.commit().unwrap();
+    drop(old);
+
+    let mut store = Store::open(&path).unwrap();
+
+    let conn = &store.conn;
+    assert_eq!(scalar(conn, "PRAGMA user_version"), LATEST_VERSION);
+    assert!(splits_installed(conn).unwrap());
+    assert_eq!(body_trigger_count(conn), 1);
+    let consent = "SELECT consent_version FROM split_accounts";
+    assert_eq!(scalar(conn, consent), 2);
+    let verified = "SELECT message_id FROM split_verified_bodies";
+    assert_eq!(scalar(conn, verified), 33);
+    let broken = "SELECT count(*) FROM pragma_foreign_key_check";
+    assert_eq!(scalar(conn, broken), 0);
+    conn.execute("DELETE FROM messages WHERE id = 33", [])
+        .unwrap();
+    let batch = Batch {
+        upserts: vec![envelope("later", "thread", 86_400_000)],
+        ..Batch::new(1)
+    };
+    store.apply(&batch, 1_700_000_000).unwrap();
+    let later = "SELECT id FROM messages WHERE remote_id = 'later'";
+    assert_eq!(scalar(&store.conn, later), 34);
 }

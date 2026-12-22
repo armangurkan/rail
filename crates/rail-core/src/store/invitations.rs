@@ -455,8 +455,8 @@ fn own_address(
 
 /// Record on its invitation the answer a sent row gave `by` its route, at `now`. Only a
 /// row answering an invitation in mail has one, and only while its message is still the one
-/// the answer was queued from, in the row's account: message ids are reused, so the message's
-/// remote id must match the queued one.
+/// the answer was queued from, in the row's account: an id freed before migration 18 can name
+/// another message, so the message's remote id must match the queued one.
 pub(super) fn record_answer(
     tx: &Transaction,
     row: &CalendarOutboxRow,
