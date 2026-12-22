@@ -168,6 +168,37 @@ async fn edit_change_of_a_new_event_left_as_it_was_saves_nothing() {
     );
 }
 
+/// A waiting new event queued in New York opens moved to the session's zone; left as it
+/// opened, it saves nothing, as one queued in this zone does.
+#[tokio::test]
+async fn edit_change_of_a_new_event_from_another_zone_left_as_it_opened_saves_nothing() {
+    let mut answer = change(WriteKind::Create, None, Some(LUNCH), None);
+    answer["zone"] = json!("America/New_York");
+    let daemon = Scripted::default()
+        .then(
+            "calendar.writes",
+            listing(WriteKind::Create, WriteState::Queued),
+        )
+        .then("calendar.change", answer)
+        .then("calendar.list", listed(vec![calendar(2, "Team", true)]));
+    let mut opened = String::new();
+    let mut editor = |path: &Path| -> Result<i32, String> {
+        opened = std::fs::read_to_string(path).unwrap();
+        Ok(0)
+    };
+
+    let ran = edit_change(&daemon, 12, "", &mut editor).await;
+
+    assert!(ran.result.is_ok(), "{:?}", ran.result);
+    assert!(opened.contains("Start: 2030-01-07 09:00\n"), "{opened}");
+    assert_eq!(
+        (ran.out.as_str(), ran.err.as_str()),
+        ("", &*format!("{UNCHANGED}\n"))
+    );
+    let asked = ["calendar.writes", "calendar.change", "calendar.list"];
+    assert_eq!(daemon.asked(), asked);
+}
+
 /// A failed change opens written over the event as a read shows it now, so saved as it opened
 /// it still changes the event: its review shows, and a yes sends it again in its place.
 #[tokio::test]

@@ -212,6 +212,34 @@ async fn a_reopened_new_event_saved_as_opened_says_so_and_leaves_its_row() {
     assert!(flow.stage().contains("Idle"), "{}", flow.stage());
 }
 
+/// A waiting new event queued in New York opens moved to the screen's zone (UTC); saved as it
+/// opened, it says so and sends nothing, as one queued in this zone does.
+#[tokio::test]
+async fn a_new_event_from_another_zone_saved_as_opened_says_so_and_sends_nothing() {
+    let mut flow = chosen(
+        provisional(WriteState::Queued),
+        budget_detail(budget()),
+        None,
+    )
+    .await;
+    flow.fake.change_answer(Ok(CalendarChangeResponse {
+        zone: Some("America/New_York".into()),
+        ..new_change()
+    }));
+    let seen = editor_edits(&flow, str::to_string);
+
+    flow.press(KeyCode::Char('e')).await;
+
+    let opened = seen.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    let text = &opened[0].1;
+    assert!(text.contains("Start: 2025-10-10 19:30\n"), "{text}");
+    assert_eq!(flow.notice(), Some(NO_CHANGES));
+    assert_eq!(flow.fake.create_requests(), Requests::new());
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+    assert_eq!(flow.files(), Vec::<PathBuf>::new());
+}
+
 #[tokio::test]
 async fn e_on_a_new_event_being_sent_or_sent_says_to_wait_for_the_sync() {
     for state in [WriteState::Sending, WriteState::Sent] {
