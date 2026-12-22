@@ -48,23 +48,23 @@ use crate::test_support::{daemon_context, start_daemon};
 
 const ACCESS: &str = "the-access-token";
 const REFRESH: &str = "the-refresh-token";
-const CODE: &str = "the-authorization-code";
-const WORK: &str = "[general]\nsecrets = \"file\"\n\n[[accounts]]\nname = \"work\"\nkind = \"gmail\"\naddress = \"me@example.com\"\nclient_id = \"cid\"\nclient_secret = \"GOCSPX-test-secret\"\n";
+pub(super) const CODE: &str = "the-authorization-code";
+pub(super) const WORK: &str = "[general]\nsecrets = \"file\"\n\n[[accounts]]\nname = \"work\"\nkind = \"gmail\"\naddress = \"me@example.com\"\nclient_id = \"cid\"\nclient_secret = \"GOCSPX-test-secret\"\n";
 const CORP: &str = "[general]\nsecrets = \"file\"\n\n[[accounts]]\nname = \"corp\"\nkind = \"m365\"\naddress = \"me@example.com\"\nclient_id = \"cid\"\n";
-const GOOGLE_LIST: &str = "/calendar/v3/users/me/calendarList";
+pub(super) const GOOGLE_LIST: &str = "/calendar/v3/users/me/calendarList";
 const GRAPH_LIST: &str = "/v1.0/me/calendars";
 
-struct Harness {
+pub(super) struct Harness {
     _tmp: tempfile::TempDir,
-    paths: Paths,
-    client: DaemonClient,
-    urls: UnboundedReceiver<Url>,
-    server: MockServer,
+    pub(super) paths: Paths,
+    pub(super) client: DaemonClient,
+    pub(super) urls: UnboundedReceiver<Url>,
+    pub(super) server: MockServer,
     _daemon: tokio::task::JoinHandle<Result<(), OpError>>,
 }
 
 /// The token endpoint's answer: no `scope` field, which means everything asked was granted.
-fn granted_all() -> Value {
+pub(super) fn granted_all() -> Value {
     json!({
         "access_token": ACCESS, "refresh_token": REFRESH,
         "expires_in": 3600, "token_type": "Bearer"
@@ -78,7 +78,7 @@ async fn harness(config: &str, tokens: Value) -> Harness {
 }
 
 /// `harness`, with `before` given the paths and the context before the daemon starts.
-async fn harness_with(
+pub(super) async fn harness_with(
     config: &str,
     tokens: Value,
     before: impl FnOnce(&Paths, DaemonContext) -> DaemonContext,
@@ -138,7 +138,7 @@ async fn mount_identity(server: &MockServer) {
 }
 
 /// The calendar list at `at`, answered with `body` for the token the login granted.
-async fn mount_list(server: &MockServer, at: &str, answer: ResponseTemplate) {
+pub(super) async fn mount_list(server: &MockServer, at: &str, answer: ResponseTemplate) {
     Mock::given(method("GET"))
         .and(path(at))
         .and(header("authorization", format!("Bearer {ACCESS}").as_str()))
@@ -147,7 +147,7 @@ async fn mount_list(server: &MockServer, at: &str, answer: ResponseTemplate) {
         .await;
 }
 
-fn google_calendars() -> ResponseTemplate {
+pub(super) fn google_calendars() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
         "kind": "calendar#calendarList",
         "items": [owned("me@example.com", "Me")],
@@ -168,7 +168,7 @@ async fn requests_to(server: &MockServer, at: &str) -> usize {
         .count()
 }
 
-async fn enable(client: &DaemonClient, account: &str) -> Result<BeginResponse, OpError> {
+pub(super) async fn enable(client: &DaemonClient, account: &str) -> Result<BeginResponse, OpError> {
     let request = CalendarEnableRequest {
         account: account.into(),
         open_browser: true,
@@ -184,7 +184,7 @@ fn query(url: &Url, key: &str) -> String {
 }
 
 /// Play the browser: wait for the opener, then follow the redirect with `extra` in the query.
-async fn browser(urls: &mut UnboundedReceiver<Url>, extra: &str) {
+pub(super) async fn browser(urls: &mut UnboundedReceiver<Url>, extra: &str) {
     let url = tokio::time::timeout(Duration::from_secs(5), urls.recv())
         .await
         .expect("the browser was asked")
@@ -196,7 +196,7 @@ async fn browser(urls: &mut UnboundedReceiver<Url>, extra: &str) {
         .unwrap();
 }
 
-async fn wait(client: &DaemonClient, id: &PendingId, secs: u64) -> WaitResponse {
+pub(super) async fn wait(client: &DaemonClient, id: &PendingId, secs: u64) -> WaitResponse {
     let request = WaitRequest {
         id: id.clone(),
         timeout_secs: Some(secs),

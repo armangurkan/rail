@@ -2,7 +2,10 @@
 //! test seeds before the daemon starts: a change planned while the calendar was on is queued
 //! before the flag goes off, so the disable drops it with the rest; a change planned after it
 //! is refused. `queue_gate` holds a change between its plan and its queue write. The offline
-//! provider has no calendar, so no calendar task runs and nothing sends the rows.
+//! provider has no calendar, so no calendar task runs and nothing sends the rows; the child
+//! `reenable_tests` runs one and turns the calendar on again.
+
+mod reenable_tests;
 
 use std::future::Future;
 use std::sync::Arc;
