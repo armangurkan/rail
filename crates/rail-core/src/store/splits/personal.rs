@@ -333,8 +333,8 @@ pub(super) fn classify(
 }
 
 /// Decide only the splits that nothing else decides, and return whether a lesson decided one.
-/// This clears no record. A lesson that was forgotten can come back by an undo, and its record
-/// then files the conversation again.
+/// This clears no record: only a split that a lesson files now gets a new one. A split that stays
+/// open keeps the record of a forgotten lesson, so an undo of the forget files it again.
 pub(super) fn classify_open(
     conn: &Connection,
     thread: &ThreadRef,
