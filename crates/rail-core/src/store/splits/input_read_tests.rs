@@ -38,7 +38,8 @@ fn a_conversation_is_read_through_its_own_messages_not_through_the_accounts() {
 }
 
 /// The anchor is the first sender. Of two messages in the same second, the lower id is the first.
-/// The provider's own milliseconds give the other order here, and with them the index does.
+/// The provider's own milliseconds give the other order here, and it is the order of the index
+/// `messages_by_thread_internal`.
 #[test]
 fn the_lower_id_gives_the_anchor_when_two_oldest_messages_have_the_same_second() {
     let (conn, _) = fixture();
