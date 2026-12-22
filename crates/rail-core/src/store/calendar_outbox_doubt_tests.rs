@@ -463,7 +463,13 @@ fn expired(store: &mut Store, _: i64) {
 /// it fails later: the words of the later failure would promise that a retry sends it.
 #[test]
 fn a_gone_create_that_fails_again_keeps_the_gone_words() {
-    for fails_again in [refused_again, given_up, expired] as [fn(&mut Store, i64); 3] {
+    type FailsAgain = fn(&mut Store, i64);
+    let ways: [(&str, FailsAgain); 3] = [
+        ("refused again", refused_again),
+        ("given up", given_up),
+        ("expired", expired),
+    ];
+    for (how, fails_again) in ways {
         let (mut store, id) = queued_create();
         claimed(&mut store, id, NOW);
         let gone = Failure::Permanent(CREATE_GONE.into());
@@ -476,7 +482,8 @@ fn a_gone_create_that_fails_again_keeps_the_gone_words() {
 
         fails_again(&mut store, id);
 
-        assert_eq!(column::<String>(&store, id, "state"), "failed");
-        assert_eq!(column::<String>(&store, id, "last_error"), CREATE_GONE);
+        let last_error = column::<String>(&store, id, "last_error");
+        assert_eq!(column::<String>(&store, id, "state"), "failed", "{how}");
+        assert_eq!(last_error, CREATE_GONE, "{how}");
     }
 }
