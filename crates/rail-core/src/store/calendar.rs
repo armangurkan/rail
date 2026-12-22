@@ -1,13 +1,13 @@
 //! The calendar's writes. A sync pass collects everything first, then replaces an account's
 //! calendar list and each calendar's events with what the provider returned, so the store holds
 //! exactly the provider's last answer. Rows are upserted, never deleted and inserted again, so a
-//! calendar or event that is still there keeps its id, and `events.id` is never reused. Every
-//! write runs in one `IMMEDIATE` transaction on the writer's connection
-//! (`Store::calendar_write`).
+//! calendar or event that is still there keeps its id, and neither `calendars.id` nor
+//! `events.id` is ever reused. Every write runs in one `IMMEDIATE` transaction on the writer's
+//! connection (`Store::calendar_write`).
 
 use std::collections::BTreeSet;
 
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::calendar_outbox::{self, CalendarOutboxOutcome, CalendarOutboxWrite};
 use super::calendar_outbox_clear;
@@ -71,34 +71,48 @@ pub(crate) fn replace_calendars(
     Ok(ids)
 }
 
+/// The account's calendar `remote_id` as listed: updated in place when the store has it, else
+/// inserted; its id. Updating first takes no id: an insert that meets a conflict would still
+/// take one from AUTOINCREMENT's sequence.
 fn upsert_calendar(
     tx: &Transaction,
     account_id: i64,
     calendar: &RemoteCalendar,
 ) -> Result<i64, StoreError> {
-    Ok(tx.query_row(
-        "INSERT INTO calendars (account_id, remote_id, name, color, is_primary, can_write,
-           selected, time_zone, can_meet)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (account_id, remote_id) DO UPDATE SET
-           name = excluded.name, color = excluded.color, is_primary = excluded.is_primary,
-           can_write = excluded.can_write, selected = excluded.selected,
-           time_zone = excluded.time_zone, can_meet = excluded.can_meet
-         RETURNING id",
-        params![
-            account_id,
-            calendar.remote_id,
-            calendar.name,
-            calendar.color,
-            calendar.is_primary,
-            calendar.can_write,
-            calendar.selected,
-            calendar.time_zone,
-            calendar.can_meet
-        ],
-        |r| r.get(0),
-    )?)
+    let run = |sql: &str| {
+        tx.query_row(
+            sql,
+            params![
+                account_id,
+                calendar.remote_id,
+                calendar.name,
+                calendar.color,
+                calendar.is_primary,
+                calendar.can_write,
+                calendar.selected,
+                calendar.time_zone,
+                calendar.can_meet
+            ],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    if let Some(id) = run(UPDATE_CALENDAR).optional()? {
+        return Ok(id);
+    }
+    Ok(run(INSERT_CALENDAR)?)
 }
+
+/// A listed calendar's columns written over the stored row, its id returned; the window and
+/// `synced_at` are kept.
+const UPDATE_CALENDAR: &str = "UPDATE calendars SET name = ?3, color = ?4, is_primary = ?5,
+       can_write = ?6, selected = ?7, time_zone = ?8, can_meet = ?9
+     WHERE account_id = ?1 AND remote_id = ?2
+     RETURNING id";
+/// A calendar the store does not have yet.
+const INSERT_CALENDAR: &str = "INSERT INTO calendars (account_id, remote_id, name, color,
+       is_primary, can_write, selected, time_zone, can_meet)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+     RETURNING id";
 
 /// Upsert the calendar's `events` with their attendees, delete its events not among them, and
 /// record `window` and `now` as its last good pass. The number stored and the number deleted.

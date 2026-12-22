@@ -154,7 +154,12 @@ All notable changes to Rail are recorded here. The format follows
   `calendar.note` to another key.
 - Split inboxes are off after installation or upgrade. Until you opt in for an account,
   Rail sends no mail or key check to TypeSafe for that account. An upgrade with split
-  inboxes off leaves the existing mail schema at version 16.
+  inboxes off leaves the existing mail schema at version 17.
+- This version adds a database migration (schema v17: a calendar's id is never given to another
+  calendar). An older Rail refuses the upgraded store. To keep a way back, stop the daemon
+  (`rail daemon stop`) and copy the store before you upgrade:
+  `sqlite3 <store> ".backup '<copy>'"`, where `rail doctor` prints the store's path. To go back,
+  stop the daemon, run `sqlite3 <store> ".restore '<copy>'"`, then start the older Rail.
 
 ## [0.11.0] - 2026-11-28
 

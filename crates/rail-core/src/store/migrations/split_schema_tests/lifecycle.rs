@@ -1,7 +1,8 @@
 use rusqlite::Connection;
 
 use super::super::{
-    LATEST_VERSION, apply_migration, install_split_schema, splits_installed, uninstall_split_schema,
+    LATEST_VERSION, SplitLayout, apply_migration, install_split_schema, migrate, migrate_up_to,
+    split_schema, splits_installed, uninstall_split_schema,
 };
 use crate::store::{Store, StoreError};
 
@@ -407,4 +408,41 @@ fn a_damaged_or_newer_split_schema_does_not_block_a_mail_migration() {
         assert_eq!(scalar(&conn, "PRAGMA user_version"), LATEST_VERSION + 1);
         assert_eq!(body_trigger_count(&conn), 0);
     }
+}
+
+/// The calendar id migration (17) as an upgrade meets it on a store with split storage
+/// installed: split storage stays, with its body trigger and consent, and the event still
+/// points at its calendar, whose id now starts AUTOINCREMENT's sequence.
+#[test]
+fn the_calendar_id_migration_keeps_split_storage_and_every_calendar_reference() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    migrate_up_to(&mut conn, 16).unwrap();
+    let tx = conn.transaction().unwrap();
+    split_schema::install_objects(&tx, SplitLayout::Product).unwrap();
+    mail_and_consent(&tx);
+    tx.execute_batch(
+        "INSERT INTO calendars (id, account_id, remote_id, name) VALUES (4, 1, 'primary', 'Work');
+         INSERT INTO events (calendar_id, remote_id, all_day, starts_at, ends_at, status,
+           my_response) VALUES (4, 'standup', 0, 10, 20, 'confirmed', 'organizer');",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    migrate(&mut conn).unwrap();
+
+    assert_eq!(scalar(&conn, "PRAGMA user_version"), LATEST_VERSION);
+    assert!(splits_installed(&conn).unwrap());
+    assert_eq!(body_trigger_count(&conn), 1);
+    assert_eq!(
+        scalar(&conn, "SELECT consent_version FROM split_accounts"),
+        2
+    );
+    assert_eq!(
+        scalar(&conn, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    assert_eq!(scalar(&conn, "SELECT calendar_id FROM events"), 4);
+    let sequence = "SELECT seq FROM sqlite_sequence WHERE name = 'calendars'";
+    assert_eq!(scalar(&conn, sequence), 4);
 }
