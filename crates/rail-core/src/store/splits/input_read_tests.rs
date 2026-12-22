@@ -2,7 +2,8 @@ use super::tests::add_message;
 use super::*;
 use crate::store::splits::{test_support::fixture, thread_ref};
 
-/// The steps of SQLite's plan for `sql` that visit the messages table.
+/// The steps of SQLite's plan for `sql` that visit the messages table. The name is compared as a
+/// word, because the step that walks the whole table ends with it: `SCAN messages`.
 fn visits_to_messages(conn: &Connection, sql: &str) -> Vec<String> {
     let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
     let steps: Vec<String> = statement
@@ -12,7 +13,7 @@ fn visits_to_messages(conn: &Connection, sql: &str) -> Vec<String> {
         .unwrap();
     steps
         .into_iter()
-        .filter(|step| step.contains(" messages "))
+        .filter(|step| step.split_whitespace().any(|word| word == "messages"))
         .collect()
 }
 
@@ -34,6 +35,21 @@ fn a_conversation_is_read_through_its_own_messages_not_through_the_accounts() {
             );
         }
     }
+}
+
+/// The anchor is the first sender. Of two messages in the same second, the lower id is the first.
+#[test]
+fn the_lower_id_gives_the_anchor_when_two_oldest_messages_have_the_same_second() {
+    let (conn, _) = fixture();
+    let thread = thread_ref(&conn, 1).unwrap().unwrap();
+    for (id, from) in [
+        (301, "second@elsewhere.test"),
+        (300, "first@elsewhere.test"),
+    ] {
+        add_message(&conn, id, 1_600_000_000, 1_600_000_000_000, from);
+    }
+    let anchor = find_anchor(&conn, &thread).unwrap().unwrap();
+    assert_eq!(anchor.address, "first@elsewhere.test");
 }
 
 /// A draft was never sent, and a conversation belongs to one account: neither read takes such a
