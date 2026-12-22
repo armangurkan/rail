@@ -517,7 +517,8 @@ summary, when it is, its calendar and your answer now, then the keys:
   pressed before the daemon has queued the answer, `z` waits for it, unless a later deletion or
   note save is still being sent, and takes nothing back when it was not queued or another answer
   followed. Pressed again while it waits, `z` goes on waiting for the same answer, unless a later
-  change or note save was queued since: then it takes back that one. Mail's `z` takes back only
+  change or note save was queued since: then it takes back that one. When a later action changes
+  what `z` takes back, the notice that offered `z` leaves the key bar. Mail's `z` takes back only
   mail's actions (an answer given from mail's reader is one, see
   [Answering from the reader](#answering-from-the-reader)), and the calendar's `z` only its
   answers, [new events](#adding-events),

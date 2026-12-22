@@ -13,7 +13,6 @@ use rail_core::ops::{
 use super::CalendarScreen;
 use super::notes::Saving;
 use crate::tui::app::Effect;
-use crate::tui::keys::Action;
 use crate::tui::screens::mail::UNDO_TICKS;
 use crate::tui::screens::mail::status::error_line;
 
@@ -74,11 +73,9 @@ impl CalendarScreen {
             self.status.notify(words, self.tick);
             return;
         }
-        let key = self.ctx.keymap.label(Action::GlobalUndo);
-        let text = format!("{words} · {key} undoes");
-        self.status.notify_for(text, self.tick, UNDO_TICKS);
         let record = NoteRecord::new(target.clone(), restore, base, self.tick);
         self.answers.set_note(record);
+        self.queued_notice(words, true);
     }
 
     /// `z`'s save of the record's old text, numbered as the note saves are.

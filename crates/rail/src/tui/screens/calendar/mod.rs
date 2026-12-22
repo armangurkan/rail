@@ -337,7 +337,7 @@ impl CalendarScreen {
 
 impl Screen for CalendarScreen {
     fn update(&mut self, msg: Msg) -> Vec<Effect> {
-        match msg {
+        let effects = match msg {
             Msg::Key(key) => self.on_key(key),
             Msg::Tick => {
                 self.tick += 1;
@@ -353,7 +353,9 @@ impl Screen for CalendarScreen {
                 }
                 Vec::new()
             }
-        }
+        };
+        self.retire_undo_hint();
+        effects
     }
 
     fn view(&self, frame: &mut ratatui::Frame, theme: &Theme) {
@@ -498,6 +500,8 @@ mod read_tests;
 mod reopen_tests;
 #[cfg(test)]
 mod undo_deletions_tests;
+#[cfg(test)]
+mod undo_hint_tests;
 #[cfg(test)]
 mod undo_order_tests;
 #[cfg(test)]

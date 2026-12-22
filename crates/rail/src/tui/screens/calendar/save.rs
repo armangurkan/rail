@@ -13,7 +13,6 @@ use super::undo::LastWrite;
 use crate::tui::app::Effect;
 use crate::tui::data::EventWriteAnswer;
 use crate::tui::keys::Action;
-use crate::tui::screens::mail::UNDO_TICKS;
 use crate::tui::screens::mail::status::error_line;
 use crate::tui::text::escape;
 
@@ -97,7 +96,7 @@ impl CalendarScreen {
                 }
                 let title = (reviewing.saved.as_ref()).map_or("", |saved| saved.title.as_str());
                 let text = self.saved_words(purpose, title);
-                self.status.notify_for(text, self.tick, UNDO_TICKS);
+                self.show_undo_hint(text);
                 if replaced {
                     return self.passes_seen(true);
                 }

@@ -5,8 +5,9 @@
 //! While the newest action still out is an answer, `z` waits for its reply; a newer deletion
 //! or note save still out makes it take back the record it holds instead. A `z` that waits goes
 //! on waiting when pressed again, unless a newer action left a record since. A deletion queued
-//! while a later one is out leaves no record, its own or an older one. Mail keeps its own
-//! record, so each screen's `z` takes back its own.
+//! while a later one is out leaves no record, its own or an older one. When a later action
+//! changes what `z` takes back, the notice that offered `z` goes. Mail keeps its own record, so
+//! each screen's `z` takes back its own.
 
 use std::time::Instant;
 
@@ -191,8 +192,25 @@ impl CalendarScreen {
             return;
         }
         let key = self.ctx.keymap.label(Action::GlobalUndo);
-        self.status
-            .notify_for(format!("{words} · {key} undoes"), self.tick, UNDO_TICKS);
+        self.show_undo_hint(format!("{words} · {key} undoes"));
+    }
+
+    /// `text`, a notice that offers `z` for the newest record, for `UNDO_TICKS`.
+    pub(super) fn show_undo_hint(&mut self, text: String) {
+        self.answers.undo_hint = Some((self.answers.installed, text.clone()));
+        self.status.notify_for(text, self.tick, UNDO_TICKS);
+    }
+
+    /// After every message: the notice that offers `z` goes when a later action changed what `z`
+    /// takes back, also one whose reply gives no notice. Any other notice stays.
+    pub(super) fn retire_undo_hint(&mut self) {
+        let offers = self.answers.last.is_some() && !self.waits_for_answer();
+        let newest = self.answers.installed;
+        let hint = &mut self.answers.undo_hint;
+        let stale = hint.take_if(|(place, _)| !offers || *place != newest);
+        if let Some((_, text)) = stale {
+            self.status.dismiss(&text);
+        }
     }
 
     /// `calendar.undo` answered: mail's words for what came back.

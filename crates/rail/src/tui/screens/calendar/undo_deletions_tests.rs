@@ -23,7 +23,7 @@ use crate::tui::test_util::{key, settle};
 const PLANNING: i64 = 33;
 
 /// Planning, today 18:00 to 18:30 UTC.
-fn planning() -> EventSummary {
+pub(super) fn planning() -> EventSummary {
     let at = timed(PLANNING, "UTC", "2025-10-10T18:00", "2025-10-10T18:30", "");
     EventSummary {
         when: at.when,
@@ -32,7 +32,7 @@ fn planning() -> EventSummary {
 }
 
 /// A new event Rail is still adding, today 18:00 to 18:30 UTC.
-fn adding() -> EventSummary {
+pub(super) fn adding() -> EventSummary {
     EventSummary {
         when: planning().when,
         ..provisional(WriteState::Queued)
@@ -40,7 +40,7 @@ fn adding() -> EventSummary {
 }
 
 /// The row the fake queued a write as, under `client_token`.
-fn queued(client_token: String) -> RowToken {
+pub(super) fn queued(client_token: String) -> RowToken {
     RowToken {
         row: QUEUED_ROW,
         client_token,
@@ -48,13 +48,13 @@ fn queued(client_token: String) -> RowToken {
 }
 
 /// An acceptance of the chosen event sent, its reply held.
-async fn answer_out(flow: &mut Flow) -> Vec<Effect> {
+pub(super) async fn answer_out(flow: &mut Flow) -> Vec<Effect> {
     flow.press(KeyCode::Char('y')).await;
     flow.screen.update(Msg::Key(key(KeyCode::Char('a'))))
 }
 
 /// `event`, the next one of the day, chosen, and its deletion sent, its reply held.
-async fn deletion_out(flow: &mut Flow, event: EventSummary) -> Vec<Effect> {
+pub(super) async fn deletion_out(flow: &mut Flow, event: EventSummary) -> Vec<Effect> {
     flow.press(KeyCode::Char('J')).await;
     assert_eq!(flow.screen.choice.id, Some(event.id));
     flow.fake.set_event(budget_detail(event));
@@ -63,7 +63,7 @@ async fn deletion_out(flow: &mut Flow, event: EventSummary) -> Vec<Effect> {
 }
 
 /// The new event, the next one of the day, chosen, and its removal sent, its reply held.
-async fn removal_out(flow: &mut Flow) -> Vec<Effect> {
+pub(super) async fn removal_out(flow: &mut Flow) -> Vec<Effect> {
     flow.fake.undo_answer(Ok(undone(false)));
     flow.press(KeyCode::Char('J')).await;
     assert_eq!(flow.screen.choice.id, Some(adding().id));
@@ -72,7 +72,7 @@ async fn removal_out(flow: &mut Flow) -> Vec<Effect> {
 }
 
 /// Budget sync's note changed and saved: a record for `z`.
-async fn note_saved(flow: &mut Flow) {
+pub(super) async fn note_saved(flow: &mut Flow) {
     flow.editor_writes(CHANGED, 0);
     flow.press(KeyCode::Char('a')).await;
     let saved = flow.notice().unwrap_or_default();
@@ -81,7 +81,7 @@ async fn note_saved(flow: &mut Flow) {
 }
 
 /// The one undo sent is for the row queued under `client_token`.
-fn took_back(flow: &Flow, client_token: String) {
+pub(super) fn took_back(flow: &Flow, client_token: String) {
     assert_eq!(flow.fake.undo_requests(), [vec![queued(client_token)]]);
 }
 

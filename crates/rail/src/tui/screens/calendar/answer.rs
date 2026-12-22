@@ -27,7 +27,7 @@ const NOTE_HINT: &str = "Enter send · Esc cancel";
 
 /// The event the open answer box, or the note prompt after it, answers, the newest write or
 /// note save `z` can take back, the newest answer and the deletions still waiting for their
-/// replies, and the order of the actions `z` may take back.
+/// replies, the order of the actions `z` may take back, and the notice that offers `z`.
 #[derive(Default)]
 pub(super) struct Answers {
     target: Option<i64>,
@@ -47,6 +47,8 @@ pub(super) struct Answers {
     pub(super) deleting: BTreeSet<u64>,
     /// `z` came while `waiting`: that answer, once queued, is taken back at once.
     pub(super) undo_wanted: bool,
+    /// The newest notice that offered `z`, and the place of the action it names.
+    pub(super) undo_hint: Option<(u64, String)>,
 }
 
 impl CalendarScreen {
