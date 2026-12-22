@@ -11,6 +11,7 @@ use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use super::event::{EventDraft, EventTimes, Guest, Repeat, RepeatEnd, RepeatEvery};
 use super::model::Role;
+use super::zones::named_zone;
 use crate::ops::calendar::{UNKNOWN_ZONE, out_of_range, parse_date};
 use crate::ops::drafts::parse_recipient;
 
@@ -276,9 +277,9 @@ pub fn checked_draft(
 /// The zone a request's wall times, repeat and dates are read in.
 ///
 /// # Errors
-/// A name jiff does not know, with the words `calendar.events` gives for it.
+/// A name Rail does not know, with the words `calendar.events` gives for it.
 pub fn event_zone(zone: &str) -> Result<TimeZone, String> {
-    TimeZone::get(zone).map_err(|_| UNKNOWN_ZONE.to_string())
+    named_zone(zone).ok_or_else(|| UNKNOWN_ZONE.to_string())
 }
 
 /// The instant, in Unix seconds, of the wall time `time` on `date` in `zone`. A time that

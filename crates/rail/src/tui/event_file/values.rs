@@ -5,7 +5,7 @@ use std::fmt;
 use jiff::Timestamp;
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use rail_core::calendar::event_rules::MIXED_TIMES;
+use rail_core::calendar::event_rules::{MIXED_TIMES, event_zone};
 use rail_core::ops::{
     EventTimes, EventWhen, MeetingKind, Repeat, RepeatEnd, RepeatEvery, wall_instant,
 };
@@ -93,7 +93,7 @@ pub(super) fn file_times(when: &EventWhen, zone: &str) -> Option<(FileTime, File
         EventWhen::Timed {
             starts_at, ends_at, ..
         } => {
-            let zone = TimeZone::get(zone).ok()?;
+            let zone = event_zone(zone).ok()?;
             Some((wall(*starts_at, &zone)?, wall(*ends_at, &zone)?))
         }
         EventWhen::AllDay {

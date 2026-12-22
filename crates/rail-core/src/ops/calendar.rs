@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{OpError, Untrusted, WriteMark, yes};
 use crate::calendar::model::{Attendee, EventStatus, EventTime, Response, Role};
+use crate::calendar::zones::named_zone;
 use crate::store::calendar::{CalendarRow, EventRow};
 
 /// The longest span of days one `calendar.events` reads: more than sync's 215-day window.
@@ -33,7 +34,7 @@ pub const ATTENDEE_REPLY_BYTES: usize = 256 * 1024;
 const DATE_CHARS: usize = 10;
 /// An empty body as the reply encodes it; a body's characters go between the quotes.
 const EMPTY_BODY: &str = r#"{"untrusted":""}"#;
-/// The refusal of a zone jiff does not know.
+/// The refusal of a zone Rail does not know.
 pub(crate) const UNKNOWN_ZONE: &str =
     "the time zone is not an IANA name Rail knows, such as America/Los_Angeles";
 
@@ -408,13 +409,13 @@ impl From<EventRow> for EventSummary {
 }
 
 impl From<EventTime> for EventWhen {
-    /// A zone jiff does not know is left out.
+    /// A zone Rail does not know is left out.
     fn from(time: EventTime) -> Self {
         match time {
             EventTime::Timed { start, end, zone } => Self::Timed {
                 starts_at: start.as_second(),
                 ends_at: end.as_second(),
-                time_zone: zone.filter(|name| TimeZone::get(name).is_ok()),
+                time_zone: zone.filter(|name| named_zone(name).is_some()),
             },
             EventTime::AllDay { start, end } => Self::AllDay {
                 start_date: start.to_string(),
@@ -456,7 +457,7 @@ impl EventSpan {
 
 impl CalendarEventsRequest {
     /// The span, checked: both dates `YYYY-MM-DD`, `to` after `from` and at most
-    /// `MAX_EVENT_DAYS` days later, and a zone jiff knows. The errors never quote the request.
+    /// `MAX_EVENT_DAYS` days later, and a zone Rail knows. The errors never quote the request.
     ///
     /// # Errors
     /// `InvalidInput`, saying which check failed.
@@ -481,7 +482,7 @@ pub(crate) fn checked_span(from: &str, to: &str, time_zone: &str) -> Result<Even
             "a span of days may be at most {MAX_EVENT_DAYS} days long"
         )));
     }
-    let zone = TimeZone::get(time_zone).map_err(|_| OpError::invalid_input(UNKNOWN_ZONE))?;
+    let zone = named_zone(time_zone).ok_or_else(|| OpError::invalid_input(UNKNOWN_ZONE))?;
     let start = |day: Date| {
         day.to_zoned_datetime(zone.clone())
             .map(|at| at.timestamp())

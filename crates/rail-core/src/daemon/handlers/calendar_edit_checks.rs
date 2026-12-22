@@ -58,7 +58,7 @@ pub(super) struct Edited<'a> {
 
 /// A new event's checks in their order: a calendar the account cannot write to, another
 /// person's Google calendar, the queued new event it takes the place of, the draft's own rules,
-/// then the provider's. The draft as the rules read it, and the zone in its database spelling.
+/// then the provider's. The draft as the rules read it, and the zone as `queued_zone` names it.
 ///
 /// # Errors
 /// `InvalidInput`, with the first refusal's words.
@@ -116,8 +116,8 @@ fn kept_size(answer: &CalendarChangeResponse) -> Result<(), OpError> {
 /// A change's checks in their order, after `event_refusal`: the failed change it takes the
 /// place of, the guest changes (`guest_changes`), a meeting on an event with a link, one
 /// occurrence switched between a time and all day, a change to what a read cut, the values,
-/// then the provider's rules. The changes left after the drops, and the zone in its database
-/// spelling.
+/// then the provider's rules. The changes left after the drops, and the zone as `queued_zone`
+/// names it.
 ///
 /// # Errors
 /// `InvalidInput`, with the first refusal's words.
@@ -214,8 +214,8 @@ fn cut_field_refusal(target: &Edited<'_>, changes: &EventChanges) -> Result<(), 
 
 /// The values a change sets, by the rules a new event's follow, in this order: the zone, a
 /// title, a place, a description, the times, each added guest, a guest made a room, then the
-/// guest cap. The changes with each added guest as the rules read it, and the zone in its
-/// database spelling.
+/// guest cap. The changes with each added guest as the rules read it, and the zone as
+/// `queued_zone` names it.
 fn changed_values(
     changes: EventChanges,
     zone: &str,
@@ -301,7 +301,8 @@ fn shared(account: &AccountConfig, stored: &CalendarRow) -> bool {
 }
 
 /// `zone` as the providers are sent it: the name the zone database gives it, whatever case it
-/// was written in. A zone with no such name is refused as unknown.
+/// was written in, or the current name for an old one the system leaves out. A zone with no such
+/// name is refused as unknown.
 ///
 /// # Errors
 /// `InvalidInput`, with the words for an unknown zone.

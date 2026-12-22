@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventTime {
     /// From `start` to `end`, which is not before it. `zone` is the event's own IANA zone, when
-    /// the provider gives one that jiff knows.
+    /// the provider gives one that Rail knows.
     Timed {
         start: Timestamp,
         end: Timestamp,

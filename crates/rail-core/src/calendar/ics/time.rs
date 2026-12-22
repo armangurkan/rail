@@ -1,5 +1,5 @@
 //! The times of an invitation's event: DTSTART, DTEND and RECURRENCE-ID in their DATE and
-//! DATE-TIME forms, placed in time when the zone is UTC or one jiff knows.
+//! DATE-TIME forms, placed in time when the zone is UTC or one Rail knows.
 
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
@@ -7,6 +7,7 @@ use jiff::tz::TimeZone;
 
 use super::{Line, MAX_TZID_BYTES};
 use crate::calendar::invitation::InviteStart;
+use crate::calendar::zones::named_zone;
 
 /// `YYYYMMDD`.
 const DATE_LEN: usize = 8;
@@ -65,11 +66,11 @@ pub(super) fn recurrence_id(line: &Line) -> Option<String> {
 
 /// A DTSTART or DTEND.
 pub(super) enum Moment {
-    /// UTC, or a zone jiff knows.
+    /// UTC, or a zone Rail knows.
     At(Timestamp),
     /// `VALUE=DATE`.
     Day(Date),
-    /// A wall clock in a zone jiff does not know (`zone`), or in none at all.
+    /// A wall clock in a zone Rail does not know (`zone`), or in none at all.
     Wall { at: DateTime, zone: Option<String> },
 }
 
@@ -95,9 +96,9 @@ pub(super) fn moment(line: &Line) -> Option<Moment> {
     if !shown_tzid(zone) {
         return None;
     }
-    match TimeZone::get(zone) {
+    match named_zone(zone) {
         // jiff's `Etc/Unknown` places a time as UTC: a zone it does not know, kept as text.
-        Ok(tz) if !tz.is_unknown() => tz.to_timestamp(civil).ok().map(Moment::At),
+        Some(tz) if !tz.is_unknown() => tz.to_timestamp(civil).ok().map(Moment::At),
         _ => Some(Moment::Wall {
             at: civil,
             zone: Some(zone.to_string()),

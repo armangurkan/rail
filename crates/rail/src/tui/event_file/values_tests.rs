@@ -594,6 +594,18 @@ fn a_description_rail_cut_cannot_change_but_the_title_can() {
     assert_eq!(changed(&cut, &retitled, &one), expected);
 }
 
+/// Ubuntu leaves this name out of its zone files unless `tzdata-legacy` is installed.
+#[test]
+fn a_file_in_a_zone_by_its_old_name_shows_that_zones_times() {
+    let india = FileContext {
+        zone: "Asia/Calcutta".into(),
+        ..ctx(FileMode::EditOne)
+    };
+    let file = render(&budget(), &india);
+    assert!(file.contains("Start: 2025-10-08 21:00"), "{file}");
+    assert!(file.contains("End: 2025-10-08 21:30"), "{file}");
+}
+
 #[test]
 fn a_zone_rail_cannot_read_leaves_the_times_out_and_refuses_a_change() {
     let lost = FileContext {

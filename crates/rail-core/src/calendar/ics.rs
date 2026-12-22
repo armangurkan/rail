@@ -2,7 +2,7 @@
 //! and from the first VEVENT its UID, SEQUENCE, RECURRENCE-ID, start and end, SUMMARY,
 //! ORGANIZER, the ATTENDEE addresses and whether it repeats. Properties of other components
 //! (VTIMEZONE, VALARM, a second VEVENT) are not read, nor is VTIMEZONE's offset table: a start in
-//! a zone jiff does not know keeps its wall clock and zone name as text.
+//! a zone Rail does not know keeps its wall clock and zone name as text.
 //!
 //! The object is the sender's text. It is capped before it is read, and a value outside its
 //! rule, a line of the event Rail cannot split, or an END that names another component than the
@@ -47,8 +47,8 @@ pub(crate) fn parse(text: &str) -> Option<InvitationFacts> {
     reader.finish()
 }
 
-/// The instant a RECURRENCE-ID kept by `parse` names: a UTC time, or a time in a zone jiff
-/// knows. `None` for a date, a time in no zone or in a zone jiff does not know, and anything
+/// The instant a RECURRENCE-ID kept by `parse` names: a UTC time, or a time in a zone Rail
+/// knows. `None` for a date, a time in no zone or in a zone Rail does not know, and anything
 /// that is not a kept RECURRENCE-ID.
 pub(crate) fn occurrence_start(written: &str) -> Option<Timestamp> {
     let line = format!("RECURRENCE-ID{written}");

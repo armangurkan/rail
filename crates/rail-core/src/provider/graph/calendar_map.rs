@@ -52,7 +52,7 @@ pub(super) fn calendar(wire: CalendarWire) -> Option<RemoteCalendar> {
     })
 }
 
-/// A timed event's instants, which the view states in UTC, and its zone when jiff knows it; or
+/// A timed event's instants, which the view states in UTC, and its zone when Rail knows it; or
 /// an all-day event's dates, or the zone to read them again in.
 pub(super) fn times(wire: &EventWire) -> Result<Times, DropReason> {
     let (start, end) = (wire.start.as_ref(), wire.end.as_ref());
