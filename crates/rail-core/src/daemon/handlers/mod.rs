@@ -14,6 +14,8 @@ mod calendar_access_race_tests;
 #[cfg(test)]
 mod calendar_access_tests;
 #[cfg(test)]
+mod calendar_create_replay_tests;
+#[cfg(test)]
 mod calendar_disable_tests;
 mod calendar_edit;
 mod calendar_edit_checks;
@@ -35,6 +37,12 @@ mod calendar_invite_already_tests;
 #[cfg(test)]
 mod calendar_invite_check_tests;
 #[cfg(test)]
+mod calendar_invite_listed_tests;
+#[cfg(test)]
+mod calendar_invite_send_tests;
+#[cfg(test)]
+mod calendar_invite_sequence_tests;
+#[cfg(test)]
 mod calendar_invite_tests;
 mod calendar_notes;
 #[cfg(test)]
@@ -53,6 +61,8 @@ mod calendar_respond;
 mod calendar_respond_check_tests;
 #[cfg(test)]
 mod calendar_respond_tests;
+#[cfg(test)]
+mod calendar_task_fixture;
 mod calendar_write;
 #[cfg(test)]
 mod calendar_write_tests;

@@ -11,7 +11,7 @@ use crate::provider::mock::calendar::own_calendar;
 use crate::store::invitation_read_tests::{BASE_MS, GRAPH_REQUEST, Invite, REQUEST};
 
 const SERIES_REFUSED: &str = "An invitation sets its own scope; answer it without --series.";
-const CANCELLED: &str = "This event was cancelled.";
+pub(super) const CANCELLED: &str = "This event was cancelled.";
 const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
 const ORGANIZER: &str = "You organize this event, so there is nothing to answer.";
 /// The UID of a series every stored occurrence of which was cancelled.
