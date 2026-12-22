@@ -534,6 +534,31 @@ mod tests {
         assert!(context.split_saved_data);
     }
 
+    /// The usual saved setup: the record of the Jev key next to the split settings. Both flags
+    /// start set, so a key-only cleanup in that session still leaves the cleanup offered for the
+    /// settings.
+    #[test]
+    fn context_offers_split_cleanup_for_settings_saved_with_the_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let saved = format!(
+            "[general]{account}\n{}",
+            concat!(
+                "[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n",
+                "daily_request_limit = 100\n",
+                "[split_inboxes.setup]\nsetup_version = 1\ncredential_backend = \"keyring\"\n",
+                "credential_ref = \"00000000-0000-4000-8000-000000000001\"\n",
+            )
+        );
+        let started = built(&paths, &saved);
+        assert!(started.split_setup_recorded, "{saved}");
+        assert!(
+            started.split_saved_data,
+            "the settings are saved next to the key: {saved}"
+        );
+    }
+
     #[test]
     fn each_theme_error_has_its_own_hint() {
         assert!(hint_for(&error("[general]\ntheme = \"qqqqqqqqqq\"\n")).contains(":theme"));
