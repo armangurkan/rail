@@ -133,9 +133,9 @@ fn context(
     }
 }
 
-/// Whether the config text still has a `[split_inboxes]` table. A split cleanup deletes what
-/// the table holds and removes the table once it is empty, so the table means something remains
-/// to delete, even when every value left equals its default.
+/// Whether the config text still has split settings other than the Jev key's record. A data
+/// cleanup deletes those settings and a key cleanup deletes the record, so each is offered while
+/// its own part remains, even when every value left equals its default.
 fn split_saved_data(text: &str) -> bool {
     // The loader parsed `text` already, so this cannot fail; the warning names no config content.
     text.parse::<toml_edit::DocumentMut>().map_or_else(
@@ -143,7 +143,12 @@ fn split_saved_data(text: &str) -> bool {
             tracing::warn!("config could not be reread; split cleanup is not offered at start");
             false
         },
-        |document| document.contains_key("split_inboxes"),
+        |document| {
+            document
+                .get("split_inboxes")
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|table| table.iter().any(|(key, _)| key != "setup"))
+        },
     )
 }
 
@@ -439,11 +444,16 @@ mod tests {
     /// `text` written as the config file, then the split cleanup the daemon commits (the key, and
     /// the data when `delete_data`) applied by the real config writer. Returns the file it leaves.
     fn cleaned(paths: &Paths, text: &str, delete_data: bool) -> String {
+        cleaned_of(paths, text, true, delete_data)
+    }
+
+    /// `cleaned`, for a cleanup that can also leave the key.
+    fn cleaned_of(paths: &Paths, text: &str, delete_key: bool, delete_data: bool) -> String {
         let file = paths.config_file();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, text).unwrap();
         let change = SplitEdit::Cleanup {
-            delete_key: true,
+            delete_key,
             delete_data,
         };
         commit(&file, &ConfigRevision::from_bytes(text.as_bytes()), &change).unwrap();
@@ -482,6 +492,46 @@ mod tests {
             !built(&paths, &all_deleted).split_saved_data,
             "nothing is left to delete"
         );
+    }
+
+    /// A data-only cleanup leaves the record of the Jev key. The next start offers the cleanup for
+    /// that key, and deleting it leaves nothing to offer the cleanup for.
+    #[test]
+    fn context_offers_split_cleanup_for_the_key_alone_after_the_data_is_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let account = "\n[[accounts]]\nname = \"w\"\nkind = \"gmail\"\naddress = \"w@example.com\"\nclient_id = \"c\"\n";
+        let saved = format!(
+            "[general]{account}\n{}",
+            concat!(
+                "[split_inboxes]\nenabled = false\naccounts = [\"w@example.com\"]\n",
+                "daily_request_limit = 100\n",
+                "[split_inboxes.setup]\nsetup_version = 1\ncredential_backend = \"keyring\"\n",
+                "credential_ref = \"00000000-0000-4000-8000-000000000001\"\n",
+            )
+        );
+        let data_deleted = cleaned_of(&paths, &saved, false, true);
+        let restarted = built(&paths, &data_deleted);
+        assert!(restarted.split_setup_recorded, "{data_deleted}");
+        assert!(
+            !restarted.split_saved_data,
+            "only the record of the key remains: {data_deleted}"
+        );
+        let key_deleted = cleaned_of(&paths, &data_deleted, true, false);
+        let restarted = built(&paths, &key_deleted);
+        assert!(!restarted.split_setup_recorded && !restarted.split_saved_data);
+    }
+
+    /// The config writer keeps a `[split_inboxes]` that the user wrote as an inline table.
+    #[test]
+    fn context_offers_split_cleanup_for_settings_in_an_inline_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::all_in(tmp.path());
+        let context = built(
+            &paths,
+            "split_inboxes = { enabled = false, daily_request_limit = 100 }\n",
+        );
+        assert!(context.split_saved_data);
     }
 
     #[test]

@@ -344,8 +344,7 @@ impl MailScreen {
         };
         match intent {
             // An Enable fixed while sorting looked off: it is on now. The reply handler would
-            // open the first-time setup wizard and clear `split_setup_recorded`
-            // (`split_enabled_reply`).
+            // open the first-time setup wizard (`split_enabled_reply`).
             Intent::SetEnabled(true) if self.split_enabled() => {
                 self.status.notify("Split inboxes enabled.", self.tick);
                 Vec::new()
@@ -426,7 +425,6 @@ impl MailScreen {
         match result {
             Ok(SplitReply::Enable(answer)) => {
                 if enabled && let Some(model) = SetupWizard::from_enable(&answer) {
-                    self.ctx.split_setup_recorded = false;
                     return self.open_split_setup(model);
                 }
                 if answer.state == SplitApplyState::RepairRequired {

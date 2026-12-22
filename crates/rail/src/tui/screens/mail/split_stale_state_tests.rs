@@ -267,3 +267,42 @@ async fn split_cleanup_disappears_after_key_and_data_are_deleted_together() {
     );
     f.stop().await;
 }
+
+/// A profile with sorting off whose config holds only the record of the Jev key, as a data-only
+/// cleanup leaves it: `rail` starts with the first flag set and the second one clear.
+async fn disabled_with_only_a_saved_key() -> Fixture {
+    let mut f = Fixture::new().await;
+    f.screen.ctx.split_setup_recorded = true;
+    let read = f.screen.read_split_snapshot();
+    settle(&mut f.screen, read).await;
+    assert!(!f.screen.ctx.split_saved_data);
+    assert!(f.screen.split_action_available(Action::SplitCleanup));
+    f
+}
+
+#[tokio::test]
+async fn split_cleanup_stays_offered_for_a_saved_key_after_the_setup_wizard_is_closed() {
+    let mut f = disabled_with_only_a_saved_key().await;
+    let wizard = f.opening().await;
+    settle(&mut f.screen, wizard).await;
+    assert!(f.screen.split.setup.is_some(), "the wizard opens");
+    let closed = f.screen.update(Msg::Key(key(KeyCode::Esc)));
+    settle(&mut f.screen, closed).await;
+    assert!(f.screen.split.setup.is_none(), "Esc closes the wizard");
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "the key is still saved"
+    );
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn split_cleanup_disappears_after_the_key_of_a_key_only_config_is_deleted() {
+    let mut f = disabled_with_only_a_saved_key().await;
+    clean_up(&mut f, "k").await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
