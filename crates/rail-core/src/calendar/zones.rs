@@ -1,6 +1,6 @@
-//! Time zones by name. Rail reads a zone from the system's zone files. Some systems leave out the
-//! names that the tz database replaced: Ubuntu 24.04 and Debian 13 ship them in a package of their
-//! own, `tzdata-legacy`. Other programs still give those names (Node 26 gives a user in India
+//! Time zones by name. Rail reads a zone from the system's zone files. Some systems leave out many
+//! of the names that the tz database replaced: Ubuntu 24.04 and Debian 13 ship them in a package of
+//! their own, `tzdata-legacy`. Other programs still give those names (Node 26 gives a user in India
 //! `Asia/Calcutta`), so a name the system does not have is looked up under its current name.
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};
