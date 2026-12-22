@@ -1374,7 +1374,9 @@ Mon 2026-11-30
   and runs into it is under `--from`; an all-day one still says `all day`, and a timed one
   shows its start with its day name (`Sun 23:00`). While a change you queued moves the event
   and a sync has not read it back yet, a span that shows the event at its new time lists the
-  note under the new day; a span with only the old time still lists it under the old day.
+  note under the new day; a span with only the old time still lists it under the old day. A
+  deletion you queued hides the event at once, but its note stays under the event's day, with
+  the event's number, until a sync no longer reads the event; then it is a kept note.
 - **A kept note** ends with `k` and its number, and `(not in Rail now)` follows the title Rail
   kept. It is listed when its event starts in the span.
 - **A line:** a note shows its first line that is not blank, cut to 50 characters with `…`, or,
