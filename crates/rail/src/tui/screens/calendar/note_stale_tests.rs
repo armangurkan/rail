@@ -1,6 +1,7 @@
 //! A save's other answers: the note changed or removed meanwhile (the Changed and Removed boxes,
-//! their yes and no), a removal that meets either, a failure that keeps the text, and a box an
-//! answer needs taking the place of one already open while other answers leave it.
+//! their yes and no), a removal that meets either, a failure that keeps the text, a move the
+//! destination or another flow's lock blocks, and a box an answer needs taking the place of one
+//! already open while other answers leave it.
 
 use std::path::{Path, PathBuf};
 
@@ -17,9 +18,10 @@ use super::note_outcome_tests::{
 use crate::tui::app::{Effect, Msg, TaskResult};
 use crate::tui::data::{CalendarEvent, NoteEvent};
 use crate::tui::modals::Modal;
+use crate::tui::note_file::{self, When, note_keys};
 use crate::tui::screen::Screen;
 use crate::tui::screens::mail::status::error_line;
-use crate::tui::test_util::key;
+use crate::tui::test_util::{key, logged};
 
 /// Budget sync's note file by the note's own id, and by the event's.
 const NOTE_FILE: &str = "note-5.txt";
@@ -249,6 +251,33 @@ async fn a_move_that_fails_leaves_the_text_under_its_old_name_and_the_box_asks()
     assert_eq!(box_lines(&flow), [REMOVED, AS_NEW]);
     let old = flow.screen.ctx.paths.notes_dir().join(NOTE_FILE);
     assert_eq!(std::fs::read_to_string(old).ok().as_deref(), Some(MINE));
+}
+
+/// The answer names note 9, which another flow holds: the move to note 9's name is refused and
+/// logged by its kind, the text stays in `note-5.txt`, and the Changed box still asks.
+#[tokio::test]
+async fn a_move_to_a_note_another_flow_has_locked_leaves_the_text_under_its_old_name() {
+    let mut flow = budget_noted().await;
+    let notes = flow.screen.ctx.paths.notes_dir();
+    let theirs = note_file::lock(&notes, &note_keys(When::Note(9), None)).unwrap();
+    assert!(theirs.is_some(), "another flow holds note 9's lock");
+    flow.fake.hold_note_set();
+    flow.editor_writes(MINE, 0);
+    flow.press(KeyCode::Char('a')).await;
+    let id = the_save_id(&flow);
+    let current = Some(note_body(THEIRS, Some(9), Some("Budget sync")));
+    let reply = NoteSetReply {
+        outcome: NoteSetOutcome::Stale { current },
+    };
+
+    let (_, log) = logged(|| flow.screen.update(save_answer(id, Ok(reply))));
+
+    let old = notes.join(NOTE_FILE);
+    assert_eq!(note_files(&flow), std::slice::from_ref(&old));
+    assert_eq!(std::fs::read_to_string(&old).ok().as_deref(), Some(MINE));
+    assert_eq!(box_lines(&flow), [CHANGED, OVER]);
+    assert!(log.contains("could not move a note file"), "{log}");
+    assert!(log.contains("WouldBlock"), "{log}");
 }
 
 /// While the Changed box asks, the flow's `Debug` names the stage, and neither the text typed

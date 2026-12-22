@@ -20,6 +20,8 @@ mod answers;
 mod ends;
 #[path = "notes_keep_tests.rs"]
 mod keeps;
+#[path = "notes_overlap_tests.rs"]
+mod overlap;
 
 /// Wednesday 2 December 2026.
 const DAY: When = When::Day(date(2026, 12, 2));

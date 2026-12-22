@@ -82,7 +82,8 @@ pub struct EventNoteLine {
     pub account: String,
     /// The event's title when the note last saw it, cut to `MAX_LINE_CHARS`.
     pub summary: Untrusted<String>,
-    /// When the event starts, as the note last saw it.
+    /// When the event starts: where the span's events show it, a queued move included; for an
+    /// event not shown in the span, as the note last saw it.
     pub when: NoteWhen,
     /// The note's first line that is not blank, cut to `NOTE_LINE_CHARS` characters.
     pub first_line: String,

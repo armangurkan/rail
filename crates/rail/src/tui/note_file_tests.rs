@@ -2,6 +2,7 @@
 //! back through `normalize` and the size rule; what an earlier editor session left there; and a
 //! file moved to another key.
 
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,7 @@ use jiff::civil::date;
 use rail_core::ops::{MAX_NOTE_BYTES, NOTE_TOO_LARGE};
 
 use super::note_file::{
-    LEFTOVER_MARGIN, Leftover, When, leftover, leftover_notice, move_to, note_keys, path_of,
+    LEFTOVER_MARGIN, Leftover, When, leftover, leftover_notice, lock, move_to, note_keys, path_of,
     read_back, remove, write,
 };
 
@@ -323,4 +324,63 @@ fn a_move_that_cannot_write_leaves_the_old_file() {
 
     assert!(moved.is_err());
     assert_eq!(text(&from), "Mine.\n");
+}
+
+/// The in-process stand-in for "a crash leaves no lock": dropping the lock unlocks its files
+/// before it closes them, and the process ending releases the locks too.
+#[test]
+fn a_second_lock_on_a_held_key_is_refused_until_the_first_is_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let first = lock(&notes, &keys(&[DAY])).unwrap().unwrap();
+
+    assert!(lock(&notes, &keys(&[DAY])).unwrap().is_none());
+    drop(first);
+    assert!(lock(&notes, &keys(&[DAY])).unwrap().is_some());
+}
+
+#[test]
+fn the_lock_files_are_owner_only_beside_the_notes_folder_and_stay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let locks = tmp.path().join("note-locks");
+
+    let held = lock(&notes, &keys(&[DAY, "event-812"])).unwrap().unwrap();
+
+    let file = locks.join(format!("{DAY}.lock"));
+    assert_eq!(mode(&locks), 0o700);
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), 0);
+    assert!(!notes.exists(), "the lock makes no notes folder");
+    drop(held);
+    assert!(file.exists() && locks.join("event-812.lock").exists());
+}
+
+#[test]
+fn a_key_another_flow_holds_refuses_the_whole_set_and_frees_what_it_took() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let _theirs = lock(&notes, &keys(&["note-5"])).unwrap().unwrap();
+
+    assert!(
+        lock(&notes, &keys(&["event-812", "note-5"]))
+            .unwrap()
+            .is_none()
+    );
+    assert!(lock(&notes, &keys(&["event-812"])).unwrap().is_some());
+}
+
+#[test]
+fn take_adds_a_key_and_refuses_one_another_flow_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let notes = tmp.path().join("notes");
+    let mut mine = lock(&notes, &keys(&["event-12"])).unwrap().unwrap();
+    let theirs = lock(&notes, &keys(&["note-9"])).unwrap().unwrap();
+
+    assert!(mine.take("event-12").is_ok());
+    let error = mine.take("note-9").unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(error.to_string(), "the note is open in another editor");
+    drop(theirs);
+    assert!(mine.take("note-9").is_ok());
 }

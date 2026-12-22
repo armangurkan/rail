@@ -9,7 +9,7 @@
 //! path reaches no log or `Debug`, and only the notice of a text Rail cannot save names it.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 use rail_core::ops::notes::NOT_SENT_YET;
@@ -23,7 +23,7 @@ use super::{CalendarScreen, DATE};
 use crate::tui::app::Effect;
 use crate::tui::keys::Action;
 use crate::tui::modals::NoteAnswer;
-use crate::tui::note_file::{self, When, leftover, leftover_notice, note_keys};
+use crate::tui::note_file::{self, NoteLock, When, leftover, leftover_notice, note_keys};
 use crate::tui::screens::mail::status::error_line;
 use crate::tui::text::escape;
 
@@ -33,6 +33,10 @@ const READING: &str = "Reading the note…";
 const NOT_READ: &str = "Could not read the note: ";
 /// The bar's notice for a note file that could not be written, before the system's words.
 const NOT_WRITTEN: &str = "Could not write the note file: ";
+/// The bar's notice while another editor flow has the note.
+const NOTE_BUSY: &str = "The note is open in another editor; finish there first.";
+/// The bar's notice for a lock file that could not be made, before the system's words.
+const NOT_LOCKED: &str = "Could not lock the note file: ";
 /// A day of the clock's year, as notices and boxes name it; a day of another year adds it.
 const DAY: &str = "%a %-d %b";
 /// The bar's notice for a key that waits for the save out.
@@ -105,14 +109,16 @@ pub(super) enum Stage {
 }
 
 /// A note in its file: whose, the words that name it in notices and boxes (escaped), the note
-/// as last read or answered (none for a first or removed note), the target a save writes, and
-/// the file.
+/// as last read or answered (none for a first or removed note), the target a save writes, the
+/// file, and the locks of its files.
 pub(super) struct Open {
     pub(super) subject: When,
     pub(super) label: String,
     pub(super) stored: Option<NoteBody>,
     pub(super) target: NoteTarget,
     pub(super) path: PathBuf,
+    /// The locks of the note's files, held until the flow ends.
+    pub(super) lock: NoteLock,
 }
 
 /// What a note box asks.
@@ -289,6 +295,9 @@ impl CalendarScreen {
     fn open_note(&mut self, subject: When, label: String, note: Option<NoteBody>) -> Vec<Effect> {
         let dir = self.ctx.paths.notes_dir();
         let keys = note_keys(subject, note.as_ref().and_then(|note| note.note_id));
+        let Some(lock) = self.lock_note(&dir, &keys) else {
+            return Vec::new();
+        };
         let stored = note.as_ref().map(|note| note.text.as_str());
         let path = match leftover(&dir, &keys, stored) {
             Some(found) => {
@@ -313,8 +322,27 @@ impl CalendarScreen {
             stored: note,
             target: target_of(subject),
             path,
+            lock,
         };
         self.run_note_editor(Box::new(open))
+    }
+
+    /// The locks of `keys`' files: another flow holding one says so, and a lock file that cannot
+    /// be made says why; either gives none, and no editor opens.
+    fn lock_note(&mut self, dir: &Path, keys: &[String]) -> Option<NoteLock> {
+        match note_file::lock(dir, keys) {
+            Ok(Some(lock)) => Some(lock),
+            Ok(None) => {
+                self.status.notify(NOTE_BUSY, self.tick);
+                None
+            }
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "could not lock a note file");
+                let text = format!("{NOT_LOCKED}{}", escape(&error.to_string()));
+                self.status.error(text, self.ctx.clock.now(), self.tick);
+                None
+            }
+        }
     }
 
     /// The editor on `open`'s file, its exit routed back to the note.

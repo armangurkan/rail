@@ -325,7 +325,8 @@ impl CalendarScreen {
         let dir = self.ctx.paths.notes_dir();
         let note_id = open.stored.as_ref().and_then(|note| note.note_id);
         let key = &note_keys(open.subject, note_id)[0];
-        match note_file::move_to(&dir, &open.path, key, text) {
+        let taken = open.lock.take(key);
+        match taken.and_then(|()| note_file::move_to(&dir, &open.path, key, text)) {
             Ok(path) => open.path = path,
             Err(error) => tracing::warn!(kind = ?error.kind(), "could not move a note file"),
         }
