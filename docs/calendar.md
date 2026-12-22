@@ -763,8 +763,9 @@ of a change, a deletion or a removal of a new event that fails says why in the k
   guests are told it is cancelled. On a repeating event `s` switches between deleting
   `this occurrence` and `the whole series`. `y`, `Y` or `Enter` deletes it, and `n`, `N`, `q` or
   `Esc` keeps it. Deleted, the key bar says `deleted "Budget sync" · z undoes`, or
-  `deleted "Budget sync"` alone when an answer, change or note save you made after the deletion
-  finished first: `z` takes back only the newest.
+  `deleted "Budget sync"` alone when an answer you gave after the deletion is still on its way, or
+  when an answer, change or note save you made after it finished first: `z` takes back only the
+  newest.
 - **A deletion on its way:** while a deletion waits to be sent, the event can be neither edited
   nor deleted again (`This event is waiting to be deleted; undo the delete first.`); `z`, or
   `rail calendar undo`, takes the deletion back.

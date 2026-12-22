@@ -161,7 +161,7 @@ impl CalendarScreen {
     /// when sent after it; the removal of a new event leaves nothing for `z`, so it never is. A
     /// note save still out is always newer: no key sends an answer while it is out
     /// (`holds_for_save`).
-    fn waits_for_answer(&self) -> bool {
+    pub(super) fn waits_for_answer(&self) -> bool {
         let Some(seq) = self.answers.waiting else {
             return false;
         };

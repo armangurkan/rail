@@ -35,7 +35,7 @@ pub(super) const CHANGED: &str = "Ask for Q4.\nAnd travel.";
 
 /// Friday with Budget sync (a guest's, its note stored) and Retro review (the account's own),
 /// Budget sync chosen.
-async fn friday() -> Flow {
+pub(super) async fn friday() -> Flow {
     friday_with(vec![guest(), retro()]).await
 }
 
@@ -55,7 +55,7 @@ pub(super) async fn friday_with(events: Vec<EventSummary>) -> Flow {
 }
 
 /// The token of the one `calendar.respond` sent.
-fn answer_token(flow: &Flow) -> String {
+pub(super) fn answer_token(flow: &Flow) -> String {
     let requests = flow.fake.respond_requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     requests[0].client_token.clone()

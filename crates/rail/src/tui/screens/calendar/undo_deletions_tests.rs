@@ -1,16 +1,19 @@
 //! What `z` over the calendar takes back while deletions of events are out. The removal of a new
 //! event, which leaves nothing for `z`, hides no earlier deletion from it, and neither does a
 //! later deletion that was refused. A deletion queued while a later one is still out leaves
-//! nothing for `z` either: not itself, and nothing older.
+//! nothing for `z` either: not itself, and nothing older. A deletion queued while a later answer
+//! is out offers no `z`, because `z` waits for that answer.
 
 use crossterm::event::KeyCode;
-use rail_core::ops::{CalendarWriteResponse, EventSummary, OpError, RowToken, WriteState};
+use rail_core::ops::{
+    CalendarWriteResponse, EventSummary, OpError, RespondOutcome, RowToken, WriteState,
+};
 
 use super::delete_tests::{QUEUED_ROW, provisional, retro, undone};
 use super::edit_tests::budget_detail;
 use super::fixtures::{organized, timed};
 use super::new_event_tests::Flow;
-use super::undo_order_tests::{CHANGED, friday_with, guest};
+use super::undo_order_tests::{CHANGED, answer_token, friday, friday_with, guest};
 use crate::tui::app::{Effect, Msg};
 use crate::tui::screen::Screen;
 use crate::tui::test_util::{key, settle};
@@ -190,4 +193,41 @@ async fn a_deletion_queued_while_a_later_one_is_out_spends_an_older_record() {
 
     assert_eq!(flow.notice(), Some("Nothing to undo."));
     assert_eq!(flow.fake.note_sets().len(), 1, "z sent no note save");
+}
+
+/// Retro review's deletion out, then an answer: `z` would wait for the answer, so the deletion's
+/// reply offers no `z`. The answer's reply offers it, and `z` takes the answer back.
+#[tokio::test]
+async fn a_deletion_queued_while_a_later_answer_is_out_offers_no_z() {
+    let mut flow = friday().await;
+    let deletion = deletion_out(&mut flow, retro()).await;
+    flow.press(KeyCode::Char('K')).await;
+    let answer = answer_out(&mut flow).await;
+
+    settle(&mut flow.screen, deletion).await;
+    assert_eq!(flow.notice(), Some("deleted \"Retro review\""));
+    settle(&mut flow.screen, answer).await;
+    assert_eq!(flow.notice(), Some("accepted · z undoes"));
+    flow.press(KeyCode::Char('z')).await;
+
+    took_back(&flow, answer_token(&flow));
+}
+
+/// Retro review's deletion is queued while a later answer is out, and the answer turns out to be
+/// one already given: nothing newer than the deletion was queued, so `z` takes the deletion back.
+#[tokio::test]
+async fn a_later_answer_already_given_leaves_the_queued_deletion_for_z() {
+    let mut flow = friday().await;
+    let deletion = deletion_out(&mut flow, retro()).await;
+    flow.press(KeyCode::Char('K')).await;
+    let answer = answer_out(&mut flow).await;
+    settle(&mut flow.screen, deletion).await;
+    flow.fake.respond_answer(Ok(RespondOutcome::Already));
+    settle(&mut flow.screen, answer).await;
+    assert_eq!(flow.notice(), Some("You already accepted."));
+
+    flow.press(KeyCode::Char('z')).await;
+
+    let [deleted] = flow.fake.delete_requests().try_into().unwrap();
+    took_back(&flow, deleted.client_token);
 }

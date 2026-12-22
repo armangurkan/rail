@@ -142,8 +142,9 @@ impl CalendarScreen {
     }
 
     /// `calendar.delete` answered: the deletion's record for `z` (`install_deletion`), and the
-    /// newest one's notice, which offers `z` when the record is what `z` takes back. An older
-    /// one a later `x` replaced says nothing. A refusal always says why.
+    /// newest one's notice, which offers `z` when `z` takes back that record now: while a later
+    /// answer is out, `z` waits for the answer instead. An older one a later `x` replaced says
+    /// nothing. A refusal always says why.
     pub(super) fn deleted(&mut self, seq: u64, result: Result<CalendarWriteResponse, OpError>) {
         let newest = self.newest(seq);
         self.answers.deleting.remove(&seq);
@@ -152,10 +153,11 @@ impl CalendarScreen {
             Err(error) => return self.change_failed("Could not delete the event", &error),
         };
         let last = LastWrite::new(written.row, None, self.tick);
-        let undoable = self.answers.install_deletion(seq, last);
+        let installed = self.answers.install_deletion(seq, last);
         let Some(Waiting { title, series, .. }) = newest else {
             return;
         };
+        let undoable = installed && !self.waits_for_answer();
         let series = if series { " for the series" } else { "" };
         self.queued_notice(format!("deleted \"{title}\"{series}"), undoable);
     }
