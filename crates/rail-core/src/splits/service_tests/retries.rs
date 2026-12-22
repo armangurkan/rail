@@ -1,12 +1,14 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use rusqlite::Connection;
+
 use crate::ops::splits::SplitPauseReason;
 use crate::ops::splits::{SplitTeachApplyRequest, SplitTeachReadRequest};
 use crate::splits::jev::JevErrorKind;
 use crate::splits::service_test_support::{Fixture, NOW};
 use crate::splits::{PreparedInput, ResolutionSource, RuleDecision, SplitId, canonical_input};
-use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
+use crate::store::splits::{self as repository, DirtyReason, SplitWrite, SplitWriteOutcome};
 
 #[tokio::test]
 async fn split_service_retries_are_finite_with_two_then_eight_second_backoff() {
@@ -300,6 +302,63 @@ async fn split_service_locally_resolved_retry_does_not_starve_the_next_job() {
         "A is never sent"
     );
     fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn split_service_sends_nothing_for_a_retry_while_the_answers_are_current() {
+    let mut fixture = Fixture::new(1, 100);
+    fixture.enable().await;
+    assert!(fixture.call().await.complete());
+    fixture
+        .until(|c| {
+            let resolutions = repository::view::resolve_thread(c, 1, &[]).unwrap();
+            resolutions
+                .values()
+                .all(|resolution| resolution.source == ResolutionSource::Model)
+        })
+        .await;
+    assert_eq!(queued_by_a_retry(&fixture).await, 0);
+    fixture.no_call().await;
+    assert_eq!(fixture.dispatch_counts(), (1, 1));
+    fixture.shutdown().await;
+}
+
+/// The conversation has no answer at any time. The first retry shows that an open question does
+/// queue a job and send a call.
+#[tokio::test]
+async fn split_service_sends_nothing_for_a_retry_after_the_user_chose_a_split() {
+    let mut fixture = Fixture::new(1, 100);
+    fixture.enable().await;
+    assert!(fixture.call().await.fail(JevErrorKind::InvalidResponse));
+    fixture.until(evaluation_failed).await;
+    assert_eq!(queued_by_a_retry(&fixture).await, 1, "still open");
+    fixture.service.wake().await.unwrap();
+    assert!(fixture.call().await.fail(JevErrorKind::InvalidResponse));
+    fixture.until(evaluation_failed).await;
+    fixture.route().await;
+    let resolutions = fixture.resolutions();
+    assert!(resolutions.values().all(|r| r.source.is_manual()));
+    assert_eq!(queued_by_a_retry(&fixture).await, 0, "the user chose");
+    fixture.no_call().await;
+    assert_eq!(fixture.dispatch_counts(), (2, 2));
+    fixture.shutdown().await;
+}
+
+fn evaluation_failed(conn: &Connection) -> bool {
+    let sql = "SELECT state='error' FROM split_jobs WHERE thread_id=1";
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+/// How many jobs a retry of thread 1 says it queued.
+async fn queued_by_a_retry(fixture: &Fixture) -> u64 {
+    let thread = fixture.read(|c| repository::thread_ref(c, 1).unwrap().unwrap());
+    let retry = SplitWrite::Retry {
+        thread: Some(thread),
+    };
+    match fixture.writer.split_at(retry, NOW).await.unwrap() {
+        SplitWriteOutcome::Retried(queued) => queued,
+        other => panic!("a retry answers with its count, not {other:?}"),
+    }
 }
 
 /// Account 1 holds A (thread 1, prepared, an incident) due at NOW+2 and B (thread 3, a
