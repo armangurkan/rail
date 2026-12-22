@@ -22,7 +22,7 @@ use super::edit_tests::{
     editor_edits, room_5, to_room_5,
 };
 use super::new_event_ends_tests::left_after_dropping;
-use super::new_event_tests::{Flow, Requests};
+use super::new_event_tests::{Flow, Requests, TYPED, flow, work};
 use super::writes_tests::open_errors;
 use crate::tui::app::{Effect, Msg};
 use crate::tui::data::{FakeEventWrite, FakeRead};
@@ -372,6 +372,29 @@ async fn a_waiting_new_event_saved_in_its_place_reads_the_range_again() {
         before + 1,
         "the queue's count stays, so the screen reads the range again"
     );
+}
+
+/// A new event or a change saved in no queued change's place adds to the queue, so the next
+/// status reads the range; its answer reads nothing itself.
+#[tokio::test]
+async fn a_save_in_no_queued_changes_place_reads_nothing_at_its_answer() {
+    let mut added = flow(vec![work(None)]).await;
+    added.editor_writes(TYPED, 0);
+    added.press(KeyCode::Char('n')).await;
+    let before = range_reads(&added);
+    added.press(KeyCode::Char('y')).await;
+    let [request] = added.fake.create_requests().try_into().unwrap();
+    assert_eq!(request.replaces, None);
+    assert_eq!(range_reads(&added), before, "a new event");
+
+    let mut changed = budget_chosen().await;
+    editor_edits(&changed, to_room_5);
+    changed.press(KeyCode::Char('e')).await;
+    let before = range_reads(&changed);
+    changed.press(KeyCode::Char('y')).await;
+    let [request] = changed.fake.update_requests().try_into().unwrap();
+    assert_eq!(request.replaces, None);
+    assert_eq!(range_reads(&changed), before, "a change");
 }
 
 #[tokio::test]
