@@ -1,10 +1,10 @@
 //! `z` over the calendar takes back the newest action by when it was sent, whatever its
 //! kind: an answer whose reply comes after a later note save, event save or deletion leaves
-//! `z` on that later action, and a deletion whose reply comes after a later answer leaves `z` on
-//! the answer and offers no `z` itself. `z` waits for an answer still out only while no
-//! later deletion or note save is out. A `z` that waited takes that answer back once queued,
-//! spends a record older than it and leaves a newer one, and says `undoing…` again then; an
-//! older deletion's reply after that offers no `z`.
+//! `z` on that later action and offers no `z` itself, and a deletion whose reply comes after a
+//! later answer leaves `z` on the answer and offers no `z` itself. `z` waits for an answer
+//! still out only while no later deletion or note save is out. A `z` that waited takes that
+//! answer back once queued, spends a record older than it and leaves a newer one, and says
+//! `undoing…` again then; an older deletion's reply after that offers no `z`.
 //! An older answer queued after a newer one that was not queued, or after a kept note's
 //! removal, leaves nothing for `z`.
 
@@ -71,6 +71,28 @@ async fn a_note_saved_while_an_answer_is_out_is_what_z_takes_back() {
     flow.press(KeyCode::Char('z')).await;
     settle(&mut flow.screen, held).await;
 
+    assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+    let sets = flow.fake.note_sets();
+    assert_eq!(sets.len(), 2, "the save and z's save");
+    let undo = (sets[1].target.clone(), sets[1].text_len);
+    assert_eq!(undo, (NoteTarget::Event { id: BUDGET }, BUDGET_NOTE.len()));
+}
+
+/// The answer is out when the note save is sent and queued: the answer's later reply is the
+/// newest answer's, but not what `z` takes back, so its notice says only what it sent, and `z`
+/// writes the note back.
+#[tokio::test]
+async fn an_answers_reply_after_a_newer_note_save_says_only_what_it_sent() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let held = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.editor_writes(CHANGED, 0);
+    flow.press(KeyCode::Char('a')).await;
+
+    settle(&mut flow.screen, held).await;
+    assert_eq!(flow.notice(), Some("accepted"));
+
+    flow.press(KeyCode::Char('z')).await;
     assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
     let sets = flow.fake.note_sets();
     assert_eq!(sets.len(), 2, "the save and z's save");
