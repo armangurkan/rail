@@ -930,7 +930,10 @@ When it keeps its zone, the review says
 A change to your calendar is not sent the moment you make it. It waits in a queue in Rail's store,
 and the daemon sends each account's changes one at a time, oldest first. From the moment you make
 a change until a sync reads it back, the grid, the lists and the inspector show it as made; for one
-that failed they show the event as Google or Microsoft has it.
+that failed they show the event as Google or Microsoft has it. One exception: a new event still
+waiting that you save again somewhere else (`rail calendar edit --change`, or another Rail window)
+keeps its old text on a calendar screen that was open already, until that screen reads the calendar
+again: when another change is queued or sent, or when a sync ends.
 
 - **The grace:** a change made on the Calendar screen waits 10 seconds before it is sent. Until it
   is sent, `rail calendar undo` takes it back, and so does `z` for the first 10 seconds.
