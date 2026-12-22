@@ -614,6 +614,31 @@ fn migration_seventeen_keeps_each_calendar_its_events_and_its_notes_and_reuses_n
     assert_eq!(next, 3, "the deleted calendar's id is not given out again");
 }
 
+/// A calendar the store already has is written through the update. When the store refuses
+/// that update, the write fails with the refusal, not with the error of an insert tried in its
+/// place.
+#[test]
+fn a_refused_calendar_update_fails_the_write_with_its_own_error() {
+    let mut store = store_with_two_accounts();
+    let list = || vec![calendar("primary", "Work")];
+    write_calendars(&mut store, 1, list());
+    store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_update BEFORE UPDATE ON main.calendars
+             BEGIN SELECT RAISE(ABORT, 'refused update'); END;",
+        )
+        .unwrap();
+
+    let write = CalendarWrite::Calendars {
+        account_id: 1,
+        calendars: list(),
+    };
+    let error = store.calendar_write(&write, NOW).unwrap_err();
+
+    assert!(error.to_string().contains("refused update"), "{error}");
+}
+
 /// Version-16 calendars on both accounts, with gaps in the ids: account 1's `primary` (3) and
 /// account 2's `calendar` (9) have every column set, each to other values, and account 1's
 /// `team` (7) has every default.
