@@ -1,6 +1,6 @@
 //! `z` over the calendar takes back the newest action by when it was sent, whatever its
-//! kind: an answer whose reply comes after a later note save or deletion leaves `z` on
-//! that later action, and a deletion whose reply comes after a later answer leaves `z` on
+//! kind: an answer whose reply comes after a later note save, event save or deletion leaves
+//! `z` on that later action, and a deletion whose reply comes after a later answer leaves `z` on
 //! the answer and offers no `z` itself. `z` waits for an answer still out only while no
 //! later deletion or note save is out. A `z` that waited takes that answer back once queued,
 //! spends a record older than it and leaves a newer one, and says `undoing…` again then.
@@ -13,7 +13,7 @@ use rail_core::ops::{EventSummary, NoteTarget, RespondOutcome, RowToken, WriteSt
 use super::delete_tests::{NEW_ROW, QUEUED_ROW, provisional, retro, undone};
 use super::edit_tests::{BUDGET, budget, budget_detail, work_calendar};
 use super::fixtures::{Setup, note_body};
-use super::new_event_tests::{Flow, flow_with};
+use super::new_event_tests::{Flow, TYPED, flow_with};
 use super::note_outcome_tests::BUDGET_NOTE;
 use crate::tui::app::Msg;
 use crate::tui::screen::Screen;
@@ -352,4 +352,27 @@ async fn an_older_answer_queued_after_a_newer_one_not_queued_leaves_nothing_for_
 
     assert_eq!(flow.notice(), Some("Nothing to undo."));
     assert_eq!(flow.fake.undo_requests(), Vec::<Vec<RowToken>>::new());
+}
+
+/// The answer is out when a new event is saved and queued: the event save is the newer action,
+/// so `z` takes the new event back and the answer's later reply takes nothing back.
+#[tokio::test]
+async fn an_event_saved_while_an_answer_is_out_is_what_z_takes_back() {
+    let mut flow = friday().await;
+    flow.press(KeyCode::Char('y')).await;
+    let held = flow.screen.update(Msg::Key(key(KeyCode::Char('a'))));
+    flow.editor_writes(TYPED, 0);
+    flow.press(KeyCode::Char('n')).await;
+    flow.press(KeyCode::Char('y')).await;
+    assert_eq!(flow.notice(), Some("added \"Budget sync\" · z undoes"));
+
+    flow.press(KeyCode::Char('z')).await;
+    settle(&mut flow.screen, held).await;
+
+    let [create] = flow.fake.create_requests().try_into().unwrap();
+    let taken = RowToken {
+        row: QUEUED_ROW,
+        client_token: create.client_token,
+    };
+    assert_eq!(flow.fake.undo_requests(), [vec![taken]]);
 }
