@@ -22,8 +22,8 @@ const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
     WHERE mf.message_id=messages.id AND f.kind IN ('sent','drafts'))";
 
 // One conversation's messages, found through the conversation. Without table statistics SQLite
-// rates an index on the account as highly, and would walk all mail of the account each time;
-// the `+` keeps it off that index.
+// rates the account's index as highly as the conversation's, and it took that one: a walk over
+// all mail of the account each time. The `+` keeps it off that index.
 const IN_THREAD: &str = "thread_id=?1 AND +account_id=?2 AND is_draft=0";
 
 /// A consistent, bounded classification read, independent of reader display truncation.
