@@ -1066,8 +1066,9 @@ it was sent to the account's own address. Rail answers invitations only in accou
 is on (see [Turning it on](#turning-it-on)).
 
 An answer to an invitation in mail waits in the queue like any other change (see
-[Changes waiting to be sent](#changes-waiting-to-be-sent)). Rail chooses how to send it only when
-it sends it, because the meeting may have reached the calendar in the meantime.
+[Changes waiting to be sent](#changes-waiting-to-be-sent)). When Rail can match the invitation to a
+synced event, the answer goes to that event. Otherwise Rail chooses how to send it only when it
+sends it, because the meeting may have reached the calendar in the meantime.
 
 - **Google:** Rail looks for the meeting in the account's primary Google calendar.
   - When the meeting is there, Rail answers it there, as `y` does on the Calendar screen (see
@@ -1099,11 +1100,13 @@ it sends it, because the meeting may have reached the calendar in the meantime.
   `Microsoft 365 did not put this invitation on your calendar, so Rail cannot answer it. An administrator may have turned that off; answer it in Outlook.`
   When Microsoft 365 marks an invitation as replaced by a newer one and Rail learns of the mark
   only when it sends your answer, the answer fails then, with
-  `A newer invitation for this event has arrived; answer that one.` Rail asks Microsoft 365 for
-  the mark when it sends only if the meeting was not among the events Rail had synced when you
-  answered. An answer to a meeting Rail holds goes to the meeting as it is now, as `y` does. When
-  Rail read the mark when it fetched the message, it refuses the answer at once with the same
-  words (see `rsvp m<id>` in [From the command line](#from-the-command-line)).
+  `A newer invitation for this event has arrived; answer that one.` Rail reads the mark at that
+  time only when it must ask Microsoft 365 which meeting the invitation is about. That is so when
+  it could not match the invitation to a synced event when you answered: the meeting was not
+  synced yet, or Rail fetched the message with the calendar off or could not read the meeting
+  then. Any other answer goes to the meeting as it is now, as `y` does. When Rail read the mark
+  when it fetched the message, it refuses the answer at once with the same words (see
+  `rsvp m<id>` in [From the command line](#from-the-command-line)).
 - **Unsigned:** Rail does not sign the email. The standard for answering invitations by email lets
   an organizer's calendar ignore an unsigned answer, and whether Google Calendar and Microsoft 365
   organizers accept Rail's is not confirmed. When the organizer does not see your answer, answer
@@ -1260,11 +1263,10 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
     (`This event was cancelled.`, `no invitation in message 4812`). For Microsoft 365, Rail knows
     that an invitation was replaced only from what it read when it fetched the messages with the
     account's calendar on: Microsoft 365's mark on this invitation, or a newer invitation for the
-    same event. When Rail read neither, `rsvp` exits 0. If the meeting was not among the events
-    Rail had synced when you answered, Rail asks Microsoft 365 for the mark when it sends the
-    answer, and the queued answer then fails with
-    `A newer invitation for this event has arrived; answer that one.` If Rail holds the meeting,
-    the answer goes to the meeting as it is now, as `y` does.
+    same event. When Rail read neither, `rsvp` exits 0. If Rail could not match the invitation to
+    a synced event, it reads the mark when it sends the answer, and the queued answer to a marked
+    invitation fails with `A newer invitation for this event has arrived; answer that one.` Any
+    other answer goes to the meeting as it is now, as `y` does.
 
 ## Notes
 
