@@ -7,7 +7,6 @@ use futures_util::stream::FuturesUnordered;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::jev::JevError;
@@ -22,10 +21,12 @@ use crate::store::splits::{
 use crate::sync::writer::WriterHandle;
 
 mod dispatch;
+mod gate;
 #[path = "reward_worker.rs"]
 mod reward_worker;
 #[path = "service_support.rs"]
 mod support;
+use gate::Epoch;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
     Command, ReconcileStart, activation_pause, empty_status, read, stopped, superseded, unexpected,
@@ -51,7 +52,8 @@ pub fn spawn_service(
     let (training_tx, training) = watch::channel(TrainingProgress::default());
     let (reward_wake, reward_task) =
         reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), training_tx);
-    let service = SplitService::new(commands, observer, training);
+    let (withdrawn, proof) = watch::channel(0);
+    let service = SplitService::new(commands, observer, training, proof);
     let actor = Actor {
         db,
         writer,
@@ -60,7 +62,9 @@ pub fn spawn_service(
         clock,
         commands: receive,
         status,
+        closing: service.epoch.subscribe(),
         epoch: service.epoch.clone(),
+        withdrawn,
         permit_epoch: None,
         storage_failed: false,
         snapshot: None,
@@ -68,6 +72,7 @@ pub fn spawn_service(
         rebuild: None,
         deferred: Vec::new(),
         attempts: FuturesUnordered::new(),
+        ready: Vec::new(),
         active: HashSet::new(),
         account_cursor: 0,
         next_wake: None,
@@ -98,6 +103,48 @@ struct Rebuild {
     automatic: bool,
 }
 
+/// What the store asks the actor to do in one cycle.
+struct PendingWork {
+    state: DispatchStatus,
+    /// Undecided mail to compare with the recorded choices.
+    personal: Option<repository::personal_review::PersonalReviewPage>,
+    /// The clock of the recorded choices, when it moved since the last cycle.
+    moved: Option<i64>,
+    /// Choices that no training run has read yet.
+    learning: bool,
+}
+
+/// Read the pending work. `None` before the first index: there is no work then, and nothing
+/// failed.
+async fn pending_work(
+    db: PathBuf,
+    now: i64,
+    settled: Option<i64>,
+) -> Result<Option<PendingWork>, OpError> {
+    read(db, move |conn| {
+        let state = match repository::dispatch_status(conn, now) {
+            Err(repository::SplitStoreError::NotReady) => return Ok(None),
+            state => state?,
+        };
+        if !state.runtime.enabled || !state.runtime.ready {
+            return Ok(Some(PendingWork {
+                state,
+                personal: None,
+                moved: None,
+                learning: false,
+            }));
+        }
+        let lessons = repository::personal_review::lesson_clock(conn)?;
+        Ok(Some(PendingWork {
+            personal: repository::personal_review::next_page(conn, state.runtime.generation)?,
+            moved: (settled != Some(lessons)).then_some(lessons),
+            learning: repository::reward::has_work(conn)?,
+            state,
+        }))
+    })
+    .await
+}
+
 struct Actor {
     db: PathBuf,
     writer: WriterHandle,
@@ -106,7 +153,11 @@ struct Actor {
     clock: Arc<dyn ServiceClock>,
     commands: mpsc::Receiver<Command>,
     status: watch::Sender<SplitServiceStatus>,
-    epoch: Arc<AtomicU64>,
+    /// Keeps the sender of `closing` alive, so a change is the only news there.
+    epoch: Arc<Epoch>,
+    closing: watch::Receiver<u64>,
+    /// The newest epoch for which no older request is open.
+    withdrawn: watch::Sender<u64>,
     permit_epoch: Option<u64>,
     storage_failed: bool,
     snapshot: Option<SplitSnapshot>,
@@ -114,6 +165,8 @@ struct Actor {
     rebuild: Option<Rebuild>,
     deferred: Vec<Reply<()>>,
     attempts: FuturesUnordered<BoxFuture<'static, AttemptResult>>,
+    /// Answers that were ready when the gate closed.
+    ready: Vec<AttemptResult>,
     active: HashSet<i64>,
     account_cursor: usize,
     next_wake: Option<i64>,
@@ -129,6 +182,9 @@ impl Actor {
     async fn run(mut self) {
         self.refresh_undo_wake().await;
         loop {
+            if self.closing.has_changed().unwrap_or_default() {
+                self.withdraw();
+            }
             self.expire_due_undo().await;
             if let Ok(command) = self.commands.try_recv() {
                 if self.command(command).await {
@@ -136,9 +192,11 @@ impl Actor {
                 }
                 continue;
             }
-            if self.rebuild.as_ref().is_some_and(|rebuild| {
-                rebuild.started || rebuild.epoch != self.epoch.load(Ordering::SeqCst)
-            }) {
+            if self
+                .rebuild
+                .as_ref()
+                .is_some_and(|rebuild| rebuild.started || rebuild.epoch != self.epoch.current())
+            {
                 self.rebuild_page().await;
                 tokio::task::yield_now().await;
                 continue;
@@ -163,6 +221,7 @@ impl Actor {
                     if let Err(error) = self.completed(result).await { self.storage_failed(&error); }
                     self.cycle_requested = true;
                 }
+                _ = self.closing.changed() => self.withdraw(),
                 () = clock.sleep_until(deadline), if self.next_wake.is_some() => {
                     self.cycle_requested = true;
                 }
@@ -181,7 +240,7 @@ impl Actor {
             Command::Continue(epoch) => {
                 if let Some(rebuild) = &mut self.rebuild
                     && rebuild.epoch == epoch
-                    && epoch == self.epoch.load(Ordering::SeqCst)
+                    && epoch == self.epoch.current()
                 {
                     rebuild.started = true;
                 }
@@ -192,7 +251,7 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Command::Resume(epoch, reply) => {
-                if self.rebuild.is_some() || epoch != self.epoch.load(Ordering::SeqCst) {
+                if self.rebuild.is_some() || epoch != self.epoch.current() {
                     let _ = reply.send(Err(superseded()));
                     return false;
                 }
@@ -236,7 +295,7 @@ impl Actor {
     }
 
     async fn begin(&mut self, start: ReconcileStart) {
-        if start.epoch != self.epoch.load(Ordering::SeqCst) {
+        if start.epoch != self.epoch.current() {
             start.reject(superseded());
             return;
         }
@@ -244,7 +303,7 @@ impl Actor {
             start.reject(error);
             return;
         }
-        if start.epoch != self.epoch.load(Ordering::SeqCst) {
+        if start.epoch != self.epoch.current() {
             start.reject(superseded());
             return;
         }
@@ -288,7 +347,7 @@ impl Actor {
         let Some(mut rebuild) = self.rebuild.take() else {
             return;
         };
-        if rebuild.epoch != self.epoch.load(Ordering::SeqCst) {
+        if rebuild.epoch != self.epoch.current() {
             let _ = rebuild.reply.send(Err(superseded()));
             self.finish_waiters(Err(superseded()));
             return;
@@ -354,6 +413,7 @@ impl Actor {
 
     fn cancel_attempts(&mut self) {
         self.attempts.clear();
+        self.ready.clear();
         self.active.clear();
     }
     fn cancel_rebuild(&mut self) {
@@ -405,24 +465,13 @@ impl Actor {
     async fn cycle(&mut self) -> Result<(), OpError> {
         self.drain_ready().await?;
         let now = self.clock.now();
-        let settled = self.settled_lessons;
-        let work = read(self.db.clone(), move |conn| {
-            let state = match repository::dispatch_status(conn, now) {
-                // A new setup has no index yet: there is no work, and nothing failed.
-                Err(repository::SplitStoreError::NotReady) => return Ok(None),
-                state => state?,
-            };
-            if !state.runtime.enabled || !state.runtime.ready {
-                return Ok(Some((state, None, None, false)));
-            }
-            let lessons = repository::personal_review::lesson_clock(conn)?;
-            let moved = (settled != Some(lessons)).then_some(lessons);
-            let page = repository::personal_review::next_page(conn, state.runtime.generation)?;
-            let learning = repository::reward::has_work(conn)?;
-            Ok(Some((state, page, moved, learning)))
-        })
-        .await?;
-        let Some((state, personal, moved, learning)) = work else {
+        let Some(PendingWork {
+            state,
+            personal,
+            moved,
+            learning,
+        }) = pending_work(self.db.clone(), now, self.settled_lessons).await?
+        else {
             return Ok(());
         };
         if learning {
@@ -454,7 +503,7 @@ impl Actor {
     }
 
     fn allowed(&self, state: &DispatchStatus) -> bool {
-        self.permit_epoch == Some(self.epoch.load(Ordering::SeqCst))
+        self.permit_epoch == Some(self.epoch.current())
             && state.runtime.enabled
             && state.runtime.ready
             && state.pause.is_none()
@@ -467,10 +516,6 @@ impl Actor {
                         .as_ref()
                         .is_some_and(|setup| setup.setup_version == 1)
             })
-    }
-
-    async fn write(&mut self, command: SplitWrite) -> Result<SplitWriteOutcome, OpError> {
-        self.writer.split_at(command, self.clock.now()).await
     }
 
     async fn publish_status(&mut self) -> Result<(), OpError> {
@@ -487,7 +532,7 @@ impl Actor {
             Err(error) => self.defer_undo_wake(&OpError::from(error)),
         }
         // A read-only wake can succeed while dispatch is still fenced after a failure.
-        if self.permit_epoch == Some(self.epoch.load(Ordering::SeqCst)) {
+        if self.permit_epoch == Some(self.epoch.current()) {
             self.storage_failed = false;
         }
         let pause_reason = if self.storage_failed {

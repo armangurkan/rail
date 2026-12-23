@@ -170,3 +170,7 @@ async fn daemon_socket_feedback_trains_locally_while_jev_is_held_and_rejects_rep
 
 #[path = "split_reward_bulk_tests.rs"]
 mod bulk;
+#[path = "split_busy_store_tests.rs"]
+mod busy_store;
+#[path = "split_settings_gate_tests.rs"]
+mod settings_gate;

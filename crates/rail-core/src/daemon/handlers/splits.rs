@@ -44,14 +44,19 @@ async fn list_snapshot(
     ctx: &DaemonContext,
     request: SplitListRequest,
 ) -> Result<SplitListResponse, OpError> {
-    // A competing reconcile owns the update. The matching revisions below decide
-    // whether we can already answer with a complete snapshot.
-    if let Err(error) = ctx.splits.reconcile(ctx).await
-        && !snapshot_conflict(&error)
-    {
-        return Err(error);
-    }
-    let (config, revision) = read_config(ctx).await?;
+    let (config, revision) = match served_config(ctx).await {
+        Some(served) => served,
+        None => {
+            // A competing reconcile owns the update. The matching revisions below decide
+            // whether we can already answer with a complete snapshot.
+            if let Err(error) = ctx.splits.reconcile(ctx).await
+                && !snapshot_conflict(&error)
+            {
+                return Err(error);
+            }
+            read_config(ctx).await?
+        }
+    };
     let now = ctx.splits.now();
     let pause = ctx.splits.pause_reason().await;
     let inactive = ctx.splits.inactive_reason(ctx, &config).await?;
@@ -276,7 +281,7 @@ pub(super) async fn preview(
     call: Call,
     request: SplitRoutePreviewRequest,
 ) -> Result<SplitRoutePreviewResponse, OpError> {
-    let (_edit, config, _) = active_config(&call.ctx).await?;
+    let (config, _) = readable_config(&call.ctx).await?;
     validate_threads(&call.ctx, config, request.threads.clone()).await?;
     read(&call.ctx, move |store| {
         repository::preview_route(store.conn(), &request).map_err(OpError::from)
@@ -288,7 +293,7 @@ pub(super) async fn rules_list(
     call: Call,
     request: SplitRulesListRequest,
 ) -> Result<SplitRulesListResponse, OpError> {
-    let (_edit, config, _) = active_config(&call.ctx).await?;
+    let (config, _) = readable_config(&call.ctx).await?;
     validate_threads(&call.ctx, config, vec![request.thread.clone()]).await?;
     read(&call.ctx, move |store| {
         repository::rules_list_with_versions(
@@ -301,6 +306,27 @@ pub(super) async fn rules_list(
     .await
 }
 
+/// The configuration while the running actor already serves it: a read then needs no
+/// reconcile and no lock, so it never waits for a correction or a save of another window.
+async fn served_config(ctx: &DaemonContext) -> Option<(Config, ConfigRevision)> {
+    // The reconcile that the caller runs instead reports an unreadable file or consent.
+    let (config, revision) = read_config(ctx).await.ok()?;
+    let served = config.split_inboxes.enabled
+        && ctx.splits.serves(&revision).await
+        && matches!(ctx.splits.inactive_reason(ctx, &config).await, Ok(None));
+    served.then_some((config, revision))
+}
+
+/// The configuration for a read, which runs without the lock of the edits.
+async fn readable_config(ctx: &DaemonContext) -> Result<(Config, ConfigRevision), OpError> {
+    if let Some(served) = served_config(ctx).await {
+        return Ok(served);
+    }
+    let (_edit, config, revision) = active_config(ctx).await?;
+    Ok((config, revision))
+}
+
+/// The configuration for a write, serialized with the edits until the guard drops.
 async fn active_config(
     ctx: &DaemonContext,
 ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Config, ConfigRevision), OpError> {
@@ -313,7 +339,7 @@ async fn active_config(
     Ok((edit, config, revision))
 }
 
-/// Keep public configuration edits serialized with the selected read or write.
+/// Keep public configuration edits serialized with the selected write.
 /// The store checks the exact conversation and rebuild again in its transaction.
 async fn lock_teach<'a>(
     ctx: &'a Arc<DaemonContext>,
@@ -327,7 +353,31 @@ async fn lock_teach<'a>(
     OpError,
 > {
     let (edit, config, current) = active_config(ctx).await?;
-    if &current != revision {
+    check_participants(&config, &current, revision, threads)?;
+    Ok((edit, ctx.splits.teach_permit(revision).await?))
+}
+
+/// Admit a read of selected mail without the locks of the writes: a long read holds back no
+/// save. The epoch tells the caller later if an account was fenced in the meantime.
+async fn admit_read(
+    ctx: &DaemonContext,
+    revision: &ConfigRevision,
+    threads: &[&ThreadRef],
+) -> Result<u64, OpError> {
+    let (config, current) = readable_config(ctx).await?;
+    check_participants(&config, &current, revision, threads)?;
+    let epoch = ctx.splits.control_epoch();
+    ctx.splits.check_teach_session(revision).await?;
+    Ok(epoch)
+}
+
+fn check_participants(
+    config: &Config,
+    current: &ConfigRevision,
+    revision: &ConfigRevision,
+    threads: &[&ThreadRef],
+) -> Result<(), OpError> {
+    if current != revision {
         return Err(conflict());
     }
     let splits = &config.split_inboxes;
@@ -340,18 +390,25 @@ async fn lock_teach<'a>(
                 .with_detail("not_found"),
         );
     }
-    Ok((edit, ctx.splits.teach_permit(revision).await?))
+    Ok(())
 }
 
 pub(super) async fn teach_read(
     call: Call,
     request: SplitTeachReadRequest,
 ) -> Result<SplitTeachReadResponse, OpError> {
-    let _edit = lock_teach(&call.ctx, &request.expected_revision, &[&request.thread]).await?;
-    read(&call.ctx, move |store| {
+    let (revision, thread) = (request.expected_revision.clone(), request.thread.clone());
+    let admitted = admit_read(&call.ctx, &revision, &[&thread]).await?;
+    let answer = read(&call.ctx, move |store| {
         repository::teach_read(store.conn(), &request).map_err(OpError::from)
     })
-    .await
+    .await?;
+    #[cfg(test)]
+    call.ctx.splits.before_bulk_read_return.pass().await;
+    if admit_read(&call.ctx, &revision, &[&thread]).await? != admitted {
+        return Err(conflict());
+    }
+    Ok(answer)
 }
 
 pub(super) async fn teach_apply(
@@ -368,14 +425,12 @@ pub(super) async fn teach_feedback(
     call: Call,
     request: SplitTeachFeedbackRequest,
 ) -> Result<SplitRouteResponse, OpError> {
-    let admission = {
-        let _permit = lock_teach(&call.ctx, &request.expected_revision, &[&request.thread]).await?;
-        let check = request.clone();
-        read(&call.ctx, move |store| {
-            repository::prepare_feedback(store.conn(), &check).map_err(OpError::from)
-        })
-        .await?
-    };
+    admit_read(&call.ctx, &request.expected_revision, &[&request.thread]).await?;
+    let check = request.clone();
+    let admission = read(&call.ctx, move |store| {
+        repository::prepare_feedback(store.conn(), &check).map_err(OpError::from)
+    })
+    .await?;
     match teach_write(
         call.ctx,
         SplitWrite::TeachFeedback {
@@ -603,10 +658,14 @@ pub(crate) async fn mutation_state(ctx: &DaemonContext) -> SplitApplyState {
     }
     read(ctx, move |store| {
         let state = repository::dispatch_status(store.conn(), now)?;
-        if state.runtime.revision != revision {
-            return Ok(SplitApplyState::SavedPendingReconcile);
-        }
-        Ok(apply_state(&state, pause))
+        Ok(if state.runtime.revision == revision {
+            apply_state(&state, pause)
+        } else if state.pause.is_some() || pause == Some(SplitPauseReason::CredentialUnavailable) {
+            // The change waits for its index, and no index brings back a key.
+            SplitApplyState::RepairRequired
+        } else {
+            SplitApplyState::SavedPendingReconcile
+        })
     })
     .await
     .unwrap_or(SplitApplyState::SavedPendingReconcile)

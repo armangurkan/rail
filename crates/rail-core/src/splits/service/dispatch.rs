@@ -1,7 +1,5 @@
 //! Fair dispatch, lease admission, and completion of provider evaluations.
 
-use std::sync::atomic::Ordering;
-
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
 
@@ -209,7 +207,7 @@ impl Actor {
         let Some(epoch) = self.permit_epoch else {
             return Ok(false);
         };
-        if !current || epoch != self.epoch.load(Ordering::SeqCst) {
+        if !current || epoch != self.epoch.current() {
             return Ok(false);
         }
         let Some(key) = self.key.clone() else {
@@ -219,7 +217,7 @@ impl Actor {
         let gate = self.epoch.clone();
         self.active.insert(claim.lease.thread.thread_id);
         let attempt = async move {
-            let result = if gate.load(Ordering::SeqCst) == epoch {
+            let result = if gate.current() == epoch {
                 Some(evaluator.evaluate(&claim.request, &key).await)
             } else {
                 None
@@ -246,6 +244,9 @@ impl Actor {
     }
 
     pub(super) async fn drain_ready(&mut self) -> Result<(), OpError> {
+        while let Some(result) = self.ready.pop() {
+            self.completed(result).await?;
+        }
         for _ in 0..CONCURRENCY {
             match self.attempts.next().now_or_never() {
                 Some(Some(result)) => self.completed(result).await?,

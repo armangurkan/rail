@@ -29,6 +29,8 @@ mod revoke;
 pub(super) use revoke::revoke_locked;
 
 mod activation;
+mod apply;
+mod fence;
 mod outbound;
 #[cfg(test)]
 #[path = "split_storage_status_tests.rs"]
@@ -71,12 +73,15 @@ pub(crate) struct SplitRuntime {
     training: Mutex<Option<tokio::sync::watch::Receiver<TrainingProgress>>>,
     subscribers: Mutex<Vec<Caller>>,
     background: Mutex<Option<JoinHandle<()>>>,
+    applying: Mutex<tokio::task::JoinSet<()>>,
     stopping: AtomicBool,
     control_epoch: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
     pub(super) before_rebuild_scan: super::context::SaveGate,
     #[cfg(test)]
     pub(super) before_teach_write: super::context::SaveGate,
+    #[cfg(test)]
+    pub(super) before_settings_lock: super::context::SaveGate,
     #[cfg(test)]
     pub(super) before_bulk_read_return: super::context::SaveGate,
 }
@@ -96,6 +101,7 @@ impl SplitRuntime {
             training: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             background: Mutex::new(None),
+            applying: Mutex::default(),
             stopping: AtomicBool::new(false),
             control_epoch: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
@@ -103,12 +109,21 @@ impl SplitRuntime {
             #[cfg(test)]
             before_teach_write: super::context::SaveGate::default(),
             #[cfg(test)]
+            before_settings_lock: super::context::SaveGate::default(),
+            #[cfg(test)]
             before_bulk_read_return: super::context::SaveGate::default(),
         }
     }
 
     pub(crate) fn now(&self) -> i64 {
         self.clock.now()
+    }
+
+    /// The writer of the running actor, to keep the store busy in a test.
+    #[cfg(test)]
+    pub(super) async fn store_writer(&self) -> WriterHandle {
+        let running = self.running.lock().await;
+        running.as_ref().expect("the actor runs").writer.clone()
     }
 
     pub(super) fn control_epoch(&self) -> u64 {
@@ -213,17 +228,22 @@ impl SplitRuntime {
         self.begin(ctx, prepared).await
     }
 
-    pub(crate) async fn close_gate(&self) -> Result<(), OpError> {
-        self.fence(true).await.map(|_| ())
-    }
-
-    /// A closed or superseded actor has no current local editing session. A live
-    /// rebuild may serve one conversation before its background scan publishes.
+    /// Hold back a suspension of the actor until an admitted correction is written.
     pub(crate) async fn teach_permit(
         &self,
         revision: &ConfigRevision,
     ) -> Result<tokio::sync::MutexGuard<'_, ()>, OpError> {
         let permit = self.teaching.lock().await;
+        self.check_teach_session(revision).await?;
+        Ok(permit)
+    }
+
+    /// A closed or superseded actor has no current local editing session. A live
+    /// rebuild may serve one conversation before its background scan publishes.
+    pub(crate) async fn check_teach_session(
+        &self,
+        revision: &ConfigRevision,
+    ) -> Result<(), OpError> {
         let running = self.running.lock().await;
         let open = !self.stopping.load(Ordering::SeqCst)
             && running.as_ref().is_some_and(|active| {
@@ -235,33 +255,10 @@ impl SplitRuntime {
                             .is_some_and(|task| !task.is_finished()))
             });
         if open {
-            Ok(permit)
+            Ok(())
         } else {
             Err(repository::SplitStoreError::NotReady.into())
         }
-    }
-
-    pub(super) async fn fence(&self, invalidate_snapshot: bool) -> Result<u64, OpError> {
-        // Already admitted corrections finish before the actor suspends. Ordinary
-        // keypresses, publication and scan pages never wait on this lock.
-        let _teaching = self.teaching.lock().await;
-        let epoch = self.next_epoch();
-        let handles = self.running.lock().await.as_mut().map(|active| {
-            if invalidate_snapshot {
-                active.revision = None;
-            }
-            active.ready = false;
-            (active.service.clone(), active.rebuild.take())
-        });
-        if let Some((service, rebuild)) = handles {
-            let result = service.close_gate().await;
-            if let Some(task) = rebuild {
-                task.abort();
-                let _ = task.await;
-            }
-            result?;
-        }
-        Ok(epoch)
     }
 
     async fn prepare(self: &Arc<Self>, ctx: &DaemonContext) -> Result<Option<Prepared>, OpError> {
@@ -578,6 +575,7 @@ impl SplitRuntime {
             task.abort();
             let _ = task.await;
         }
+        self.stop_applying().await;
         if let Some(active) = self.running.lock().await.take()
             && let Err(error) = activation::stop_running(active).await
         {

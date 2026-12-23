@@ -2,14 +2,13 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::{Reply, TrainingProgress};
+use super::{Epoch, Reply, TrainingProgress};
 use crate::auth::jev_key::JevApiKey;
 use crate::error::ErrorClass;
 use crate::ops::splits::{SplitPauseReason, SplitServiceStatus};
@@ -50,7 +49,7 @@ impl ReconcileStart {
 pub struct ReconcileWork {
     answer: Option<oneshot::Receiver<Result<RuntimeState, OpError>>>,
     commands: mpsc::Sender<Command>,
-    gate: Arc<AtomicU64>,
+    gate: Arc<Epoch>,
     epoch: u64,
     cancel_on_drop: bool,
 }
@@ -74,17 +73,7 @@ impl ReconcileWork {
 
 impl Drop for ReconcileWork {
     fn drop(&mut self) {
-        if self.cancel_on_drop
-            && self
-                .gate
-                .compare_exchange(
-                    self.epoch,
-                    self.epoch.wrapping_add(1),
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .is_ok()
-        {
+        if self.cancel_on_drop && self.gate.retire(self.epoch) {
             // A full channel already wakes the actor; it checks the rebuild epoch between pages.
             let _ = self.commands.try_send(Command::Wake(None));
         }
@@ -96,7 +85,8 @@ pub struct SplitService {
     pub(super) commands: mpsc::Sender<Command>,
     pub(super) status: watch::Receiver<SplitServiceStatus>,
     pub(super) training: watch::Receiver<TrainingProgress>,
-    pub(super) epoch: Arc<AtomicU64>,
+    pub(super) epoch: Arc<Epoch>,
+    pub(super) withdrawn: watch::Receiver<u64>,
     #[cfg(test)]
     pub(super) admission: Arc<AdmissionLatch>,
 }
@@ -106,12 +96,14 @@ impl SplitService {
         commands: mpsc::Sender<Command>,
         status: watch::Receiver<SplitServiceStatus>,
         training: watch::Receiver<TrainingProgress>,
+        withdrawn: watch::Receiver<u64>,
     ) -> Self {
         Self {
             commands,
             status,
             training,
-            epoch: Arc::new(AtomicU64::new(0)),
+            epoch: Arc::new(Epoch::new()),
+            withdrawn,
             #[cfg(test)]
             admission: Arc::default(),
         }
@@ -157,7 +149,7 @@ impl SplitService {
         key: Option<JevApiKey>,
         automatic: bool,
     ) -> Result<ReconcileWork, OpError> {
-        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let epoch = self.epoch.advance();
         let (finished, answer) = oneshot::channel();
         let work = ReconcileWork {
             answer: Some(answer),
@@ -180,17 +172,17 @@ impl SplitService {
         Ok(work)
     }
 
-    /// Fence admission immediately; ACK also proves owned attempts were dropped.
+    /// Fence admission immediately; ACK also proves owned attempts were dropped and that no store
+    /// job of the actor is left. `withdraw` does not wait for those jobs.
     pub async fn close_gate(&self) -> Result<(), OpError> {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.epoch.advance();
         self.request(Command::Close).await
     }
 
     /// Reopen the current synthetic snapshot in a controlled test.
     #[cfg(any(test, all(debug_assertions, feature = "test-gates")))]
     pub async fn resume(&self) -> Result<(), OpError> {
-        self.resume_reconcile(self.epoch.load(Ordering::SeqCst))
-            .await
+        self.resume_reconcile(self.epoch.current()).await
     }
 
     /// Refuse an old completion after a newer close/reconcile, even if the snapshot is unchanged.
@@ -275,7 +267,7 @@ impl AdmissionLatch {
 
 impl SplitServiceTask {
     pub async fn shutdown(mut self) -> Result<(), OpError> {
-        self.service.epoch.fetch_add(1, Ordering::SeqCst);
+        self.service.epoch.advance();
         if let Some(task) = self.reward_task.take() {
             task.abort();
             let _ = task.await;
@@ -290,7 +282,7 @@ impl SplitServiceTask {
 
 impl Drop for SplitServiceTask {
     fn drop(&mut self) {
-        self.service.epoch.fetch_add(1, Ordering::SeqCst);
+        self.service.epoch.advance();
         if let Some(task) = &self.reward_task {
             task.abort();
         }

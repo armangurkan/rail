@@ -115,6 +115,12 @@ impl WriterHandle {
         release
     }
 
+    /// True while a job waits for its turn, for example behind `hold_the_store`.
+    #[cfg(test)]
+    pub(crate) fn has_waiting_jobs(&self) -> bool {
+        self.jobs.capacity() < self.jobs.max_capacity()
+    }
+
     /// Save one account's row while its blocking caller holds the configuration file lock.
     /// The row waits for its turn behind a long write; a connection of the caller's own would
     /// give up after `BUSY_TIMEOUT`.

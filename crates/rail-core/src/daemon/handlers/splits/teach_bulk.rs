@@ -1,7 +1,7 @@
 use super::*;
 
 /// Check the entire group before reading subjects or preparing training evidence.
-/// Capture the control epoch under the permit. Slow reads run without either lock.
+/// Neither the check nor the slow read after it takes a lock.
 async fn admit_selection<'a>(
     ctx: &Arc<DaemonContext>,
     revision: &ConfigRevision,
@@ -17,8 +17,7 @@ async fn admit_selection<'a>(
     if threads.iter().any(|thread| !seen.insert(thread.thread_id)) {
         return Err(OpError::invalid_input("a conversation was selected twice"));
     }
-    let _permit = lock_teach(ctx, revision, &threads).await?;
-    Ok(ctx.splits.control_epoch())
+    admit_read(ctx, revision, &threads).await
 }
 
 pub(in crate::daemon::handlers) async fn teach_bulk_read(

@@ -357,9 +357,11 @@ impl DaemonContext {
         // Own the continuation independently of the requesting connection. Once the
         // blocking file write starts, its gate must stay closed until it finishes.
         tokio::spawn(async move {
-            ctx.splits.close_gate().await?;
+            ctx.splits.withdraw().await;
+            #[cfg(test)]
+            ctx.splits.before_settings_lock.pass().await;
             let editing = ctx.splits.editing.lock().await;
-            ctx.splits.close_gate().await?;
+            ctx.splits.withdraw().await;
             let writing = ctx.clone();
             let result = ctx
                 .blocking(move || {
@@ -374,10 +376,7 @@ impl DaemonContext {
                 })
                 .await;
             drop(editing);
-            // A committed file remains committed when applying it must be retried.
-            if let Err(error) = ctx.splits.reconcile(&ctx).await {
-                ctx.splits.report_reconcile_error(&error);
-            }
+            super::splits_runtime::SplitRuntime::apply_saved(&ctx);
             result
         })
         .await

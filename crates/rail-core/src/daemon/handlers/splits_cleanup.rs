@@ -1,6 +1,8 @@
 //! Explicit, post-disable removal. Keep the credential reference until the chosen backend
 //! confirms deletion so that an interrupted cleanup can be retried.
 
+use tokio::runtime::Handle;
+
 use super::splits::config_error;
 use crate::auth::jev_key::open_jev_key_store;
 use crate::config::{self, Config, splits::SplitEdit};
@@ -36,6 +38,9 @@ pub(super) async fn cleanup(
             ctx.split_sessions.invalidate_consent();
             crate::daemon::splits_runtime::revoke_locked(ctx)?;
             if let Some(writer) = writer {
+                // The actor of the disabled feature can still have a store job in its hand, and
+                // that job must not meet a store without the split tables.
+                Handle::current().block_on(ctx.splits.close_gate())?;
                 writer.remove_split_storage_blocking()?;
             }
             if request.delete_key {
