@@ -12,6 +12,9 @@ mod actions;
 mod domain;
 #[path = "splits_e01_mixed.rs"]
 mod mixed;
+/// The route window renews its preview by itself when new mail arrives.
+#[path = "splits_preview_renewal_pty.rs"]
+mod preview_renewal;
 
 const BILLING: &str = "Does this conversation concern billing?";
 const NEEDS: &str = "Does this conversation need a reply?";
