@@ -544,6 +544,28 @@ async fn split_service_published_activation_failures_report_their_specific_pause
 }
 
 #[tokio::test]
+async fn split_service_wake_before_the_first_index_is_no_storage_failure() {
+    let fixture = Fixture::new(2, 100);
+    assert_eq!(fixture.scalar("SELECT COUNT(*) FROM split_runtime"), 0);
+
+    // The writer saves the accounts before a new setup starts its first index, and each save
+    // wakes the actor.
+    fixture.service.wake().await.unwrap();
+
+    let work = fixture
+        .service
+        .start_reconcile_paused(fixture.snapshot.clone(), Some(key()))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.service.subscribe_status().borrow().pause_reason,
+        Some(SplitPauseReason::ReconcilePending)
+    );
+    assert!(work.finish().await.unwrap().ready);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn split_service_staged_reconcile_yields_writer_and_stays_closed_until_guarded_resume() {
     let mut fixture = Fixture::new(3, 100);
     let work = fixture

@@ -63,6 +63,7 @@ struct Fixture {
     sessions: Arc<Sessions>,
     verifier: Arc<Verifier>,
     save_gate: Arc<crate::daemon::context::SaveGate>,
+    splits: Arc<crate::daemon::splits_runtime::SplitRuntime>,
     daemon: tokio::task::JoinHandle<Result<(), OpError>>,
 }
 
@@ -87,6 +88,7 @@ impl Fixture {
         ctx.split_verifier = Some(verifier.clone());
         let sessions = ctx.split_sessions.clone();
         let save_gate = ctx.save_gate.clone();
+        let splits = ctx.splits.clone();
         let daemon = start_daemon(ctx, ServeConfig::default()).await;
         let client = Some(connect(&paths).await);
         Self {
@@ -96,6 +98,7 @@ impl Fixture {
             sessions,
             verifier,
             save_gate,
+            splits,
             daemon,
         }
     }
@@ -783,3 +786,6 @@ mod revocation_tests;
 
 #[path = "splits_setup_account_tests.rs"]
 mod account_tests;
+
+#[path = "splits_setup_save_tests.rs"]
+mod save_tests;

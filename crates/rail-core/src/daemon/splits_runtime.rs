@@ -564,36 +564,6 @@ impl SplitRuntime {
         }
     }
 
-    /// Only the deliberate setup/repair commit path invokes this authentication probe.
-    pub(crate) async fn repair_current(
-        self: &Arc<Self>,
-        ctx: &DaemonContext,
-        expected: &ConfigRevision,
-    ) -> Result<SplitApplyState, OpError> {
-        if let Err(error) = self.reconcile(ctx).await {
-            self.report_reconcile_error(&error);
-            return Ok(SplitApplyState::SavedPendingReconcile);
-        }
-        let service = self
-            .running
-            .lock()
-            .await
-            .as_ref()
-            .map(|active| active.service.clone());
-        let Some(service) = service else {
-            return Ok(super::handlers::splits::mutation_state(ctx).await);
-        };
-        service.wake().await?;
-        let (state, proof) = repair_state(ctx, self.now()).await?;
-        if &proof.revision != expected {
-            return Ok(SplitApplyState::SavedPendingReconcile);
-        }
-        if !state.runtime.enabled || state.pause.is_none() {
-            return Ok(apply_state(&state, self.pause_reason().await));
-        }
-        self.verify_repair(ctx, proof).await
-    }
-
     pub(crate) async fn stop_new(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         if let Err(error) = self.close_gate().await {

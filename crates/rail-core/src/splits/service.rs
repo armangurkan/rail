@@ -406,18 +406,25 @@ impl Actor {
         self.drain_ready().await?;
         let now = self.clock.now();
         let settled = self.settled_lessons;
-        let (state, personal, moved, learning) = read(self.db.clone(), move |conn| {
-            let state = repository::dispatch_status(conn, now)?;
+        let work = read(self.db.clone(), move |conn| {
+            let state = match repository::dispatch_status(conn, now) {
+                // A new setup has no index yet: there is no work, and nothing failed.
+                Err(repository::SplitStoreError::NotReady) => return Ok(None),
+                state => state?,
+            };
             if !state.runtime.enabled || !state.runtime.ready {
-                return Ok((state, None, None, false));
+                return Ok(Some((state, None, None, false)));
             }
             let lessons = repository::personal_review::lesson_clock(conn)?;
             let moved = (settled != Some(lessons)).then_some(lessons);
             let page = repository::personal_review::next_page(conn, state.runtime.generation)?;
             let learning = repository::reward::has_work(conn)?;
-            Ok((state, page, moved, learning))
+            Ok(Some((state, page, moved, learning)))
         })
         .await?;
+        let Some((state, personal, moved, learning)) = work else {
+            return Ok(());
+        };
         if learning {
             let _ = self.reward_wake.try_send(());
         }

@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{DaemonContext, SplitRuntime, load_key, read_config};
+use super::{DaemonContext, SplitRuntime, apply_state, load_key, read_config, repair_state};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::SplitApplyState;
 use crate::splits::ConfigRevision;
-use crate::store::splits::{RepairContext, SplitWrite, SplitWriteOutcome};
+use crate::store::splits::{DispatchStatus, RepairContext, SplitWrite, SplitWriteOutcome};
 
 /// What the credential probe left behind.
 enum Probe {
@@ -19,7 +19,58 @@ enum Probe {
 }
 
 impl SplitRuntime {
-    pub(super) async fn verify_repair(
+    /// Apply the settings that a setup save wrote. Only this deliberate path starts the
+    /// credential probe.
+    ///
+    /// The answer does not wait for the index: the split list tells when it is ready. Only a
+    /// refused credential waits, because the store accepts a repair for a finished index alone.
+    pub(crate) async fn repair_current(
+        self: &Arc<Self>,
+        ctx: &DaemonContext,
+        expected: &ConfigRevision,
+    ) -> Result<SplitApplyState, OpError> {
+        if let Err(error) = self.reconcile(ctx).await {
+            self.report_reconcile_error(&error);
+            return Ok(SplitApplyState::SavedPendingReconcile);
+        }
+        let service = self
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .map(|active| active.service.clone());
+        let Some(service) = service else {
+            return Ok(crate::daemon::handlers::splits::mutation_state(ctx).await);
+        };
+        let (state, proof) = repair_state(ctx, self.now()).await?;
+        if let Some(saved) = self.without_probe(&state, &proof, expected).await {
+            return Ok(saved);
+        }
+        service.wake().await?;
+        let (state, proof) = repair_state(ctx, self.now()).await?;
+        if let Some(saved) = self.without_probe(&state, &proof, expected).await {
+            return Ok(saved);
+        }
+        self.verify_repair(ctx, proof).await
+    }
+
+    /// The state to report, unless a refused credential needs the probe first.
+    async fn without_probe(
+        &self,
+        state: &DispatchStatus,
+        proof: &RepairContext,
+        expected: &ConfigRevision,
+    ) -> Option<SplitApplyState> {
+        if &proof.revision != expected {
+            return Some(SplitApplyState::SavedPendingReconcile);
+        }
+        if state.runtime.enabled && state.pause.is_some() {
+            return None;
+        }
+        Some(apply_state(state, self.pause_reason().await))
+    }
+
+    async fn verify_repair(
         self: &Arc<Self>,
         ctx: &DaemonContext,
         proof: RepairContext,

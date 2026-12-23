@@ -502,6 +502,25 @@ impl SplitCredentialVerifier for HeldVerifier {
 }
 
 #[tokio::test]
+async fn split_daemon_repair_of_replaced_settings_probes_no_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::all_in(dir.path());
+    // This verifier accepts the key, so a probe would lift the pause.
+    let (ctx, _first, _thread, _current) = auth_paused(&paths, true).await;
+    let replaced = ConfigRevision::from_bytes(b"settings that a newer save replaced");
+    let state = ctx.splits.repair_current(&ctx, &replaced).await.unwrap();
+    assert_eq!(state, SplitApplyState::SavedPendingReconcile);
+    let store = Store::open_reader(&paths.db_file()).unwrap();
+    let pause: String = store
+        .conn()
+        .query_row("SELECT dispatch_pause FROM split_runtime", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pause, "auth_failed", "hosted sorting stays paused");
+    ctx.splits.shutdown().await;
+    ctx.sync.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
 async fn split_daemon_close_during_repair_keeps_local_teaching_closed() {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths::all_in(dir.path());
