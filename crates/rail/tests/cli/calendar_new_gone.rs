@@ -226,9 +226,13 @@ async fn n_on_the_screen_for_a_calendar_that_left_while_editing_is_refused_and_q
     wait_shown("the review box", &output, review_box);
     let review = screen(&text(&output), COLS, ROWS);
     assert!(shows(&review, "Calendar: Team (work)"), "{review:#?}");
+    let refusal = format!("Could not save: no calendar #{work}");
     type_keys(&mut keys, b"y");
-    wait_shown("the answer to y", &output, |rows| {
-        shows(rows, "Could not save") || shows(rows, "added \"Lunch\"")
+    // The whole refusal: Rail writes a frame in parts, so its first words can be on the screen
+    // before the rest of their row.
+    let wanted = refusal.clone();
+    wait_shown("the answer to y", &output, move |rows| {
+        shows(rows, &wanted) || shows(rows, "added \"Lunch\"")
     });
 
     let drawn = screen(&text(&output), COLS, ROWS).join("\n");
@@ -242,7 +246,6 @@ async fn n_on_the_screen_for_a_calendar_that_left_while_editing_is_refused_and_q
     );
     let posts = calendar_posts(&server).await;
     assert!(posts.is_empty(), "Google was asked to add {posts:?}");
-    let refusal = format!("Could not save: no calendar #{work}");
     assert!(drawn.contains(&refusal), "{drawn}");
     type_keys(&mut keys, b"\x1b");
     wait_shown("the discard question", &output, |rows| {
