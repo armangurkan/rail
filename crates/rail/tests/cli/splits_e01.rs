@@ -25,6 +25,9 @@ mod keypress;
 mod repair_pty;
 #[path = "splits_e02.rs"]
 mod signals;
+/// The palette's Enable entry, chosen after the Ready list landed while the palette was open.
+#[path = "splits_stale_toggle_pty.rs"]
+mod stale_toggle;
 #[path = "splits_e01_ui.rs"]
 mod ui;
 

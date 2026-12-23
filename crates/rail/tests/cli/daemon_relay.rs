@@ -152,6 +152,27 @@ impl Relay {
         };
         let _ = lock(&to).write_all(&line);
     }
+
+    /// Stop holding the replies to `operation`: each reply held so far goes on, in the order of
+    /// the requests, as soon as the daemon has answered it, and later replies go straight on.
+    pub(crate) fn pass(&self, operation: &str) {
+        let mut answered: Vec<(usize, Vec<u8>, Writer)> = {
+            let mut state = lock(&self.shared);
+            state.held.retain(|name| name != operation);
+            state
+                .replies
+                .iter_mut()
+                .filter(|((name, _), _)| name == operation)
+                .filter_map(|((_, number), held)| {
+                    Some((*number, held.line.take()?, held.to.clone()))
+                })
+                .collect()
+        };
+        answered.sort_by_key(|(number, ..)| *number);
+        for (_, line, to) in answered {
+            let _ = lock(&to).write_all(&line);
+        }
+    }
 }
 
 impl Drop for Relay {
@@ -275,7 +296,10 @@ fn replies(daemon: UnixStream, writer: &Writer, open: &Open, shared: &Mutex<Stat
         if let Some((method, held)) = answered {
             let mut state = lock(shared);
             *state.answers.entry(method.clone()).or_default() += 1;
-            if let Some(number) = held {
+            // A reply that `pass` let go before the daemon answered goes on at once.
+            if let Some(number) = held
+                && state.held.contains(&method)
+            {
                 let reply = state.replies.get_mut(&(method, number)).unwrap();
                 reply.line = Some(std::mem::take(&mut line));
                 continue;
