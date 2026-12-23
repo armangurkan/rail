@@ -246,6 +246,11 @@ mod new_file;
 #[path = "calendar_commands.rs"]
 mod commands;
 
+/// A new event saved again while it waits, in a pseudo-terminal, with `terminal`'s helpers.
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[path = "calendar_saved_again.rs"]
+mod saved_again;
+
 /// The flows in a pseudo-terminal like `pty`, whose helpers they reuse, so Linux and debug only.
 #[cfg(all(target_os = "linux", debug_assertions))]
 mod terminal {
@@ -305,7 +310,10 @@ fi
 
     /// `n` until the review box opens: while the calendars are still read, `n` says so and
     /// is pressed again after a pause.
-    fn press_n_until_the_box(keys: &mut std::process::ChildStdin, output: &Arc<Mutex<Vec<u8>>>) {
+    pub(super) fn press_n_until_the_box(
+        keys: &mut std::process::ChildStdin,
+        output: &Arc<Mutex<Vec<u8>>>,
+    ) {
         for _ in 0..TRIES {
             type_keys(keys, b"n");
             wait_shown("the review box or the reading notice", output, |rows| {
@@ -403,15 +411,19 @@ fi
     }
 
     /// Rail on the calendar screen: its process, its keys and what it drew.
-    struct OnCalendar {
-        child: Running,
-        keys: ChildStdin,
-        output: Arc<Mutex<Vec<u8>>>,
+    pub(super) struct OnCalendar {
+        pub(super) child: Running,
+        pub(super) keys: ChildStdin,
+        pub(super) output: Arc<Mutex<Vec<u8>>>,
     }
 
     /// Rail in `dir` with the work account's calendar on, against `server`, the script
     /// `editor` as `VISUAL`: the inbox drawn, then `C`.
-    fn on_calendar(dir: &tempfile::TempDir, server: &MockServer, editor: &str) -> OnCalendar {
+    pub(super) fn on_calendar(
+        dir: &tempfile::TempDir,
+        server: &MockServer,
+        editor: &str,
+    ) -> OnCalendar {
         write_config(dir, &format!("{WORK_FILE_BACKEND}calendar = true\n"));
         store_tokens(dir);
         let script = dir.path().join(EDITOR);
@@ -537,7 +549,7 @@ fi
     }
 
     /// `q` quits cleanly.
-    fn quit(mut screen: OnCalendar) {
+    pub(super) fn quit(mut screen: OnCalendar) {
         type_keys(&mut screen.keys, b"q");
         let status = wait_for_exit(&mut screen.child, &screen.output);
         assert!(status.success(), "{:?}", text(&screen.output));
