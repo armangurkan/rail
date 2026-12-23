@@ -1,6 +1,6 @@
 //! Config-only List answers from an inactive daemon after a Ready list, with a choice waiting,
-//! palette split toggles that a List landing while the palette is up must not reverse, and the
-//! cleanup entry, offered while saved split data remains.
+//! and an older List of the running feature, palette split toggles that a List landing while the
+//! palette is up must not reverse, and the cleanup entry, offered while saved split data remains.
 
 use rail_core::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
 use rail_core::ops::op;
@@ -118,6 +118,24 @@ async fn inactive_reply_during_a_notification_is_read_again() {
         !f.screen.split.snapshot_due,
         "no further reread is scheduled"
     );
+    f.stop().await;
+}
+
+/// While Jev limits the rate, the running feature's own List says Paused as well, but with the
+/// view revision of its store. One that is older than the Ready list is a late reply, not the
+/// inactive daemon's answer.
+#[tokio::test]
+async fn an_older_paused_list_of_the_running_feature_is_read_again_and_not_applied() {
+    let (mut f, ready) = settings_waiting_after_ready().await;
+    let mut older = ready.clone();
+    older.view_revision.0 -= 1;
+    older.feature_state = SplitFeatureState::Paused;
+    older.service_status.pause_reason = Some(SplitPauseReason::RateLimited);
+    answer_list(&mut f.screen, older);
+    assert!(f.screen.split.snapshot_due, "the late reply is read again");
+    assert!(f.screen.split.setup.is_none(), "it opens nothing");
+    let shown = f.screen.split.snapshot.as_ref().expect("the Ready list");
+    assert_eq!(shown.feature_state, SplitFeatureState::Ready);
     f.stop().await;
 }
 
@@ -343,6 +361,11 @@ async fn disabled_with_saved_key_and_settings() -> Fixture {
 async fn clean_up(f: &mut Fixture, items: &str) {
     let open = f.screen.split_action(Action::SplitCleanup).unwrap();
     settle(&mut f.screen, open).await;
+    confirm_cleanup(f, items).await;
+}
+
+/// `clean_up` in the cleanup dialog that is already open.
+async fn confirm_cleanup(f: &mut Fixture, items: &str) {
     assert!(
         matches!(f.screen.modal, Some(Modal::SplitCleanup(_))),
         "the cleanup dialog opens"
@@ -446,6 +469,52 @@ async fn split_cleanup_is_offered_after_a_restart_until_the_data_is_deleted() {
     );
     clean_up(&mut f, "d").await;
     restart(&mut f).await;
+    assert!(
+        !f.screen.split_action_available(Action::SplitCleanup),
+        "nothing is left to delete"
+    );
+    f.stop().await;
+}
+
+/// `sorting_on` without its split, saved by another front end while the fixture's daemon runs.
+/// Reads the List until the daemon has taken the settings over: its answers are all that this
+/// screen learns of them.
+async fn setup_saved_elsewhere(f: &mut Fixture) {
+    sorting_on(&f.paths);
+    let text = std::fs::read_to_string(f.paths.config_file()).unwrap();
+    let (setup, _) = text.split_once("[[split_inboxes.splits]]").unwrap();
+    std::fs::write(f.paths.config_file(), setup).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let read = f.screen.read_split_snapshot();
+            settle(&mut f.screen, read).await;
+            let snapshot = f.screen.split.snapshot.as_ref().expect("a List");
+            assert!(snapshot.definitions.is_empty());
+            if snapshot.feature_state == SplitFeatureState::Ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the daemon lists sorting as Ready");
+}
+
+/// Rail starts with no split settings, and another front end saves a setup while it runs. Sorting
+/// is then turned off here, and the dialog that follows deletes the key alone.
+#[tokio::test]
+async fn split_cleanup_stays_offered_for_a_setup_that_another_front_end_saved_while_rail_ran() {
+    let mut f = Fixture::new().await;
+    assert!(!f.screen.ctx.split_setup_recorded && !f.screen.ctx.split_saved_data);
+    setup_saved_elsewhere(&mut f).await;
+    let disable = f.screen.split_action(Action::SplitToggle).unwrap();
+    settle(&mut f.screen, disable).await;
+    confirm_cleanup(&mut f, "k").await;
+    assert!(
+        f.screen.split_action_available(Action::SplitCleanup),
+        "split data remains after a key-only cleanup"
+    );
+    clean_up(&mut f, "d").await;
     assert!(
         !f.screen.split_action_available(Action::SplitCleanup),
         "nothing is left to delete"
