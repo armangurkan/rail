@@ -110,6 +110,9 @@ pub(crate) struct SplitUi {
     closed: bool,
     /// The tick of Rail's last automatic preview renewal.
     last_renewal: Option<usize>,
+    /// The ticket and request of a running preview that a counter notice retired: its failure
+    /// is still shown.
+    retired_preview: Option<(u64, SplitRoutePreviewRequest)>,
 }
 
 impl fmt::Debug for SplitUi {
@@ -146,6 +149,7 @@ impl SplitUi {
             refresh_failed: false,
             closed: false,
             last_renewal: None,
+            retired_preview: None,
         }
     }
 
@@ -218,8 +222,15 @@ impl SplitUi {
 
     /// A counter notice retires the preview; Rail renews it from the tick with its number kept.
     pub(super) fn invalidate_route_preview(&mut self) {
-        self.pending
-            .take_if(|work| matches!(work.command, SplitCommand::Preview(_)));
+        if let Some(SplitEffect {
+            ticket,
+            command: SplitCommand::Preview(request),
+        }) = self
+            .pending
+            .take_if(|work| matches!(work.command, SplitCommand::Preview(_)))
+        {
+            self.retired_preview = Some((ticket, request));
+        }
         if let Some(route) = &mut self.route {
             route.retire_preview();
         }

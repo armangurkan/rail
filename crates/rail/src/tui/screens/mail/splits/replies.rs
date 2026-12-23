@@ -8,11 +8,31 @@ impl SplitUi {
             return UiOutcome::default();
         }
         let Some(pending) = self.pending.take_if(|work| work.ticket == ticket) else {
-            return UiOutcome::default();
+            return self.retired_answer(ticket, result.err());
         };
         match result {
             Ok(reply) => self.apply_reply(pending.command, reply),
             Err(error) => self.reject_command(&pending.command, error),
+        }
+    }
+
+    /// A counter notice retired this read. Its failure is still shown once, so Rail stops
+    /// renewing; its answer, or a failure for a choice that changed since, is moot.
+    fn retired_answer(&mut self, ticket: u64, error: Option<SplitErrorCode>) -> UiOutcome {
+        let Some((_, request)) = self
+            .retired_preview
+            .take_if(|(retired, _)| *retired == ticket)
+        else {
+            return UiOutcome::default();
+        };
+        let asked = self
+            .route
+            .as_ref()
+            .and_then(|route| route.request(&self.snapshot))
+            .is_some_and(|current| routing::same_request(&current, &request));
+        match error {
+            Some(error) if asked => self.reject_command(&SplitCommand::Preview(request), error),
+            _ => UiOutcome::default(),
         }
     }
 
@@ -65,7 +85,7 @@ impl SplitUi {
         reason: &str,
     ) -> UiOutcome {
         let Some(work) = self.pending.as_ref().filter(|work| work.ticket == ticket) else {
-            return UiOutcome::default();
+            return self.retired_answer(ticket, code);
         };
         let Some(code) = code else {
             return self.connection_lost();

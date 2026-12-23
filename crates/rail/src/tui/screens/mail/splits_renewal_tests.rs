@@ -627,3 +627,52 @@ fn split_renewal_no_split_reason_waits_until_the_focus_leaves_find_destination()
         assert_says_why(&drawn(&ui), REASONS[0], 90);
     }
 }
+
+/// A counter notice retires a running renewal; if that read then fails, its error is shown once
+/// and Rail stops renewing, as for any failed preview.
+#[test]
+fn split_renewal_a_preview_retired_by_a_counter_notice_still_shows_its_failure() {
+    for through_daemon in [false, true] {
+        let mut ui = sender_route();
+        due(&mut ui);
+        let ticket = preview_ticket(ui.renew_preview(0));
+        ui.invalidate_route_preview();
+        ui.refresh_view();
+        fresh(&mut ui, 2);
+        ui.command_failed(ticket + 1, Some(SplitErrorCode::StorageFailed), "other");
+        assert_eq!(
+            ui.error(),
+            None,
+            "another ticket's failure is not this read's"
+        );
+        if through_daemon {
+            ui.command_failed(ticket, Some(SplitErrorCode::StorageFailed), "store busy");
+        } else {
+            ui.finish(ticket, Err(SplitErrorCode::StorageFailed));
+        }
+        let error = ui.error().expect("the failure is shown");
+        assert!(drawn(&ui).contains(error), "{}", drawn(&ui));
+        for tick in 1..PREVIEW_RENEWAL_TICKS * 4 {
+            assert!(ui.renew_preview(tick).is_none(), "tick {tick} asks nothing");
+        }
+        preview_ticket(enter(&mut ui));
+    }
+}
+
+/// The retired read failed after the user changed the choice: the failure was for another
+/// request, so the new choice keeps its own preview.
+#[test]
+fn split_renewal_a_retired_preview_of_an_old_choice_fails_quietly() {
+    let mut ui = sender_route();
+    due(&mut ui);
+    let old = preview_ticket(ui.renew_preview(0));
+    ui.invalidate_route_preview();
+    ui.refresh_view();
+    fresh(&mut ui, 2);
+    ui.route_mut().unwrap().focus = RouteFocus::Scope;
+    let new = preview_ticket(ui.key(key(KeyCode::Right)).effect);
+    ui.command_failed(old, Some(SplitErrorCode::StorageFailed), "store busy");
+    assert_eq!(ui.error(), None, "the failure was for the old choice");
+    assert!(ui.finish(new, Ok(answer(2, 3))).effect.is_none());
+    assert!(drawn(&ui).contains("Preview: 3 conversations affected."));
+}
