@@ -60,9 +60,19 @@ pub(super) fn wait_shown(
     output: &Arc<Mutex<Vec<u8>>>,
     check: impl Fn(&[String]) -> bool + Send + 'static,
 ) {
+    wait_shown_at(what, output, (COLS, ROWS), check);
+}
+
+/// As `wait_shown`, for a terminal of `cols` x `rows`.
+pub(super) fn wait_shown_at(
+    what: &str,
+    output: &Arc<Mutex<Vec<u8>>>,
+    (cols, rows): (usize, usize),
+    check: impl Fn(&[String]) -> bool + Send + 'static,
+) {
     let drawn = output.clone();
     wait_until(what, output, move || {
-        check(&screen(&text(&drawn), COLS, ROWS))
+        check(&screen(&text(&drawn), cols, rows))
     });
 }
 
@@ -169,8 +179,17 @@ async fn shift_c_shows_the_calendar_and_shift_c_again_the_inbox() {
 
 /// Rail in `dir` against `server` in a `COLS` x `ROWS` pseudo-terminal, in UTC.
 fn spawn_rail(dir: &tempfile::TempDir, server: &wiremock::MockServer) -> Running {
+    spawn_sized(dir, server, (COLS, ROWS))
+}
+
+/// Rail in `dir` against `server` in a pseudo-terminal of `cols` x `rows`, in UTC.
+pub(super) fn spawn_sized(
+    dir: &tempfile::TempDir,
+    server: &wiremock::MockServer,
+    (cols, rows): (usize, usize),
+) -> Running {
     let command = format!(
-        "stty cols {COLS} rows {ROWS}; exec '{}'",
+        "stty cols {cols} rows {rows}; exec '{}'",
         env!("CARGO_BIN_EXE_rail")
     );
     let mut script = Command::new("script");

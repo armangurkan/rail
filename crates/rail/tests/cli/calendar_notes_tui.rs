@@ -4,7 +4,8 @@
 //! emptied asks before `y` removes it. A note set with `rail calendar note --file -` while the
 //! editor runs opens `The note changed`, whose `n` keeps the text for the next `a`. With two
 //! accounts, a note on work's event stays, kept, once work's calendar is off; `a` on its day asks
-//! which note, and `j` then `Enter` saves the kept note.
+//! which note, and `j` then `Enter` saves the kept note. With work's event chosen, turning
+//! work's calendar off takes its event off the screen at once (`off`).
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -344,3 +345,9 @@ async fn a_note_kept_after_its_calendar_went_off_opens_through_the_chooser() {
 
     quit(&mut child, &mut keys, &output);
 }
+
+/// One of the two accounts' calendars turned off while the calendar screen shows it, in the
+/// screen or on the command line, with this file's two accounts and `calendar_tui`'s starter at
+/// another size.
+#[path = "calendar_off_tui.rs"]
+mod off;
