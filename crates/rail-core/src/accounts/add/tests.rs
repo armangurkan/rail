@@ -2,9 +2,23 @@ use super::*;
 use crate::auth::{FileSecretStore, MemorySecretStore};
 use crate::config::SecretsBackend;
 use crate::ops::ClientSecretInput;
+use crate::store::Store;
 use crate::test_support::FakeOp;
 
 const WORK: &str = "[general]\nsecrets = \"file\"\n\n[[accounts]]\nname = \"work\"\nkind = \"gmail\"\naddress = \"me@example.com\"\nclient_id = \"cid\"\n";
+
+/// `persist_new` with a store of the test's own, where nothing else writes.
+fn persist_new(
+    paths: &Paths,
+    ids: &ItemIdCache,
+    prepared: &PreparedAdd,
+    tokens: &TokenSet,
+) -> Result<SavedAccount, OpError> {
+    super::persist_new(paths, ids, prepared, tokens, |account| {
+        Store::open(&paths.db_file())?.upsert_account(account)?;
+        Ok(())
+    })
+}
 
 fn paths_with(tmp: &tempfile::TempDir, text: &str) -> Paths {
     let paths = Paths::all_in(tmp.path());

@@ -26,6 +26,7 @@ use crate::ops::{
     LoginBeginRequest, OpError, PendingId, PendingKind, PendingOutcome, PendingState, names,
 };
 use crate::paths::Paths;
+use crate::sync::WriterHandle;
 
 /// How long a begun login may wait for its redirect before it fails.
 pub(crate) const LOGIN_LIFETIME: Duration = Duration::from_secs(900);
@@ -277,6 +278,14 @@ pub(super) async fn wait_for_grant(
     }
 }
 
+/// Saves an account's row through the store's own `writer`. Take the writer before the entry
+/// turns to `Saving`: shutdown waits for every handle, so a save that has begun can end.
+pub(super) fn save_row(
+    writer: Result<WriterHandle, OpError>,
+) -> impl FnOnce(&AccountConfig) -> Result<(), OpError> {
+    move |account| writer?.save_account_blocking(account)
+}
+
 async fn finish_add(
     ctx: Arc<DaemonContext>,
     id: PendingId,
@@ -288,6 +297,7 @@ async fn finish_add(
         Ok(tokens) => tokens,
         Err(error) => return Some(failed(error)),
     };
+    let writer = ctx.sync.writer(&ctx).await;
     if !ctx.pending.start_saving(&id) {
         tracing::warn!(id = %id, "result discarded: the operation was cancelled");
         return None;
@@ -295,7 +305,15 @@ async fn finish_add(
     #[cfg(any(test, feature = "test-gates"))]
     ctx.save_gate.pass().await;
     let saved = ctx
-        .write_locked(move |ctx| persist_new(&ctx.paths, &ctx.op_ids, &prepared, &tokens))
+        .write_locked(move |ctx| {
+            persist_new(
+                &ctx.paths,
+                &ctx.op_ids,
+                &prepared,
+                &tokens,
+                save_row(writer),
+            )
+        })
         .await;
     if saved.is_ok() {
         ctx.sync.reconcile(&ctx).await;
@@ -317,6 +335,7 @@ async fn finish_login(
         Ok(tokens) => tokens,
         Err(error) => return Some(failed(error)),
     };
+    let writer = ctx.sync.writer(&ctx).await;
     if !ctx.pending.start_saving(&id) {
         tracing::warn!(id = %id, "result discarded: the operation was cancelled");
         return None;
@@ -327,7 +346,14 @@ async fn finish_login(
         .write_locked(move |ctx| {
             // Config may have changed while the user was in the browser: save against it.
             let (config, current) = account_for_login(&ctx.paths, &account.address)?;
-            persist_login(&ctx.paths, &ctx.op_ids, &config, &current, &tokens)
+            persist_login(
+                &ctx.paths,
+                &ctx.op_ids,
+                &config,
+                &current,
+                &tokens,
+                save_row(writer),
+            )
         })
         .await;
     if let Ok(account) = &saved {

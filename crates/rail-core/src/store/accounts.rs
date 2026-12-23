@@ -101,8 +101,8 @@ impl Store {
         self.write_account_config(|conn| config.accounts.iter().map(|a| upsert(conn, a)).collect())
     }
 
-    /// Login and account setup can use a separate connection while the writer is running.
-    /// Fence a retained index in the same transaction as the whole configuration change.
+    /// For a connection that is not the writer's. The daemon saves accounts with
+    /// `sync_account_rows`. Fence a retained index in the same transaction as the change.
     fn write_account_config<T>(
         &self,
         write: impl FnOnce(&Connection) -> Result<T, StoreError>,

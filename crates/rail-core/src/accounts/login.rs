@@ -8,7 +8,6 @@ use crate::auth::{
 use crate::config::{self, AccountConfig, Config};
 use crate::ops::{OP_REFERENCE_PREFIX, OpError, SavedAccount, Secret};
 use crate::paths::Paths;
-use crate::store::Store;
 
 /// The account whose name or address is `who`. An exact name or address match wins; otherwise
 /// a match ignoring ASCII case must be unique, or the answer is an error, never the first hit.
@@ -75,19 +74,20 @@ pub fn endpoints_for_login(account: &AccountConfig, token_url: Option<&str>) -> 
     endpoints
 }
 
-/// After a re-login: tokens, then the store row (so an account whose row was lost gets it
-/// back). Never writes config.toml.
+/// After a re-login: tokens, then the store row with `save_row` (so an account whose row was
+/// lost gets it back). Never writes config.toml.
 pub fn persist_login(
     paths: &Paths,
     ids: &ItemIdCache,
     config: &Config,
     account: &AccountConfig,
     tokens: &TokenSet,
+    save_row: impl FnOnce(&AccountConfig) -> Result<(), OpError>,
 ) -> Result<SavedAccount, OpError> {
     open_secret_store(config, paths, ids)
         .set_tokens(&account.address, tokens)
         .map_err(|e| context("storing tokens", e))?;
-    Store::open(&paths.db_file())?.upsert_account(account)?;
+    save_row(account)?;
     Ok(saved_account(config, paths, account))
 }
 
@@ -108,9 +108,24 @@ pub fn saved_account(config: &Config, paths: &Paths, account: &AccountConfig) ->
 mod tests {
     use super::*;
     use crate::auth::{FileSecretStore, SecretStore};
+    use crate::store::Store;
     use crate::test_support::FakeOp;
 
     const WORK: &str = "[general]\nsecrets = \"file\"\n\n[[accounts]]\nname = \"work\"\nkind = \"gmail\"\naddress = \"me@example.com\"\nclient_id = \"cid\"\n";
+
+    /// `persist_login` with a store of the test's own, where nothing else writes.
+    fn persist_login(
+        paths: &Paths,
+        ids: &ItemIdCache,
+        config: &Config,
+        account: &AccountConfig,
+        tokens: &TokenSet,
+    ) -> Result<SavedAccount, OpError> {
+        super::persist_login(paths, ids, config, account, tokens, |account| {
+            Store::open(&paths.db_file())?.upsert_account(account)?;
+            Ok(())
+        })
+    }
 
     fn paths_with(tmp: &tempfile::TempDir, text: &str) -> Paths {
         let paths = Paths::all_in(tmp.path());

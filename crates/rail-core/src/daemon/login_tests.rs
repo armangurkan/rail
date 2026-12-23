@@ -1,6 +1,7 @@
 //! Begun logins and consents through a real daemon: wiremock serves the token endpoint and the
 //! test plays the browser by calling the loopback redirect itself.
 
+mod busy_store_tests;
 mod identity_tests;
 mod token_tests;
 

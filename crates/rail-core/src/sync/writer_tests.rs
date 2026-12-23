@@ -461,3 +461,50 @@ fn after_a_job_an_idle_writer_looks_again_after_250_ms() {
     assert_eq!(idle.answer.try_recv().unwrap().unwrap(), Vec::<i64>::new());
     assert_eq!(counts.map(|counts| counts.watch_delay), Some(WATCH_MIN));
 }
+
+/// A login saves its account's row from a blocking thread. It hears the result of its own write:
+/// nothing before its turn, and the failure when the write fails.
+#[tokio::test]
+async fn a_blocking_account_save_gets_the_answer_of_its_own_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("rail.db");
+    let (writer, _task) = spawn_writer(&db).unwrap();
+    let save = |account: AccountConfig| {
+        let writer = writer.clone();
+        tokio::task::spawn_blocking(move || writer.save_account_blocking(&account))
+    };
+    let rows = || {
+        Store::open_reader(&db)
+            .unwrap()
+            .list_accounts()
+            .unwrap()
+            .len()
+    };
+
+    let job = writer.hold_the_store().await;
+    let mut waiting = save(crate::test_support::sample_account());
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut waiting).await;
+    assert!(early.is_err(), "answered before its turn: {early:?}");
+    assert_eq!(rows(), 0);
+    drop(job);
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows(), 1);
+
+    let refuse =
+        "CREATE TRIGGER refuse BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    Store::open(&db)
+        .unwrap()
+        .conn()
+        .execute_batch(refuse)
+        .unwrap();
+    let changed = AccountConfig {
+        name: "renamed".into(),
+        ..crate::test_support::sample_account()
+    };
+    let error = save(changed).await.unwrap().unwrap_err();
+    assert_eq!(error.code, crate::ops::ErrorCode::Store, "{error:?}");
+}

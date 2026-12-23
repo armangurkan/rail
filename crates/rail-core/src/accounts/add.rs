@@ -17,7 +17,6 @@ use crate::ops::{
     Secret, write_config_text,
 };
 use crate::paths::Paths;
-use crate::store::Store;
 
 /// A validated new account, ready for its login. No `Debug`: it holds the client secret.
 pub struct PreparedAdd {
@@ -258,14 +257,15 @@ pub async fn prepare_and_probe(
     .await
 }
 
-/// Tokens, then the store row, then (if asked) the client secret into 1Password, then
-/// config.toml last. The config is read again first: another front end may have added an
-/// account since `prepare_add`. The caller holds the config lock.
+/// Tokens, then the store row with `save_row`, then (if asked) the client secret into
+/// 1Password, then config.toml last. The config is read again first: another front end may
+/// have added an account since `prepare_add`. The caller holds the config lock.
 pub fn persist_new(
     paths: &Paths,
     ids: &ItemIdCache,
     prepared: &PreparedAdd,
     tokens: &TokenSet,
+    save_row: impl FnOnce(&AccountConfig) -> Result<(), OpError>,
 ) -> Result<SavedAccount, OpError> {
     let path = &prepared.config_path;
     let (text, config) = load_text_or_empty(path)?;
@@ -275,7 +275,7 @@ pub fn persist_new(
     secrets
         .set_tokens(&account.address, tokens)
         .map_err(|e| context("storing tokens", e))?;
-    Store::open(&paths.db_file())?.upsert_account(&account)?;
+    save_row(&account)?;
     if prepared.store_in_1password
         && let (Some(op), Some(secret)) = (&config.onepassword, &prepared.login_secret)
     {

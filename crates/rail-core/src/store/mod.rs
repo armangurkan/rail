@@ -223,8 +223,8 @@ impl StoreError {
     }
 }
 
-/// How long any connection waits for another's write lock before it reports busy. The writer
-/// commits a batch in milliseconds; the account pipeline's upserts are as short.
+/// How long any connection waits for another's write lock before it reports busy. In the daemon
+/// every save goes through the writer, which can work on one job for longer than this.
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Store {

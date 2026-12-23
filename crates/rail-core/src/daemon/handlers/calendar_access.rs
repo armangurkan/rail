@@ -8,7 +8,8 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 use super::login::{
-    begun, done, ensure_room, failed, login_accounts, refusal, spawn_pending, wait_for_grant,
+    begun, done, ensure_room, failed, login_accounts, refusal, save_row, spawn_pending,
+    wait_for_grant,
 };
 use crate::accounts::{endpoints_for_login, find_account, persist_login};
 use crate::auth::{AuthSession, TokenSet, begin_auth_code, missing_calendar_scopes};
@@ -91,6 +92,7 @@ async fn finish_enable(
         Ok(tokens) => tokens,
         Err(error) => return Some(failed(error)),
     };
+    let writer = ctx.sync.writer(&ctx).await;
     if !ctx.pending.start_saving(&id) {
         tracing::warn!(id = %id, "result discarded: the operation was cancelled");
         return None;
@@ -98,7 +100,7 @@ async fn finish_enable(
     #[cfg(any(test, feature = "test-gates"))]
     ctx.save_gate.pass().await;
     let saved = ctx
-        .write_locked(move |ctx| save_enabled(ctx, &account.address, &tokens))
+        .write_locked(move |ctx| save_enabled(ctx, &account.address, &tokens, save_row(writer)))
         .await;
     let (account, was_on) = match saved {
         Ok(saved) => saved,
@@ -182,12 +184,13 @@ fn save_enabled(
     ctx: &DaemonContext,
     address: &str,
     tokens: &TokenSet,
+    save_row: impl FnOnce(&AccountConfig) -> Result<(), OpError>,
 ) -> Result<(SavedAccount, bool), OpError> {
     // Config may have changed while the user was in the browser: save against it.
     let path = ctx.paths.config_file();
     let (text, config) = load_text_or_empty(&path)?;
     let current = find_account(&config, address)?;
-    let saved = persist_login(&ctx.paths, &ctx.op_ids, &config, current, tokens)?;
+    let saved = persist_login(&ctx.paths, &ctx.op_ids, &config, current, tokens, save_row)?;
     let text = set_account_calendar(&text, &path, &current.name, true)?;
     write_config_text(&path, &text)?;
     Ok((saved, current.calendar))

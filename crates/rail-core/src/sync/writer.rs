@@ -57,6 +57,9 @@ enum Job {
         oneshot::Sender<Result<SplitWriteOutcome, OpError>>,
     ),
     RemoveSplitStorage(oneshot::Sender<Result<(), OpError>>),
+    /// A long write: the store stays locked for every other connection until the test lets go.
+    #[cfg(test)]
+    Hold(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>),
 }
 
 /// Where batches go. Cheap to clone; the writer ends once every handle is dropped.
@@ -99,6 +102,29 @@ impl WriterHandle {
             .await
             .map_err(|_| stopped())?;
         answer.await.map_err(|_| stopped())?
+    }
+
+    /// Run a long write that keeps the store locked until the returned sender drops.
+    #[cfg(test)]
+    pub(crate) async fn hold_the_store(&self) -> std::sync::mpsc::Sender<()> {
+        let (held, is_held) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let job = self.jobs.send(Job::Hold(held, released)).await;
+        job.expect("the writer takes jobs");
+        is_held.await.expect("the writer holds the store");
+        release
+    }
+
+    /// Save one account's row while its blocking caller holds the configuration file lock.
+    /// The row waits for its turn behind a long write; a connection of the caller's own would
+    /// give up after `BUSY_TIMEOUT`.
+    pub(crate) fn save_account_blocking(&self, account: &AccountConfig) -> Result<(), OpError> {
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .blocking_send(Job::Accounts(vec![account.clone()], reply))
+            .map_err(|_| stopped())?;
+        answer.blocking_recv().map_err(|_| stopped())??;
+        Ok(())
     }
 
     /// True once the writer thread is gone (it panicked, or it ended): every write fails.
@@ -252,6 +278,13 @@ fn run_job(store: &mut Store, job: Job, changed: &watch::Sender<u64>) {
                 changed.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
             let _ = reply.send(result);
+        }
+        #[cfg(test)]
+        Job::Hold(held, released) => {
+            store.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+            let _ = held.send(());
+            let _ = released.recv();
+            store.conn().execute_batch("ROLLBACK").unwrap();
         }
         Job::Batch(batch, reply) => {
             #[cfg(test)]

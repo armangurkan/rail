@@ -10,6 +10,8 @@ mod attachments_sweep_tests;
 mod body;
 mod calendar_access;
 #[cfg(test)]
+mod calendar_access_busy_tests;
+#[cfg(test)]
 mod calendar_access_race_tests;
 #[cfg(test)]
 mod calendar_access_tests;
