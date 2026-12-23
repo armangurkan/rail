@@ -179,12 +179,16 @@ All notable changes to Rail are recorded here. The format follows
   the older Rail sends a change that waited in the copy again. Then quit every Rail window and every
   program that runs `rail mcp` (an open one starts the daemon again), stop the daemon
   (`rail daemon stop`) and run `sqlite3 "<store>" ".backup '<copy>'"`, with both paths in full and
-  in the quotes shown: on macOS the store's path holds a space. The copy is good when
-  `sqlite3 "<copy>" "PRAGMA user_version;"` prints the number you noted; `0` means that there is no
-  copy. It holds your mail, so put it in a folder that only you can open, such as the store's own.
-  To go back, quit the same programs, stop the daemon and put the older `rail` in place. Then run
+  in the quotes shown: on macOS the store's path holds a space. Check the copy:
+  `sqlite3 "<copy>" "PRAGMA user_version;"` must print the number you noted. `0` means that there
+  is no copy, and `19` that this version had already upgraded the store, so an older Rail refuses
+  the copy too. The copy holds your mail, so put it in a folder that only you can open, such as the
+  store's own. To go back, take the `calendar` key out of `config.toml` as described above, quit the
+  same programs, stop the daemon and put the older `rail` in place. Check the copy again in the same
+  way: a restore from a path that holds no copy empties the store and reports no error. Then run
   `sqlite3 "<store>" ".restore '<copy>'"` and start the older Rail. What Rail stored only on this
-  computer after the copy is lost, such as calendar notes and changes still waiting to be sent.
+  computer after the copy is lost, such as drafts not saved with `s`, snoozes (their threads stay
+  archived), calendar notes and changes still waiting to be sent.
 
 ## [0.11.0] - 2026-11-28
 
