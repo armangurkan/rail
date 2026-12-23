@@ -7,7 +7,10 @@ use jiff::civil::date;
 use rusqlite::OptionalExtension;
 
 use super::Store;
+use super::migrations::LATEST_VERSION;
 use crate::calendar::invitation::{InvitationFacts, InviteMethod, InviteStart};
+use crate::calendar::model::Answer as Reply;
+use crate::ops::{AnsweredBy, InvitationAnswer};
 use crate::provider::mock::envelope;
 use crate::provider::{Body, FolderKind, RemoteFolder};
 use crate::sync::batch::Batch;
@@ -382,4 +385,42 @@ fn a_body_whose_attachments_are_unknown_still_writes_its_invitation() {
     };
     store_body(&mut store, body);
     assert_eq!(rows(&store), 1);
+}
+
+/// Migration 19 on a store that holds an answer given through the calendar to an invitation
+/// that names no stored event: the answer stands as it did, with no event named for it.
+#[test]
+fn migration_nineteen_leaves_a_recorded_answer_standing_with_no_event_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rail.db");
+    let old = Store::open_at_version(&path, 18).unwrap();
+    old.conn()
+        .execute_batch(
+            "INSERT INTO accounts (name, kind, address) VALUES ('work', 'gmail', 'w@example.com');
+             INSERT INTO threads (account_id, remote_id) VALUES (1, 't');
+             INSERT INTO messages (id, account_id, thread_id, remote_id) VALUES (3, 1, 1, 'g1');
+             INSERT INTO invitations (message_id, method, ical_uid, recurrence_id, organizer,
+                 answer, answered_at, answered_by)
+               VALUES (3, 'request', 'budget@example.com', ':20251008T083000Z',
+                 'sam@example.com', 'accepted', 1, 'calendar');",
+        )
+        .unwrap();
+    drop(old);
+
+    let store = Store::open(&path).unwrap();
+
+    assert_eq!(store.schema_version().unwrap(), LATEST_VERSION);
+    let event: Option<String> = store
+        .conn()
+        .query_row("SELECT answered_event FROM invitations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(event, None);
+    let invitation = store.invitation(3).unwrap().unwrap();
+    let accepted = InvitationAnswer::Answered {
+        answer: Reply::Accepted,
+        by: AnsweredBy::Calendar,
+    };
+    assert_eq!(store.answer_state(&invitation, None).unwrap(), accepted);
+    let current = store.current_answer(&invitation, None, &[]).unwrap();
+    assert_eq!(current, Some(Reply::Accepted));
 }

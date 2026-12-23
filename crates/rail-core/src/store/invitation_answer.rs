@@ -121,9 +121,49 @@ impl Store {
         invitation: &StoredInvitation,
         left_out: &[i64],
     ) -> Result<Option<InvitationHit>, StoreError> {
-        let Some(key) = HitKey::of(invitation) else {
+        match HitKey::of(invitation) {
+            Some(key) => self.hit(invitation, &key, left_out),
+            None => Ok(None),
+        }
+    }
+
+    /// The stored event the answer recorded on `invitation` reached through the calendar, for
+    /// an invitation Rail finds no stored event for (`hit`): one to a single occurrence, or a
+    /// Microsoft 365 one stored without the event it points to, whose event the send found.
+    /// It says what the answer is now, not where the next one goes: a send finds the event
+    /// again. `None` when `hit` is the event, and for an answer that named none.
+    fn answered_hit(
+        &self,
+        invitation: &StoredInvitation,
+        hit: Option<&InvitationHit>,
+        left_out: &[i64],
+    ) -> Result<Option<InvitationHit>, StoreError> {
+        let through_calendar = matches!(invitation.answered, Some((_, AnsweredBy::Calendar)));
+        if hit.is_some() || !through_calendar {
             return Ok(None);
-        };
+        }
+        let event: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT answered_event FROM invitations WHERE message_id = ?1",
+                [invitation.message_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        match event {
+            Some(event) => self.hit(invitation, &HitKey::Remote(&event), left_out),
+            None => Ok(None),
+        }
+    }
+
+    /// The stored event `key` names for `invitation`, as `invitation_hit` finds one.
+    fn hit(
+        &self,
+        invitation: &StoredInvitation,
+        key: &HitKey<'_>,
+        left_out: &[i64],
+    ) -> Result<Option<InvitationHit>, StoreError> {
         let mut calendars = self.calendars(invitation.account_id)?;
         calendars.retain(|calendar| {
             let (kind, address) = (invitation.account_kind, &invitation.account_address);
@@ -131,7 +171,7 @@ impl Store {
         });
         calendars.sort_by_key(|calendar| !calendar.is_primary);
         for calendar in calendars {
-            let Some((id, series, exact)) = self.key_match(calendar.id, &key)? else {
+            let Some((id, series, exact)) = self.key_match(calendar.id, key)? else {
                 continue;
             };
             let scope = match key {
@@ -214,8 +254,8 @@ impl Store {
 
     /// What `invitation`'s answer is now: the newest row for its message, whatever its
     /// state; else the answer recorded on it, unless it was given through the calendar and
-    /// the stored event now holds a different answer (see `settled`); else what its stored
-    /// event `hit` holds; else nothing Rail knows of.
+    /// the stored event (`hit`, else the one that answer reached) now holds a different answer
+    /// (see `settled`); else what its stored event `hit` holds; else nothing Rail knows of.
     ///
     /// # Errors
     /// The store could not be read, or holds a value this build does not know.
@@ -238,6 +278,8 @@ impl Store {
             };
             return Ok(InvitationAnswer::Outbox { answer, write });
         }
+        let answered = self.answered_hit(invitation, hit, &[])?;
+        let hit = hit.or(answered.as_ref());
         Ok(match self.settled(invitation, hit)? {
             Settled::Recorded(answer, by) => InvitationAnswer::Answered { answer, by },
             Settled::Shown(answer) => InvitationAnswer::Answered {
@@ -252,10 +294,11 @@ impl Store {
 
     /// The answer `invitation` holds now, for telling whether an answer is already given,
     /// leaving out the outbox rows in `left_out`: the newest live row for its message or for
-    /// its stored event `hit` (for a hit on a whole series, only a row for the whole series);
-    /// else the answer recorded on it, unless it was given through the calendar and the
-    /// stored event now holds a different answer (see `settled`); else, for a hit on one
-    /// event, that event's response as a read shows it. A failed row answers nothing.
+    /// its stored event (`hit`, else the one the recorded answer reached; for a whole series,
+    /// only a row for the whole series); else the answer recorded on it, unless it was given
+    /// through the calendar and the stored event now holds a different answer (see `settled`);
+    /// else, for a hit on one event, that event's response as a read shows it. A failed row
+    /// answers nothing.
     ///
     /// # Errors
     /// The store could not be read, or holds a value this build does not know.
@@ -265,6 +308,8 @@ impl Store {
         hit: Option<&InvitationHit>,
         left_out: &[i64],
     ) -> Result<Option<Answer>, StoreError> {
+        let answered = self.answered_hit(invitation, hit, left_out)?;
+        let hit = hit.or(answered.as_ref());
         let live = |row: &CalendarOutboxRow| {
             row.state != CalendarOutboxState::Failed && !left_out.contains(&row.id)
         };

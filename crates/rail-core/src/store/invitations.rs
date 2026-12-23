@@ -453,8 +453,9 @@ fn own_address(
     Ok(address.filter(|address| attendees.contains(address)))
 }
 
-/// Record on its invitation the answer a sent row gave `by` its route, at `now`. Only a
-/// row answering an invitation in mail has one, and only while its message is still the one
+/// Record on its invitation the answer a sent row gave `by` its route, at `now`, and the event
+/// it reached (none by mail), which the invitation itself may not name. Only a row answering
+/// an invitation in mail has one, and only while its message is still the one
 /// the answer was queued from, in the row's account: an id freed before migration 18 can name
 /// another message, so the message's remote id must match the queued one.
 pub(super) fn record_answer(
@@ -475,7 +476,8 @@ pub(super) fn record_answer(
         return Ok(());
     };
     tx.execute(
-        "UPDATE invitations SET answer = ?1, answered_at = ?2, answered_by = ?3
+        "UPDATE invitations
+           SET answer = ?1, answered_at = ?2, answered_by = ?3, answered_event = ?7
          WHERE message_id = ?4 AND EXISTS (SELECT 1 FROM messages
              WHERE id = ?4 AND remote_id = ?5 AND account_id = ?6)",
         params![
@@ -484,7 +486,8 @@ pub(super) fn record_answer(
             by.as_str(),
             message,
             reply.message_remote,
-            row.account_id
+            row.account_id,
+            row.event_remote
         ],
     )?;
     Ok(())
