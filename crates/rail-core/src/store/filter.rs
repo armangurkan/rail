@@ -280,7 +280,9 @@ impl Filter {
         }
         if let Some(exact) = &self.exact {
             let (clause, values) = exact.message_condition();
-            conds.push("m.account_id = t.account_id".to_owned());
+            // `+` keeps SQLite on the conversation's messages: an index of the account would make
+            // each check of one conversation walk all mail of its account.
+            conds.push("+m.account_id = t.account_id".to_owned());
             conds.push(clause);
             params.extend(values);
         }

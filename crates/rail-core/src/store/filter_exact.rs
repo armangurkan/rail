@@ -139,6 +139,42 @@ mod tests {
         }
     }
 
+    /// The store's writer checks the rules of one conversation at a time, inside a transaction.
+    /// A step by the account would walk all of its mail for each check.
+    #[test]
+    fn a_rule_reads_the_conversations_own_messages_not_all_mail_of_its_account() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        for rule in [
+            ExactMatch::Sender("sales@shop.example".into()),
+            ExactMatch::Domain("shop.example".into()),
+            ExactMatch::Recipient("box@mail.example".into()),
+            ExactMatch::Subject("Rate 10%_A".into()),
+            ExactMatch::Label {
+                account: "me@mail.example".into(),
+                remote_id: "Label_1".into(),
+            },
+        ] {
+            let filter = parse_local(&rule.to_filter_text().unwrap());
+            for condition in [filter.message_sql(0), filter.selected_message_sql(0)] {
+                let (clause, values) = condition.unwrap();
+                let query = format!(
+                    "EXPLAIN QUERY PLAN SELECT 1 FROM threads t WHERE t.id = 1 AND {clause}"
+                );
+                let mut statement = store.conn().prepare(&query).unwrap();
+                let steps: Vec<String> = statement
+                    .query_map(rusqlite::params_from_iter(values), |row| row.get(3))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap();
+                let visits: Vec<_> = steps.iter().filter(|step| step.contains(" m ")).collect();
+                assert!(
+                    !visits.is_empty() && visits.iter().all(|step| step.contains("(thread_id=?")),
+                    "{rule:?}: {steps:#?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_literal_criterion_round_trips_without_reinterpreting_its_contents() {
         let rule = ExactMatch::Subject(r#"Re: "A" \ B %_ from:<x@y.test>"#.into());

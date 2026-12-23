@@ -18,6 +18,14 @@ const LABEL_ORDER: &str = "kind = 'label', name, id";
 const MOVE_ORDER: &str =
     "CASE kind WHEN 'inbox' THEN 0 WHEN 'archive' THEN 1 WHEN 'spam' THEN 2 ELSE 3 END, name, id";
 
+/// The folders of these kinds that a message of these threads is in. `+` keeps SQLite on the
+/// messages of the threads: an index of the account would walk all of its mail.
+const FOLDERS_OF_THREADS: &str = "SELECT DISTINCT mf.folder_id FROM message_folders mf
+     JOIN messages m ON m.id = mf.message_id
+     JOIN folders f ON f.id = mf.folder_id
+     WHERE +m.account_id = ?1 AND f.kind IN (SELECT value FROM json_each(?2))
+       AND m.thread_id IN (SELECT value FROM json_each(?3))";
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct LabelOption {
     pub folder_id: i64,
@@ -93,13 +101,7 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         let ids = serde_json::to_string(threads).unwrap_or_else(|_| "[]".into());
-        let mut stmt = self.conn.prepare(
-            "SELECT DISTINCT mf.folder_id FROM message_folders mf
-             JOIN messages m ON m.id = mf.message_id
-             JOIN folders f ON f.id = mf.folder_id
-             WHERE m.account_id = ?1 AND f.kind IN (SELECT value FROM json_each(?2))
-               AND m.thread_id IN (SELECT value FROM json_each(?3))",
-        )?;
+        let mut stmt = self.conn.prepare(FOLDERS_OF_THREADS)?;
         let current = stmt
             .query_map(params![account_id, kinds, ids], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
@@ -161,6 +163,27 @@ mod tests {
         let receipts = choices.labels[1].folder_id;
         assert_eq!(choices.current, BTreeSet::from([receipts]));
         assert!(store.label_choices(2, &threads).unwrap().labels.is_empty());
+    }
+
+    /// The chooser opens on a key press. A step by the account would walk all of its mail for the
+    /// labels of one conversation.
+    #[test]
+    fn the_chooser_reads_the_threads_own_messages_not_all_mail_of_the_account() {
+        let store = Store::open_in_memory().unwrap();
+        let mut plan = store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {FOLDERS_OF_THREADS}"))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map(params![1, "[]", "[]"], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let visits: Vec<_> = steps.iter().filter(|step| step.contains(" m ")).collect();
+        assert!(
+            !visits.is_empty() && visits.iter().all(|step| step.contains("(thread_id=?")),
+            "{steps:#?}"
+        );
     }
 
     #[test]
