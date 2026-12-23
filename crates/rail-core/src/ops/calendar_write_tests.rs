@@ -394,7 +394,7 @@ fn a_respond_request_takes_a_token_of_60_characters_and_a_good_note_and_quotes_n
         assert_eq!(refused.message, words);
         let shown = format!("{refused:?}");
         for secret in ["bad token", "secret", "ttttt"] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
+            assert!(!shown.contains(secret), "Debug shows private text");
         }
     }
 }
@@ -416,7 +416,7 @@ fn a_respond_token_may_not_end_in_the_second_rows_suffix_and_is_not_quoted() {
 fn a_respond_requests_debug_shows_neither_its_note_nor_its_token() {
     let shown = format!("{:?}", respond("tok-1234", Some("running late, sorry")));
     for secret in ["running", "sorry", "tok-1234"] {
-        assert!(!shown.contains(secret), "{secret} in {shown}");
+        assert!(!shown.contains(secret), "Debug shows private text");
     }
     assert!(shown.contains("note_chars: Some(19)"), "{shown}");
     assert!(shown.contains("Accepted"), "{shown}");
@@ -443,7 +443,7 @@ fn an_invitation_summarys_debug_holds_neither_its_organizer_nor_its_address_to_a
     };
     let shown = format!("{summary:?}");
     for secret in ["sam@example.com", "lee@example.org", "Budget sync"] {
-        assert!(!shown.contains(secret), "{secret} in {shown}");
+        assert!(!shown.contains(secret), "Debug shows private text");
     }
     assert!(shown.contains("has_email_to: true"), "{shown}");
 }
@@ -475,7 +475,7 @@ fn an_invitation_summarys_debug_says_only_whether_it_has_a_stored_event() {
     let shown = format!("{summary:?}");
 
     for secret in ["Q3 budget review", "Pacific"] {
-        assert!(!shown.contains(secret), "{secret} in {shown}");
+        assert!(!shown.contains(secret), "Debug shows private text");
     }
     for said in [
         "has_event_summary: true",

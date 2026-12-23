@@ -514,7 +514,7 @@ fn the_calendar_key_defaults_to_off_and_a_misspelling_is_refused() {
         ..account("new", "new@x.com")
     };
     let appended = append_account("", path, &on).unwrap();
-    assert!(!appended.contains("calendar"), "{appended}");
+    assert!(!appended.contains("calendar"), "an off calendar has no key");
     assert!(!parse(&appended, path).unwrap().accounts[0].calendar);
 
     let typo = format!("{TWO_ACCOUNTS}calender = true\n");

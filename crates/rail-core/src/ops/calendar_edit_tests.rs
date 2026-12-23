@@ -249,7 +249,7 @@ fn no_debug_shows_a_title_a_description_the_file_an_address_or_a_token() {
             "lee@",
             TOKEN,
         ] {
-            assert!(!shown.contains(secret), "{secret} in {shown}");
+            assert!(!shown.contains(secret), "Debug shows private text");
         }
     }
     assert!(printed[3].contains("14"), "{}", printed[3]);

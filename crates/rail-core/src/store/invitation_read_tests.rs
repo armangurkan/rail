@@ -430,7 +430,7 @@ fn an_invitations_debug_holds_no_text_from_the_email() {
         "Budget sync",
         "subject g1",
     ] {
-        assert!(!shown.contains(secret), "{secret} in {shown}");
+        assert!(!shown.contains(secret), "Debug shows private text");
     }
 }
 

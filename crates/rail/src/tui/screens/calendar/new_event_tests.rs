@@ -563,7 +563,7 @@ async fn the_flow_shows_in_debug_by_its_stage_alone() {
     assert!(debug.contains("Review"), "{debug}");
     let dir = flow.dir.display().to_string();
     for secret in ["Budget", "sam@", "Agenda", "new-1-", dir.as_str()] {
-        assert!(!debug.contains(secret), "{secret}: {debug}");
+        assert!(!debug.contains(secret), "Debug shows private text");
     }
 }
 

@@ -216,7 +216,7 @@ fn a_uid_is_kept_up_to_its_cap_and_refused_past_it_empty_or_with_a_control() {
         "UID".to_string(),
     ];
     for uid in refused {
-        assert_eq!(request(&[&uid]), None, "{uid:?}");
+        assert_eq!(request(&[&uid]), None, "a UID that Rail must refuse");
     }
     let escaped = request(&["UID:a\\,b"]).found("an escaped comma");
     assert_eq!(escaped.ical_uid.as_deref(), Some("a,b"));

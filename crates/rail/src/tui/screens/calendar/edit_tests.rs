@@ -590,6 +590,6 @@ async fn the_edit_flow_shows_in_debug_by_its_stage_alone() {
         ETAG,
         dir.as_str(),
     ] {
-        assert!(!debug.contains(secret), "{secret}: {debug}");
+        assert!(!debug.contains(secret), "Debug shows private text");
     }
 }

@@ -592,6 +592,6 @@ async fn the_delete_flow_shows_in_debug_by_its_stage_alone() {
 
     assert!(debug.contains("Delete"), "{debug}");
     for secret in ["Budget", "sam@", "Agenda", "token"] {
-        assert!(!debug.contains(secret), "{secret}: {debug}");
+        assert!(!debug.contains(secret), "Debug shows private text");
     }
 }

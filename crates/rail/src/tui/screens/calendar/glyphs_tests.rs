@@ -61,13 +61,13 @@ fn all(icons: Icons) -> [&'static str; 5] {
 fn every_glyph_is_one_column_and_ascii_avoids_the_rule_and_state_characters() {
     for icons in [Icons::Unicode, Icons::Ascii] {
         for glyph in all(icons) {
-            assert_eq!(glyph.width(), 1, "{glyph:?}");
+            assert_eq!(glyph.width(), 1, "a wide glyph in {icons:?}");
         }
     }
     assert_eq!(GridGlyphs::of(Icons::Unicode).cursor, "▸");
     for glyph in all(Icons::Ascii) {
-        assert!(glyph.is_ascii(), "{glyph:?}");
-        assert!(!["~", "!", "|", "-", "+"].contains(&glyph), "{glyph:?}");
+        assert!(glyph.is_ascii(), "a glyph that is not ASCII");
+        assert!(!["~", "!", "|", "-", "+"].contains(&glyph), "taken");
     }
 }
 

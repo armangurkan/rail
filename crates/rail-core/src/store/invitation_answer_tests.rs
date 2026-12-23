@@ -749,6 +749,6 @@ fn the_hints_debug_holds_no_address() {
     let store = mailbox();
     let invitation = invite(&store, "g1", REQUEST);
     let shown = format!("{:?}", hints(&store, &invitation));
-    assert!(!shown.contains("sam@example.com"), "{shown}");
-    assert!(shown.contains("has_email_to: true"), "{shown}");
+    assert!(!shown.contains("sam@example.com"), "Debug shows an address");
+    assert!(shown.contains("has_email_to: true"), "no address flag");
 }

@@ -147,7 +147,7 @@ fn another_kind_account_calendar_or_event_comes_before_anything_else() {
         assert_eq!(
             edit_rule(&row, by),
             Err(EditRefusal::NotHere),
-            "{row:?} {by:?}"
+            "a row that this change is not for"
         );
     }
 }
