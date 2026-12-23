@@ -399,6 +399,74 @@ async fn a_re_read_after_end_keeps_the_drawn_threads_and_fills_the_pane() {
     );
 }
 
+#[tokio::test]
+async fn home_pressed_while_end_loads_uses_the_newest_thread() {
+    let mut f = fixture(700).await;
+    press(&mut f, KeyCode::Char('1')).await;
+    let end = f.screen.update(Msg::Key(key(KeyCode::End)));
+    let home = f.screen.update(Msg::Key(key(KeyCode::Home)));
+    settle(&mut f.screen, end).await;
+    settle(&mut f.screen, home).await;
+    assert_eq!(selected(&f).as_deref(), Some("subject wm699"));
+}
+
+/// The unified inbox of `fixture(700)`, with the cursor where the next `j` reads older threads.
+async fn before_an_older_read() -> Fixture {
+    let mut f = fixture(700).await;
+    let edge = f.screen.list.rows().len() - f.screen.height();
+    press_n(&mut f, KeyCode::Char('j'), edge - 1).await;
+    f
+}
+
+#[tokio::test]
+async fn a_move_while_the_next_scope_loads_leaves_only_that_scopes_threads() {
+    let mut f = before_an_older_read().await;
+    let first = f.screen.set_scope(ScopeChoice::Account(1));
+    let down = f.screen.update(Msg::Key(key(KeyCode::Char('j'))));
+    settle(&mut f.screen, first).await;
+    settle(&mut f.screen, down).await;
+    assert_eq!(f.screen.list.rows().len(), 2, "the two threads of `home`");
+    assert_eq!(selected(&f).as_deref(), Some("subject hm1"));
+}
+
+#[tokio::test]
+async fn a_move_up_while_the_next_scope_loads_leaves_only_that_scopes_threads() {
+    let mut f = fixture(700).await;
+    press(&mut f, KeyCode::End).await;
+    let edge = f.screen.list.rows().len() - f.screen.height();
+    press_n(&mut f, KeyCode::Char('k'), edge - 1).await;
+    let first = f.screen.set_scope(ScopeChoice::Account(1));
+    let up = f.screen.update(Msg::Key(key(KeyCode::Char('k'))));
+    settle(&mut f.screen, first).await;
+    settle(&mut f.screen, up).await;
+    assert_eq!(f.screen.list.rows().len(), 2, "the two threads of `home`");
+    assert_eq!(selected(&f).as_deref(), Some("subject hm1"));
+}
+
+#[tokio::test]
+async fn a_move_after_end_while_the_next_scope_loads_keeps_the_end() {
+    let mut f = before_an_older_read().await;
+    let first = f.screen.set_scope(ScopeChoice::Account(0));
+    let end = f.screen.update(Msg::Key(key(KeyCode::End)));
+    let down = f.screen.update(Msg::Key(key(KeyCode::Char('j'))));
+    settle(&mut f.screen, first).await;
+    settle(&mut f.screen, end).await;
+    settle(&mut f.screen, down).await;
+    assert_eq!(selected(&f).as_deref(), Some("subject wm0"));
+}
+
+#[tokio::test]
+async fn a_move_after_a_store_change_while_end_loads_keeps_the_end() {
+    let mut f = before_an_older_read().await;
+    let end = f.screen.update(Msg::Key(key(KeyCode::End)));
+    let again = f.screen.requery();
+    let down = f.screen.update(Msg::Key(key(KeyCode::Char('j'))));
+    settle(&mut f.screen, end).await;
+    settle(&mut f.screen, again).await;
+    settle(&mut f.screen, down).await;
+    assert_eq!(selected(&f).as_deref(), Some("subject wm0"));
+}
+
 /// Spec §5 (C4): the groups are worked out once per list read and per day, not per frame.
 #[tokio::test]
 async fn the_groups_are_worked_out_once_per_read_and_per_day() {

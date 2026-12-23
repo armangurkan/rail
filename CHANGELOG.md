@@ -121,6 +121,12 @@ All notable changes to Rail are recorded here. The format follows
   `End` still loads the oldest threads of a long list now selects the newest thread. Before, if
   the list on screen had no newer threads to load, `Home` moved in that list, and the `End` page
   then arrived and won.
+- **Moving the cursor while a list is loading.** A move such as `j` right after you switch to
+  another inbox, account or folder, or change the filter, no longer mixes two lists. Before, if
+  the list still on screen had more threads to load, a move near its end left them there and
+  added threads of the new list after them. A move near its top could do the same with newer
+  threads. A move while `End` still loads the oldest threads no longer undoes `End` when Rail
+  reads the list again, as it does after a sync.
 - **HTML mail no longer shows `&zwnj;` and other character references as text.** Rail decodes
   more named references found in real mail (`&zwnj;`, `&shy;`, `&emsp;`, `&check;`, `&rarr;`
   and others). Invisible padding made of format characters such as `&zwnj;` and `&shy;` now

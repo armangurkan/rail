@@ -644,7 +644,10 @@ impl MailScreen {
             Action::ListBottom => self.list.bottom(height),
             _ => None,
         };
-        match wanted {
+        // While a first or last page loads, the threads on screen are about to be replaced: the
+        // older or newer page a move asks for would arrive after it and win.
+        let replaces = |at: &PageAt| matches!(at, PageAt::First | PageAt::Last);
+        match wanted.filter(|at| self.navigating.is_none() || replaces(at)) {
             Some(at) => {
                 let place = match at {
                     PageAt::First => Place::Top,
