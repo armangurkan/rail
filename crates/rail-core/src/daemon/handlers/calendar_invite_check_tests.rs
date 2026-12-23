@@ -566,11 +566,11 @@ async fn an_answer_chosen_from_the_message_holding_the_number_is_queued() {
 }
 
 /// The daemon reads `config.toml` for each answer, so a front end can hold the account's name
-/// from before an edit. A name in another letter case and the address still name the account,
+/// from before an edit. Its name and its address still name the account in another letter case,
 /// as in every other request.
 #[tokio::test]
 async fn an_answer_names_its_account_by_name_or_address_in_any_letter_case() {
-    for who in ["WORK", WORK_ADDRESS] {
+    for who in ["WORK", WORK_ADDRESS, "W@Example.COM"] {
         let (r, (work, message)) = invited(&[work()], |m| {
             let work = m.account("work", "tg", &["g1"]);
             m.calendar(work, primary(WORK_ADDRESS), Vec::new());
