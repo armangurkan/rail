@@ -1265,9 +1265,10 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
     that an invitation was replaced only from what it read when it fetched the messages with the
     account's calendar on: Microsoft 365's mark on this invitation, or a newer invitation for the
     same event. When Rail read neither, `rsvp` exits 0. If Rail could not match the invitation to
-    a synced event, it reads the mark when it sends the answer, and the queued answer to a marked
-    invitation fails with `A newer invitation for this event has arrived; answer that one.` Any
-    other answer goes to the meeting as it is now, as `y` does.
+    a synced event, it reads the mark when it sends the answer and asks Microsoft 365 which
+    meeting the invitation is about, and the queued answer to a marked invitation fails with
+    `A newer invitation for this event has arrived; answer that one.` Any other answer goes to
+    the meeting as it is now, as `y` does.
 
 ## Notes
 
