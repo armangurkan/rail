@@ -196,7 +196,7 @@ fn ctrl_c_during_login_wait_restores_the_terminal_and_saves_nothing() {
     let config = write_config(&dir, FILE_BACKEND);
     let url_file = dir.path().join("url.txt");
     let (mut child, mut keys) = start(&dir, &url_file);
-    let output = collect(child.0.stdout.take().unwrap());
+    let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
     let seen = |needle: &'static str| {
         let output = output.clone();
         move || text(&output).contains(needle)
@@ -214,7 +214,7 @@ fn ctrl_c_during_login_wait_restores_the_terminal_and_saves_nothing() {
 
     let status = wait_for_exit(&mut child, &output);
     drop(keys);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_reader(&output, &reader);
     let out = text(&output);
     let entered = out
         .find("\x1b[?1049h")
@@ -278,7 +278,7 @@ fn answer_in_terminal(
     meanwhile: impl FnOnce(),
 ) -> (ExitStatus, String) {
     let (mut child, mut keys) = start_in_terminal(dir, args);
-    let output = collect(child.0.stdout.take().unwrap());
+    let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
     let shown = output.clone();
     wait_until("the prompt", &output, move || text(&shown).contains(prompt));
     meanwhile();
@@ -286,7 +286,7 @@ fn answer_in_terminal(
     keys.flush().unwrap();
     let status = wait_for_exit(&mut child, &output);
     drop(keys);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_reader(&output, &reader);
     (status, text(&output))
 }
 
@@ -448,10 +448,10 @@ fn secrets_set_to_the_current_store_says_nothing_needed_changing() {
     let _daemon = StopsDaemon(&dir);
     let config = write_config(&dir, FILE_BACKEND);
     let (mut child, keys) = start_in_terminal(&dir, "secrets set file");
-    let output = collect(child.0.stdout.take().unwrap());
+    let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
     let status = wait_for_exit(&mut child, &output);
     drop(keys);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_reader(&output, &reader);
     let screen = text(&output);
     assert_eq!(status.code(), Some(0), "{screen:?}");
     assert!(screen.contains("already in place"), "{screen:?}");
@@ -482,7 +482,7 @@ fn a_panic_in_the_mail_screen_restores_the_terminal() {
         .stderr(Stdio::null());
     let mut child = Running(script.spawn().unwrap());
     let mut keys = child.0.stdin.take().unwrap();
-    let output = collect(child.0.stdout.take().unwrap());
+    let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
     let shown = output.clone();
     wait_until("the mail screen", &output, move || {
         text(&shown).contains("All inboxes")
@@ -491,7 +491,7 @@ fn a_panic_in_the_mail_screen_restores_the_terminal() {
     keys.flush().unwrap();
     let status = wait_for_exit(&mut child, &output);
     drop(keys);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_reader(&output, &reader);
     let out = text(&output);
     assert!(!status.success());
     let entered = out

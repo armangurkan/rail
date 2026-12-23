@@ -8,6 +8,7 @@ struct SignalMail {
     child: Running,
     keys: ChildStdin,
     output: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
     pid_file: Option<PathBuf>,
 }
 
@@ -27,11 +28,12 @@ impl SignalMail {
         configure(&mut script);
         let mut child = Running(script.spawn().unwrap());
         let keys = child.0.stdin.take().unwrap();
-        let output = collect(child.0.stdout.take().unwrap());
+        let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
         Self {
             child,
             keys,
             output,
+            reader,
             pid_file: Some(pid_file),
         }
     }
@@ -56,9 +58,11 @@ impl SignalMail {
         );
     }
 
+    /// The exit status once Rail has exited, with all it showed read into `output`.
     fn exit(&mut self) -> ExitStatus {
         let status = wait_for_exit(&mut self.child, &self.output);
         self.pid_file = None;
+        wait_for_reader(&self.output, &self.reader);
         status
     }
 }

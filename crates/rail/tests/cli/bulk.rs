@@ -7,13 +7,16 @@
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::pty::{LIMIT, collect, drawn_row, script_available, text, wait_until};
+use super::pty::{
+    LIMIT, collect_to_end, drawn_row, script_available, text, wait_for_reader, wait_until,
+};
 use super::{StopsDaemon, WORK_FILE_BACKEND, rail_env, write_config};
 
 /// Fake Gmail's prefix, as `cli/sync.rs` mounts it (private to that module, so copied).
@@ -167,6 +170,15 @@ pub(super) fn launch(
     dir: &tempfile::TempDir,
     server: &MockServer,
 ) -> (Spawned, ChildStdin, Arc<Mutex<Vec<u8>>>) {
+    let (child, keys, output, _) = launch_to_end(dir, server);
+    (child, keys, output)
+}
+
+/// As `launch`, with the thread that collects what it draws.
+fn launch_to_end(
+    dir: &tempfile::TempDir,
+    server: &MockServer,
+) -> (Spawned, ChildStdin, Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
     let command = format!(
         "stty cols 100 rows 30; exec '{}'",
         env!("CARGO_BIN_EXE_rail")
@@ -181,8 +193,8 @@ pub(super) fn launch(
         .stderr(Stdio::null());
     let mut child = Spawned(script.spawn().unwrap());
     let keys = child.0.stdin.take().unwrap();
-    let output = collect(child.0.stdout.take().unwrap());
-    (child, keys, output)
+    let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
+    (child, keys, output, reader)
 }
 
 /// Wait until all three threads are drawn in the list.
@@ -233,7 +245,7 @@ async fn select_all_then_archive_reaches_the_provider() {
     write_config(&dir, WORK_FILE_BACKEND);
     store_tokens(&dir);
     let server = gmail().await;
-    let (mut child, mut keys, output) = launch(&dir, &server);
+    let (mut child, mut keys, output, reader) = launch_to_end(&dir, &server);
     wait_for_the_list(&output);
     type_keys(&mut keys, b"*a");
     // The `Matched` answer is asynchronous: an `e` sent before the count is drawn would
@@ -264,7 +276,7 @@ async fn select_all_then_archive_reaches_the_provider() {
     type_keys(&mut keys, b"q");
     let status = wait_for_exit(&mut child, &output);
     drop(keys);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_reader(&output, &reader);
     let out = text(&output);
     assert!(status.success(), "{status:?}: {out:?}");
     let entered = out
