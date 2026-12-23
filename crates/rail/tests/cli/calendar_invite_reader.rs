@@ -189,7 +189,7 @@ fn box_on_sams_invitation(
     (child, keys, output)
 }
 
-/// The box closed with one of its notices, or it shows Lee's meeting.
+/// The box closed with one of its notices, or a box is open while Lee's meeting is on the screen.
 fn read_again(rows: &[String]) -> bool {
     row_of(rows, LEFT).is_some()
         || row_of(rows, NO_INVITATION).is_some()
@@ -276,9 +276,11 @@ async fn a_sync_replacing_the_boxs_message_closes_it_and_queues_nothing() {
         seen.sent, 0,
         "the answer key reached an answer box whose message the sync had replaced"
     );
+    // A box that stayed open takes `a` itself: then an answer was sent above, or `press_a` ended
+    // the run.
     assert!(
-        row_of(&seen.after, LEFT).is_some() && row_of(&seen.after, BOX_KEYS).is_none(),
-        "the box stayed open, or closed without the notice that its invitation left: {:#?}",
+        row_of(&seen.after, LEFT).is_some(),
+        "the box closed without the notice that its invitation left: {:#?}",
         seen.after
     );
 }

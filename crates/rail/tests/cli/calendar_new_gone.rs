@@ -224,6 +224,8 @@ async fn n_on_the_screen_for_a_calendar_that_left_while_editing_is_refused_and_q
     let home = work_off_then_home_listed(&dir, &server).await;
     held.release();
     wait_shown("the review box", &output, review_box);
+    let review = screen(&text(&output), COLS, ROWS);
+    assert!(shows(&review, "Calendar: Team (work)"), "{review:#?}");
     type_keys(&mut keys, b"y");
     wait_shown("the answer to y", &output, |rows| {
         shows(rows, "Could not save") || shows(rows, "added \"Lunch\"")
