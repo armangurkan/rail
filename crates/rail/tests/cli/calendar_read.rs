@@ -168,13 +168,18 @@ pub(super) async fn own_calendar(
 /// `rail` for `dir` in Los Angeles, its daemon's Gmail and Google Calendar on `server`.
 pub(super) fn rail_at(dir: &tempfile::TempDir, server: &MockServer) -> Command {
     let mut cmd = rail_cmd(dir);
-    cmd.env("TZ", ZONE)
+    mocked(&mut cmd, server, ZONE);
+    cmd
+}
+
+/// `cmd` in the time zone `zone`, its daemon's Gmail and Google Calendar on `server`.
+pub(super) fn mocked<'a>(cmd: &'a mut Command, server: &MockServer, zone: &str) -> &'a mut Command {
+    cmd.env("TZ", zone)
         .env("RAIL_TEST_GMAIL_URL", format!("{}{API}/", server.uri()))
         .env(
             "RAIL_TEST_GCAL_URL",
             format!("{}/calendar/v3/", server.uri()),
-        );
-    cmd
+        )
 }
 
 /// `rail calendar <args>` against `server`.

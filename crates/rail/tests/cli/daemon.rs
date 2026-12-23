@@ -1,5 +1,6 @@
 //! The daemon through the real binary: starting on demand, `rail daemon run|status|stop`,
-//! sharing one daemon, its directories and its signals.
+//! sharing one daemon, its directories and its signals. `relay` holds a daemon reply back for
+//! the flows that need one to come late.
 
 use std::process::Command;
 
@@ -352,3 +353,11 @@ fn a_login_opens_the_browser_on_the_display_of_the_client_that_began_it() {
     }
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), ":42");
 }
+
+/// A relay between a program under test and its daemon that holds a reply back until the test
+/// lets it go, for the flows in which a daemon reply comes late. The test URL overrides that
+/// those flows need exist only in debug builds.
+#[cfg(unix)]
+#[cfg(debug_assertions)]
+#[path = "daemon_relay.rs"]
+pub(super) mod relay;

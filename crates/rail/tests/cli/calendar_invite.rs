@@ -1,7 +1,8 @@
 //! `rail calendar invitations` and `rsvp m<id>` through the daemon: an invitation in a Gmail
 //! message is listed, answered, held by a busy Google Calendar and taken back; `--series` and a
-//! cancellation are refused. With nothing to list, the note goes to standard error. The test
-//! URL overrides exist only in debug builds.
+//! cancellation are refused. With nothing to list, the note goes to standard error. An `rsvp`
+//! whose message a sync replaces while it waits queues nothing. The test URL overrides exist
+//! only in debug builds.
 #![cfg(debug_assertions)]
 
 use std::process::Output;
@@ -334,3 +335,9 @@ fn with_no_calendar_on_the_note_on_standard_error_says_how_to_turn_one_on() {
     let note = "No account has the calendar on; rail calendar enable <account> turns it on.\n";
     assert_eq!(stderr_of(&out), note);
 }
+
+/// `rsvp m<id>` whose message a sync replaces while the daemon's reply to its read waits in a
+/// relay, which needs a Unix socket.
+#[cfg(unix)]
+#[path = "calendar_invite_replaced.rs"]
+mod replaced;
