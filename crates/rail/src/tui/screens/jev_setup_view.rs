@@ -342,7 +342,12 @@ impl JevSetupScreen {
     }
 
     fn done_rows(&self, rows: &mut Vec<Row>, width: u16, theme: &Theme) {
-        let message = if !self.model.enables_splits() {
+        paragraph(rows, self.saved_sentence(), width, theme.accent);
+    }
+
+    /// What the finished save means for the user.
+    pub(super) fn saved_sentence(&self) -> &'static str {
+        if !self.model.enables_splits() {
             "Settings saved. Split inboxes are disabled."
         } else if self.model.saved_pause().is_some()
             || self.model.commit_state() == Some(SplitApplyState::SavedPendingReconcile)
@@ -366,8 +371,7 @@ impl JevSetupScreen {
             "Jev setup settings are saved."
         } else {
             "Split inboxes are ready"
-        };
-        paragraph(rows, message, width, theme.accent);
+        }
     }
 
     fn status_rows(&self, rows: &mut Vec<Row>, width: u16, theme: &Theme) {
@@ -375,7 +379,7 @@ impl JevSetupScreen {
             let label = match busy {
                 SetupBusy::Starting => "Loading current settings...",
                 SetupBusy::Verifying => "Verifying connection (authentication only)...",
-                SetupBusy::Saving => "Saving setup... Waiting for the result.",
+                SetupBusy::Saving => "Saving setup... Esc returns to your mail; the save goes on.",
                 SetupBusy::Cancelling => "Cancelling setup and cleaning the temporary key...",
                 SetupBusy::Reloading => "Reloading the current configuration...",
             };
@@ -410,6 +414,7 @@ impl JevSetupScreen {
             Focus::Reuse => "Use saved credential",
             Focus::Verify => "Verify connection",
             Focus::Back => "Back",
+            Focus::Cancel if self.model.busy() == Some(SetupBusy::Saving) => "Return to mail",
             Focus::Cancel => "Cancel",
             Focus::Retry => "Reload / Retry",
             Focus::Create => "Create a split",

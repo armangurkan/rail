@@ -5,6 +5,8 @@ use crate::splits::{
     ConfigRevision, CredentialRef, SetupSessionId, SplitAccount, SplitSetupRecord,
 };
 
+mod leaving;
+
 fn revision() -> ConfigRevision {
     ConfigRevision::from_bytes(b"setup fixture")
 }

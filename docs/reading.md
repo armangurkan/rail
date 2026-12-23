@@ -298,7 +298,9 @@ mail in place. TypeSafe handles any mail it already received.
 You can reopen the dialog from **Delete saved split data or Jev key** while
 sorting is off. **Jev setup settings** lets you change the saved accounts
 and request limit offline. Enabling hosted sorting again requires fresh
-approval for the accounts you select. You can reuse a saved key.
+approval for the accounts you select. You can reuse a saved key. While Rail
+saves the setup, `Esc` returns to your mail. The save goes on, and the status
+line tells you the result.
 [Configuration](configuration.md#split-inboxes) and [data sent to Jev](security.md#jev-split-inboxes)
 
 ### Opening and folding

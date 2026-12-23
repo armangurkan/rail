@@ -210,7 +210,7 @@ impl MailScreen {
     }
 
     fn render_split_overlay(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        if let Some(setup) = &self.split.setup {
+        if let Some(setup) = self.split.shown_setup() {
             setup.screen.render(frame, theme, self.ctx.icons);
         } else if let Some(super::split_flow::Intent::TeachBulk { threads, .. }) =
             &self.split.intent

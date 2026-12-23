@@ -130,6 +130,11 @@ impl SetupWizard {
     pub fn busy(&self) -> Option<SetupBusy> {
         self.pending.map(|pending| pending.kind)
     }
+    /// The user left the window while its request is open. The setup stays until the answer.
+    #[must_use]
+    pub fn leaving(&self) -> bool {
+        self.close_requested && self.step != SetupStep::Closed
+    }
     #[must_use]
     pub const fn error(&self) -> Option<SetupFailure> {
         self.error
@@ -583,6 +588,28 @@ impl SetupWizard {
             self.step = SetupStep::Closed;
             Vec::new()
         }
+    }
+
+    /// Shows a setup again that the user left. Its save or first read goes on. A session that is
+    /// being closed cannot come back: `fresh` starts after it, and without `fresh` it stays left.
+    pub fn reopen(&mut self, fresh: Option<&Self>) -> bool {
+        if !self.leaving() {
+            return false;
+        }
+        if self.busy() == Some(SetupBusy::Cancelling) {
+            let Some(fresh) = fresh else {
+                return false;
+            };
+            self.mode = fresh.mode;
+            self.revision = fresh.revision.clone();
+            self.step = SetupStep::Loading;
+            self.error = None;
+            self.preserve_draft = false;
+            self.needs_reload = false;
+            self.restart_after_cancel = true;
+        }
+        self.close_requested = false;
+        true
     }
 
     fn cancelled(&mut self, response: SplitSetupCancelResponse) -> Vec<SetupEffect> {

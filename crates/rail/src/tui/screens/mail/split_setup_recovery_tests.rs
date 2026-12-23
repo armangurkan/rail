@@ -15,6 +15,9 @@ use super::*;
 use crate::tui::screens::jev_setup::{Focus as SetupFocus, JevSetupScreen};
 use crate::tui::screens::jev_setup_ipc_transport::CutConnection;
 
+#[path = "split_setup_leave_tests.rs"]
+mod leave_tests;
+
 const SECRET: &str = "synthetic-parent-lost-commit-marker";
 
 #[derive(Default)]

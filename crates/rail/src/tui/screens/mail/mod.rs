@@ -513,7 +513,7 @@ impl MailScreen {
             }
             return Vec::new();
         }
-        if self.split.setup.is_some() {
+        if self.split.shown_setup().is_some() {
             return self.split_setup_key(key);
         }
         if self.split.manager.is_some() {

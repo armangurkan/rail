@@ -12,6 +12,8 @@ use crate::tui::theme::Theme;
 
 #[path = "jev_setup_consent_tests.rs"]
 mod consent;
+#[path = "jev_setup_leave_tests.rs"]
+mod leave;
 
 const SIZES: [(u16, u16); 7] = [
     (80, 24),

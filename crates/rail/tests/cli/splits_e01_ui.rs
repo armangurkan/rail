@@ -38,15 +38,7 @@ pub(super) async fn palette_typed(terminal: &mut Terminal, words: &str) -> Strin
 }
 
 pub(super) async fn complete_setup(terminal: &mut Terminal, http: &mut Http) {
-    super::open_initial_setup(terminal).await;
-    connect_jev(terminal, http).await;
-    // Successful authentication focuses Continue for review.
-    terminal.keys(b"\r");
-    terminal
-        .wait("setup review before commit", |frame| {
-            frame.contains("3  REVIEW") && frame.contains("reader@example.test")
-        })
-        .await;
+    review_setup(terminal, http).await;
     terminal.capture("setup-review");
     terminal.keys(b"\r");
     terminal
@@ -62,6 +54,19 @@ pub(super) async fn complete_setup(terminal: &mut Terminal, http: &mut Http) {
             active_scope(frame, "All inboxes")
                 && frame.contains("SPLITS")
                 && !frame.contains("SETUP SAVED")
+        })
+        .await;
+}
+
+/// The first setup up to its last step, with the button that saves it in focus.
+pub(super) async fn review_setup(terminal: &mut Terminal, http: &Http) {
+    super::open_initial_setup(terminal).await;
+    connect_jev(terminal, http).await;
+    // Successful authentication focuses Continue for review.
+    terminal.keys(b"\r");
+    terminal
+        .wait("setup review before commit", |frame| {
+            frame.contains("3  REVIEW") && frame.contains("reader@example.test")
         })
         .await;
 }

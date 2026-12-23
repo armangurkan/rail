@@ -97,9 +97,15 @@ pub(super) struct SplitState {
     public_invocation: u64,
 }
 
+impl SplitState {
+    pub fn shown_setup(&self) -> Option<&SetupFlow> {
+        self.setup.as_ref().filter(|setup| setup.shown())
+    }
+}
+
 impl MailScreen {
     pub(super) fn split_overlay_open(&self) -> bool {
-        self.split.setup.is_some()
+        self.split.shown_setup().is_some()
             || self.split.manager.is_some()
             || self.split.opening_teach.is_some()
             || matches!(self.split.intent, Some(Intent::TeachBulk { .. }))
@@ -190,6 +196,9 @@ impl MailScreen {
             return Vec::new();
         }
         self.split.capture = None;
+        if self.reopens_left_setup(&intent) && self.reopen_split_setup(None) {
+            return Vec::new();
+        }
         if matches!(intent, Intent::Create(_) | Intent::Manage)
             && self.split.definitions_current
             && let Some(snapshot) = self.split.snapshot.clone()
@@ -200,6 +209,19 @@ impl MailScreen {
         }
         self.split.intent = Some(intent);
         self.read_split_snapshot()
+    }
+
+    /// This command opened the setup that the user left. A new list could still hold the
+    /// settings from before its save.
+    fn reopens_left_setup(&self, intent: &Intent) -> bool {
+        self.split
+            .setup
+            .as_ref()
+            .is_some_and(|setup| match (intent, setup.screen.model().mode()) {
+                (Intent::Settings, _) => true,
+                (Intent::SetEnabled(enable), mode) => *enable && mode == SplitSetupMode::Initial,
+                _ => false,
+            })
     }
 
     fn split_control_busy(&self) -> bool {
@@ -552,7 +574,7 @@ impl MailScreen {
     }
 
     pub(super) fn split_paste(&mut self, text: &str) -> Vec<Effect> {
-        if let Some(setup) = self.split.setup.as_mut() {
+        if let Some(setup) = self.split.setup.as_mut().filter(|setup| setup.shown()) {
             setup.screen.paste(text);
             return Vec::new();
         }

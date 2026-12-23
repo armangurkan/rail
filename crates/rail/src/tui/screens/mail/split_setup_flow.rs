@@ -9,7 +9,7 @@ use rail_core::ops::splits::{
     SplitApplyState, SplitFeatureState, SplitListResponse, SplitPauseReason, SplitSetupMode,
 };
 use rail_core::splits::setup::{
-    SetupEffect, SetupEvent, SetupFailure, SetupReply, SetupStep, SetupWizard,
+    SetupBusy, SetupEffect, SetupEvent, SetupFailure, SetupReply, SetupStep, SetupWizard,
 };
 
 use super::MailScreen;
@@ -26,6 +26,34 @@ pub(super) struct SetupFlow {
     connecting: bool,
     queued: Vec<SetupEffect>,
     inflight: BTreeSet<u64>,
+    /// The user left the window during its save, so a notice has to tell them the result.
+    left_saving: bool,
+}
+
+impl SetupFlow {
+    /// A window that the user left covers nothing and takes no keys. Its flow stays until the
+    /// open request is answered.
+    pub fn shown(&self) -> bool {
+        !self.screen.model().leaving()
+    }
+}
+
+/// A failed save, for a user who no longer sees the setup window.
+fn left_save_failure(failure: SetupFailure) -> String {
+    match failure {
+        SetupFailure::Conflict => {
+            "Setup was not saved: the settings changed. Open the Jev setup again.".into()
+        }
+        SetupFailure::SessionExpired => {
+            "Setup was not saved: its session expired. Open the Jev setup again.".into()
+        }
+        SetupFailure::StorageFailed => {
+            "Setup could not be saved. Open the Jev setup to try again.".into()
+        }
+        SetupFailure::ReviewRequired => "Settings saved. Open the Jev setup to review them.".into(),
+        SetupFailure::CommitUnknown => failure.message().into(),
+        _ => format!("Setup was not saved. {}", failure.message()),
+    }
 }
 
 pub(super) fn setup_mode(snapshot: &SplitListResponse) -> SplitSetupMode {
@@ -50,6 +78,7 @@ impl MailScreen {
         // Never drop an instance with a live session or a Begin still in flight.
         // Escape waits for the actual reply and sends the normal Cancel operation.
         if self.split.setup.is_some() {
+            self.reopen_split_setup(Some(&model));
             return Vec::new();
         }
         let instance = self.next_seq();
@@ -64,9 +93,24 @@ impl MailScreen {
             connecting: false,
             queued: Vec::new(),
             inflight: BTreeSet::new(),
+            left_saving: false,
         });
         self.chord.clear();
         self.setup_requests(requests)
+    }
+
+    /// Shows a setup again that the user left. Without `fresh` settings only one whose save or
+    /// first read still goes on.
+    pub(super) fn reopen_split_setup(&mut self, fresh: Option<&SetupWizard>) -> bool {
+        let Some(setup) = self.split.setup.as_mut() else {
+            return false;
+        };
+        if !setup.screen.reopen(fresh) {
+            return false;
+        }
+        setup.left_saving = false;
+        self.chord.clear();
+        true
     }
 
     pub(super) fn split_setup_key(&mut self, key: KeyEvent) -> Vec<Effect> {
@@ -75,6 +119,11 @@ impl MailScreen {
         };
         setup.screen.set_field_keys(self.ctx.field_keys);
         let requests = setup.screen.handle_key(key);
+        if !setup.shown() && setup.screen.model().busy() == Some(SetupBusy::Saving) {
+            setup.left_saving = true;
+            self.status
+                .notify("Saving the Jev setup in the background.", self.tick);
+        }
         let mut effects = self.setup_requests(requests);
         effects.extend(self.finish_setup_navigation());
         effects
@@ -211,7 +260,16 @@ impl MailScreen {
         if setup.screen.model().step() != SetupStep::Closed && navigation.is_none() {
             return Vec::new();
         }
-        if let Some(error) = setup.screen.model().error() {
+        let error = setup.screen.model().error();
+        if setup.left_saving {
+            if let Some(failure) = error {
+                tracing::warn!(?failure, "a setup save failed after its window was left");
+                let text = left_save_failure(failure);
+                self.status.error(text, self.ctx.clock.now(), self.tick);
+            } else {
+                self.status.notify(setup.screen.saved_sentence(), self.tick);
+            }
+        } else if let Some(error) = error {
             self.status.notify(error.message(), self.tick);
         } else if setup.screen.model().cleanup_warning().is_some() {
             self.status.notify(
@@ -220,8 +278,10 @@ impl MailScreen {
             );
         }
         self.split.setup = None;
-        self.split.intent =
-            (navigation == Some(SetupNavigation::CreateSplit)).then_some(Intent::CreateAfterSetup);
+        // The user can have started something else since they left the window.
+        if navigation == Some(SetupNavigation::CreateSplit) {
+            self.split.intent = Some(Intent::CreateAfterSetup);
+        }
         self.read_split_snapshot()
     }
 }

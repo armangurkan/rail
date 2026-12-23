@@ -123,6 +123,17 @@ impl JevSetupScreen {
         self.navigation.take()
     }
 
+    /// Shows the window again that the user left. `fresh` holds the newest settings.
+    pub(super) fn reopen(&mut self, fresh: Option<&SetupWizard>) -> bool {
+        let previous = self.model.step();
+        if !self.model.reopen(fresh) {
+            return false;
+        }
+        self.input_warning = None;
+        self.refresh(previous);
+        true
+    }
+
     pub fn captures_text(&self) -> bool {
         self.model.busy().is_none()
             && matches!(self.focus, Focus::Key | Focus::Limit)
