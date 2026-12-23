@@ -7,9 +7,10 @@
 //! a `POST`.
 //!
 //! The grace is ten seconds. A run whose second save is answered too late in it to judge the
-//! grid, whose event is sent before `x` takes it back, or in which a calendar pass ran while the
-//! grid was judged, is done again, in a new directory; after `TRIES` such runs the test fails as
-//! too slow.
+//! grid, whose queue is read only after its event could be sent though the grid showed the new
+//! title before, whose event is sent before `x` takes it back, or in which a calendar pass ran
+//! while the grid was judged, is done again, in a new directory; after `TRIES` such runs the test
+//! fails as too slow.
 
 use std::time::{Duration, Instant};
 
@@ -142,22 +143,28 @@ async fn before_a_post(
 /// The screen after the second save, until the grid shows `NEW` or the calendar got a `POST`,
 /// and at most until the grace and `AFTER_GRACE` have passed since `saved_at`: whether the grid
 /// showed it while the event still waited, and the screen then. When it did not, the screen is
-/// the last one read before the `POST` was seen.
+/// the last one read before the `POST` was seen. `None` when the grid showed `NEW` before the
+/// event could be sent, but `still_waits` said no only after that moment: then the event may
+/// have been sent while it was asked, and the run cannot be judged.
 async fn watch_the_grid(
     dir: &tempfile::TempDir,
     server: &MockServer,
     rail: &OnCalendar,
     saved_at: Instant,
-) -> (bool, Vec<String>) {
+) -> Option<(bool, Vec<String>)> {
     let deadline = saved_at + UNDO_GRACE + AFTER_GRACE;
+    let sendable = saved_at + UNDO_GRACE - GRACE_ROUNDING;
     let mut before = Vec::new();
     loop {
         let rows = rows_of(rail);
         if in_a_cell(&rows, NEW) {
-            return (still_waits(dir, server).await, rows);
+            let seen_at = Instant::now();
+            let waits = still_waits(dir, server).await;
+            let late = !waits && seen_at < sendable && Instant::now() >= sendable;
+            return (!late).then_some((waits, rows));
         }
         if posts(server).await > 0 || Instant::now() > deadline {
-            return (false, if before.is_empty() { rows } else { before });
+            return Some((false, if before.is_empty() { rows } else { before }));
         }
         before = rows;
         tokio::time::sleep(POLL).await;
@@ -225,7 +232,10 @@ async fn one_run(dir: &tempfile::TempDir, server: &MockServer) -> Run {
         return Run::Again("Lunch was sent before Brunch took its place".into());
     }
     let answered_at = Instant::now();
-    let (shown_while_waiting, rows) = watch_the_grid(dir, server, &rail, saved_at).await;
+    let Some((shown_while_waiting, rows)) = watch_the_grid(dir, server, &rail, saved_at).await
+    else {
+        return Run::Again("the queue was read only after Brunch could be sent".into());
+    };
     if pass_reads(server).await != reads {
         return Run::Again("a calendar pass ran while the grid was judged".into());
     }
