@@ -77,17 +77,13 @@ pub(super) async fn scope(terminal: &mut Terminal, name: &str) {
 }
 
 pub(super) async fn focus(terminal: &mut Terminal, label: &str) {
+    let mut previous = String::new();
     for _ in 0..32 {
-        let previous = focused(&terminal.frame()).to_owned();
+        previous = ui::next_control(terminal, focused, &previous).await;
         if previous == label {
             return;
         }
         terminal.keys(b"\t");
-        terminal
-            .wait("next visible dialog control focused", |frame| {
-                focused(frame) != previous
-            })
-            .await;
     }
     terminal.capture("unreachable-dialog-control");
     panic!("requested public dialog control {label:?} was not focusable");

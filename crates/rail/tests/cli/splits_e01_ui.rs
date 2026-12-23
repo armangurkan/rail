@@ -125,6 +125,49 @@ pub(super) fn focused_setup_control(frame: &str) -> Option<&str> {
     })
 }
 
+/// Waits until a whole draw shows the focus on another dialog control than `before`, and
+/// returns that control's text. `focused` reads the text at the dialog's marker, or nothing.
+pub(super) async fn next_control(
+    terminal: &mut Terminal,
+    focused: fn(&str) -> &str,
+    before: &str,
+) -> String {
+    let frame = terminal
+        .wait_for_draw("next visible dialog control focused", |frame| {
+            moved(before, focused(frame))
+        })
+        .await;
+    focused(&frame).to_owned()
+}
+
+/// True when the focus is on another control than before. While it stays, the control's text can
+/// change: a row ends in counts, and ` (unavailable)` goes when a read answers.
+fn moved(before: &str, now: &str) -> bool {
+    fn name(control: &str) -> &str {
+        let name = control.split("  ").next().unwrap_or("");
+        name.strip_suffix(" (unavailable)").unwrap_or(name)
+    }
+    !now.is_empty() && name(now) != name(before)
+}
+
+#[test]
+fn a_changed_text_of_the_focused_control_is_no_moved_focus() {
+    for (before, now, is_moved) in [
+        ("Edit (unavailable)", "Edit", false),
+        (
+            "Bills   Enabled   0 (unavailable)",
+            "Bills   Enabled   0",
+            false,
+        ),
+        ("Move up", "", false),
+        ("", "Move up", true),
+        ("Move up", "Delete", true),
+        ("Edit (unavailable)", "Disable (unavailable)", true),
+    ] {
+        assert_eq!(moved(before, now), is_moved, "{before:?} to {now:?}");
+    }
+}
+
 pub(super) async fn activate_setup(terminal: &mut Terminal, label: &str) {
     let desired = format!("[{label}]");
     let mut previous = None;
