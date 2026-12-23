@@ -155,7 +155,12 @@ fn listed_until(dir: &tempfile::TempDir, server: &MockServer, ending: &str) -> S
 }
 
 /// `rail calendar queue` until row `row`'s line holds `state`; that line.
-fn queued_until(dir: &tempfile::TempDir, server: &MockServer, row: &str, state: &str) -> String {
+pub(super) fn queued_until(
+    dir: &tempfile::TempDir,
+    server: &MockServer,
+    row: &str,
+    state: &str,
+) -> String {
     let prefix = format!("r{row}  ");
     let deadline = Instant::now() + LIMIT;
     loop {

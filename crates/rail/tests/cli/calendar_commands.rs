@@ -6,7 +6,8 @@
 //! its calendar and asks, and a yes queues the deletion: the calendar gets a `DELETE`. Ctrl-C or
 //! Ctrl-\ at a question, or a kill signal or hangup at any time, deletes the event file and
 //! exits 130; Ctrl-C in the editor is the editor's. A new event whose calendar left the store
-//! while the editor was open is refused, and nothing is queued (`gone`).
+//! while the editor was open is refused, and nothing is queued (`gone`). A new event queued in
+//! one time zone and opened again in another keeps its start and end (`zone`).
 
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Stdio};
@@ -61,6 +62,18 @@ impl InTerminal {
         args: &[&str],
         tail: &str,
     ) -> Self {
+        Self::in_zone(dir, server, "UTC", (script, editor), args, tail)
+    }
+
+    /// As `with_script`, in the time zone `zone`, an IANA name, in place of UTC.
+    fn in_zone(
+        dir: &tempfile::TempDir,
+        server: &MockServer,
+        zone: &str,
+        (script, editor): (&str, &str),
+        args: &[&str],
+        tail: &str,
+    ) -> Self {
         let script = dir.path().join(script);
         std::fs::write(&script, editor).unwrap();
         let words: Vec<_> = args.iter().map(|arg| shell_words::quote(arg)).collect();
@@ -69,7 +82,7 @@ impl InTerminal {
         let visual = format!("/bin/sh {}", shell_words::quote(&script.to_string_lossy()));
         let mut terminal = Command::new("script");
         rail_env(&mut terminal, dir)
-            .env("TZ", "UTC")
+            .env("TZ", zone)
             .env("VISUAL", visual)
             .env("RAIL_TEST_GMAIL_URL", format!("{}{API}/", server.uri()))
             .env(
@@ -376,3 +389,8 @@ async fn delete_with_its_output_in_a_file_is_refused() {
 /// starter, and `n` on the calendar screen.
 #[path = "calendar_new_gone.rs"]
 mod gone;
+
+/// A new event queued in one time zone and opened again in another, with `InTerminal`'s
+/// starter in a zone of its own.
+#[path = "calendar_edit_zone.rs"]
+mod zone;
