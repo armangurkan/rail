@@ -1155,10 +1155,9 @@ Your answer: none in Rail yet (y answers)
   emailed keeps its words.
 - **A later answer on the calendar,** in Rail or elsewhere, shows here once Rail has read it back.
   It does not replace an emailed answer, nor one in the queue, also one that was not sent, until
-  that leaves the queue. An invitation to a repeating meeting asks about the whole series, and only
-  the occurrences on your calendar that are not cancelled count: an answer you gave from this
-  message stays while they hold different answers, and without one the line shows what the first of
-  them holds.
+  that leaves the queue. An invitation to a repeating meeting asks about the whole series. While
+  the occurrences on your calendar that are not cancelled hold different answers, an answer you gave
+  from this message stays; without one the line shows what the first of them holds.
 - **No match on your calendar:** an invitation that is not cancelled or replaced, and that Rail
   cannot match to a meeting there, reads `none in Rail yet` until you answer that message, also when
   you answered the meeting on the calendar or from an earlier message. That is so for a Gmail one
