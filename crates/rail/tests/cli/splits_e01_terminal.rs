@@ -271,8 +271,9 @@ impl Terminal {
         self.frame()
     }
 
-    /// Waits until Rail has finished `more` draws after those already in the output. Rail draws
-    /// at least once each tick, so the screen's own timers run meanwhile.
+    /// Waits until Rail has finished `more` draws after those already in the output. The second
+    /// one began after this call, so it shows all that Rail did before. Draws do not measure
+    /// time: Rail draws once a tick, and also after each event.
     pub async fn wait_for_draws(&mut self, label: &str, more: usize) {
         self.refresh_output();
         let seen = finished_draws(&String::from_utf8_lossy(&self.output));

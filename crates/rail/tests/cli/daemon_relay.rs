@@ -123,6 +123,11 @@ impl Relay {
             .unwrap_or(0)
     }
 
+    /// From now on, hold the replies to `operation`, as `start` does from the first one.
+    pub(crate) fn hold(&self, operation: &str) {
+        lock(&self.shared).held.push(operation.to_string());
+    }
+
     /// Wait until `done` holds; `what` names it if the wait runs out.
     pub(crate) fn wait_for(&self, what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + LIMIT;
@@ -180,15 +185,12 @@ impl Relay {
         }
     }
 
-    /// From now on, hold every notification the daemon sends on any connection. The flow that
-    /// needs it draws in a pseudo-terminal, which these tests have only on Linux.
-    #[cfg(target_os = "linux")]
+    /// From now on, hold every notification the daemon sends on any connection.
     pub(crate) fn hold_notifications(&self) {
         lock(&self.shared).quiet = true;
     }
 
     /// Pass on the held notifications in the order they came, and every later one at once.
-    #[cfg(target_os = "linux")]
     pub(crate) fn pass_notifications(&self) {
         let mut state = lock(&self.shared);
         state.quiet = false;
