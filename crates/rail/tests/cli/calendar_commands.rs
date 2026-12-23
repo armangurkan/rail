@@ -7,7 +7,9 @@
 //! Ctrl-\ at a question, or a kill signal or hangup at any time, deletes the event file and
 //! exits 130; Ctrl-C in the editor is the editor's. A new event whose calendar left the store
 //! while the editor was open is refused, and nothing is queued (`gone`). A new event queued in
-//! one time zone and opened again in another keeps its start and end (`zone`).
+//! one time zone and opened again in another keeps its start and end (`zone`). A new event's
+//! file past the limit is refused before any review, and the user can make it smaller
+//! (`too_long`).
 
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Stdio};
@@ -394,3 +396,7 @@ mod gone;
 /// starter in a zone of its own.
 #[path = "calendar_edit_zone.rs"]
 mod zone;
+
+/// A new event's file past the limit, on the command line and on the calendar screen.
+#[path = "calendar_new_too_long.rs"]
+mod too_long;
