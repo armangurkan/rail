@@ -3,7 +3,8 @@
 //! it go. `y d` declines the chosen event and `a` adds a note to it while the decline's reply
 //! waits; the note's notice offers `z`, and `z` then takes back the note, the newest change. The
 //! decline's reply then names the decline without offering `z`, and the decline still reaches
-//! the calendar.
+//! the calendar. A decline, then an acceptance whose reply comes first: when the decline's reply
+//! comes too, the status line names the decline without offering `z`.
 
 use std::process::ChildStdin;
 use std::sync::{Arc, Mutex};
@@ -258,5 +259,55 @@ async fn z_takes_back_a_note_saved_while_an_answer_waits_and_the_answer_still_go
     // The reply to `z`'s own save, request `saves` after the saves `a` made.
     relay.release(NOTE_SET, saves);
     answer_reaches_the_calendar(&server, "declined").await;
+    quit(&mut child, &mut keys, &output);
+}
+
+/// `y d` declines the chosen event and `y a` accepts it while the decline's reply waits in the
+/// relay; the acceptance's reply comes first, with the notice that offers `z` for it, and then
+/// the decline's. In the first frame that names the decline, the status line names it alone:
+/// `z` would take back the acceptance, so the notice offers no `z` for the decline.
+#[tokio::test]
+async fn a_decline_whose_reply_comes_after_a_newer_acceptance_offers_no_z() {
+    if !script_available() {
+        eprintln!("skipping: util-linux `script` is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let _stops = calendar_on(&dir);
+    let mut event = around_today();
+    event["attendees"][0]["responseStatus"] = json!("needsAction");
+    let server = google(vec![event.clone()]).await;
+    answerable(&server, &event).await;
+    let _daemon = run_daemon(&dir, |cmd| mocked(cmd, &server, UTC));
+    let relay = Relay::start(&dir, &[RESPOND]);
+    let (mut child, mut keys, output) = on_the_grid(&dir, &server, "true", &relay);
+    type_keys(&mut keys, b"J");
+    for (number, answer) in [(0, b"d"), (1, b"a")] {
+        type_keys(&mut keys, b"y");
+        wait_shown("the answer box", &output, |rows| shows(rows, "a accept"));
+        type_keys(&mut keys, answer);
+        wait_shown("the box closed", &output, |rows| !shows(rows, "a accept"));
+        relay.wait_answered(RESPOND, number);
+    }
+
+    relay.release(RESPOND, 1);
+    wait_shown("the acceptance's notice", &output, |rows| {
+        shows(rows, "accepted · z undoes")
+    });
+    let from = output.lock().unwrap().len();
+    relay.release(RESPOND, 0);
+    let seen = output.clone();
+    wait_until("the decline's notice", &output, move || {
+        first_frame_with(&text(&seen), from, "declined").is_some()
+    });
+
+    let rows = first_frame_with(&text(&output), from, "declined").unwrap();
+    let notice = rows.iter().find(|row| row.contains("declined")).unwrap();
+    assert!(
+        !notice.contains("z undoes"),
+        "the status line offers z for the decline, and z takes back the acceptance: {notice:?}"
+    );
+    // The notice is the status line's left part; the accounts' state stands on its right.
+    assert_eq!(notice.split("  ").next(), Some("declined"), "{rows:#?}");
     quit(&mut child, &mut keys, &output);
 }

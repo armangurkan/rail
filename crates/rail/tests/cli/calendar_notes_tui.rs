@@ -364,6 +364,7 @@ async fn a_note_kept_after_its_calendar_went_off_opens_through_the_chooser() {
 #[path = "calendar_off_tui.rs"]
 mod off;
 
-/// Answers whose replies come late: a note saved and `z` while an answer's reply waits.
+/// Answers whose replies come late: a note saved and `z` while an answer's reply waits, and the
+/// notice of an older answer whose reply comes last.
 #[path = "calendar_late_replies.rs"]
 mod late_replies;
