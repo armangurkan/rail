@@ -676,3 +676,21 @@ fn split_renewal_a_retired_preview_of_an_old_choice_fails_quietly() {
     assert!(ui.finish(new, Ok(answer(2, 3))).effect.is_none());
     assert!(drawn(&ui).contains("Preview: 3 conversations affected."));
 }
+
+/// In Find destination the list under the field explains a name that matches no split.
+#[test]
+fn split_renewal_find_destination_says_when_no_split_matches() {
+    let mut ui = ui();
+    assert!(ui.open_route(vec![thread(1)], Some(id(1)), Some(rules())));
+    for character in "Zzz".chars() {
+        ui.key(key(KeyCode::Char(character)));
+    }
+    for (width, height) in [(90, 24), (150, 40)] {
+        let frame = snapshot(width, height, |frame| {
+            ui.view(frame, frame.area(), &Theme::default(), Icons::Ascii);
+        });
+        assert!(frame.contains("> Zzz"), "{frame}");
+        assert!(frame.contains("Move (unavailable)"), "{frame}");
+        assert!(frame.contains("No matching enabled splits."), "{frame}");
+    }
+}

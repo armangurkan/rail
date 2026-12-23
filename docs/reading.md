@@ -277,7 +277,9 @@ Rail shows the error once and does not repeat it. Press `Enter` on **Preview**
 to ask again. When the main control is unavailable, the line next to it says
 why, for example that no split is chosen yet, that Rail is refreshing the split
 choices or working on the last request, that sorting is paused, or that more
-than 100 conversations are selected.
+than 100 conversations are selected. While the cursor is in **Find
+destination**, the list under that field takes the place of the line that no
+split is chosen: it shows the matching splits, or **No matching enabled splits.**
 
 Conversation rules take precedence over sender rules, followed by exact-domain
 rules, then automatic matching. These choices affect Rail's views. Your
