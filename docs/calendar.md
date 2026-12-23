@@ -1182,6 +1182,10 @@ Your answer: none in Rail yet (y answers)
   - and the meeting on your calendar and the unverified warning, when the lines show them.
 
   On a short terminal the box leaves out its other rows before the address and `Esc cancel`.
+- **A box that closes by itself:** when its invitation can no longer be answered, the box or its
+  note prompt closes, sends nothing and says why, with a notice above. When its message left the
+  conversation and another invitation is still there, it says
+  `That invitation is no longer in this conversation.`
 - **Taking it back:** the answer waits 10 seconds before it is sent (see
   [Changes waiting to be sent](#changes-waiting-to-be-sent)). The status bar says
   `accepted · z undoes` (`with a note` when there is one), and for those 10 seconds `z` takes it

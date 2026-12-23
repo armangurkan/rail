@@ -16,7 +16,7 @@ use rail_core::paths::Paths;
 use rail_core::store::invitation_view::InvitationView;
 
 use super::super::{AccountEntry, MailScreen};
-use super::{NO_INVITATION, OUTDATED};
+use super::{LEFT, NO_INVITATION, OUTDATED};
 use crate::cmd::calendar::invitations::tests::docs_page;
 use crate::tui::data::{DaemonEvent, FakeDaemon};
 use crate::tui::keys::Keymap;
@@ -214,6 +214,13 @@ fn the_docs_say_how_the_reader_answers_an_invitation() {
         changelog.contains("**Answer meeting invitations from mail.**"),
         "CHANGELOG.md"
     );
+}
+
+#[test]
+fn the_calendar_page_says_what_a_box_says_when_its_invitation_left() {
+    let calendar = docs_page("calendar.md");
+    assert!(calendar.contains("- **A box that closes by itself:**"));
+    assert!(calendar.contains(LEFT), "docs/calendar.md lacks `{LEFT}`");
 }
 
 /// Budget sync, a request still open, with nothing else Rail knows of it.

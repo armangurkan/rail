@@ -23,6 +23,7 @@ use crate::tui::screens::reader::{AnswerHint, Reader, answer_form};
 use crate::tui::text::escape;
 
 const NO_INVITATION: &str = "This conversation has no invitation to answer.";
+const LEFT: &str = "That invitation is no longer in this conversation.";
 const CANCELLED: &str = "This event was cancelled.";
 const OUTDATED: &str = "A newer invitation for this event has arrived; answer that one.";
 
@@ -146,7 +147,8 @@ impl MailScreen {
     /// thread: when it can no longer be answered (gone, no invitation, cancelled, outdated, the
     /// calendar off) the modal closes with the notice saying why; else an open box is drawn
     /// again from it. A message now holding its number under another provider id counts as
-    /// gone; the reader's thread is one account's, so the account needs no check here.
+    /// gone; the reader's thread is one account's, so the account needs no check here. With
+    /// another invitation in the thread, the notice says that the box's one left.
     pub(super) fn recheck_answering(&mut self) {
         let (Some(answering), Some(reader)) =
             (self.invitations.answering.clone(), self.reader.as_ref())
@@ -157,7 +159,13 @@ impl MailScreen {
         let same = |m: &&MessageView| m.id == answering.message && m.remote_id == answering.remote;
         let found = detail.messages.iter().find(same);
         let view = found.and_then(|m| m.invitation.as_ref());
-        if let Some(text) = self.refusal(view, detail.account_id) {
+        let left = view.is_none() && detail.messages.iter().any(|m| m.invitation.is_some());
+        let refusal = if left {
+            Some(LEFT.to_string())
+        } else {
+            self.refusal(view, detail.account_id)
+        };
+        if let Some(text) = refusal {
             self.modal = None;
             self.invitations.answering = None;
             self.status.notify(text, self.tick);
