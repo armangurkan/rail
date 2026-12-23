@@ -5,7 +5,8 @@
 //! editor runs opens `The note changed`, whose `n` keeps the text for the next `a`. With two
 //! accounts, a note on work's event stays, kept, once work's calendar is off; `a` on its day asks
 //! which note, and `j` then `Enter` saves the kept note. With work's event chosen, turning
-//! work's calendar off takes its event off the screen at once (`off`).
+//! work's calendar off takes its event off the screen at once (`off`). `late_replies` saves a
+//! note while an answer's reply waits.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -57,6 +58,16 @@ pub(super) fn spawn_rail(
     server: &wiremock::MockServer,
     visual: &str,
 ) -> Running {
+    spawn_rail_with(dir, server, visual, |script| script)
+}
+
+/// `spawn_rail`, with `settings` applied last, such as another run directory.
+fn spawn_rail_with(
+    dir: &tempfile::TempDir,
+    server: &wiremock::MockServer,
+    visual: &str,
+    settings: impl FnOnce(&mut Command) -> &mut Command,
+) -> Running {
     let command = format!(
         "stty cols {COLS} rows {ROWS}; exec '{}'",
         env!("CARGO_BIN_EXE_rail")
@@ -74,6 +85,7 @@ pub(super) fn spawn_rail(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    settings(&mut script);
     Running(script.spawn().unwrap())
 }
 
@@ -351,3 +363,7 @@ async fn a_note_kept_after_its_calendar_went_off_opens_through_the_chooser() {
 /// another size.
 #[path = "calendar_off_tui.rs"]
 mod off;
+
+/// Answers whose replies come late: a note saved and `z` while an answer's reply waits.
+#[path = "calendar_late_replies.rs"]
+mod late_replies;

@@ -128,7 +128,7 @@ fn rsvp_to_an_event_not_stored_fails_with_the_daemons_words() {
 /// `rsvp` through the daemon's calendar task to the mocked Google Calendar. The test URL
 /// overrides exist only in debug builds.
 #[cfg(debug_assertions)]
-mod queue_flow {
+pub(super) mod queue_flow {
     use std::time::{Duration, Instant};
 
     use jiff::civil::Date;
@@ -184,8 +184,8 @@ mod queue_flow {
         ResponseTemplate::new(status).set_body_json(error)
     }
 
-    /// The event's read, and every answer written to it refused with `patched`.
-    async fn serve(server: &MockServer, event: &Value, patched: ResponseTemplate) {
+    /// The event's read, and every answer written to it answered with `patched`.
+    pub(crate) async fn serve(server: &MockServer, event: &Value, patched: ResponseTemplate) {
         let id = event["id"].as_str().unwrap();
         let at = format!("/calendar/v3/calendars/{CALENDAR}/events/{id}");
         Mock::given(method("GET"))
