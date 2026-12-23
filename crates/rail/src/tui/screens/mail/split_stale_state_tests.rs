@@ -4,6 +4,7 @@
 
 use rail_core::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
 use rail_core::ops::op;
+use rail_core::paths::write_private_atomic;
 use rail_core::splits::{CredentialRef, SplitId, SplitViewRevision, hosted_consent};
 
 use super::*;
@@ -223,6 +224,11 @@ async fn palette_disable_entry_keeps_its_direction() {
 /// Sorting on in the fixture's files: the setup record, its key, consent and one split without a
 /// question, so no conversation ever waits for a hosted answer.
 fn sorting_on(paths: &Paths) {
+    save_settings(paths, &sorting_settings(paths));
+}
+
+/// Stores a key, and gives the settings that sort with it into one split.
+fn sorting_settings(paths: &Paths) -> String {
     let credential = CredentialRef::new();
     FileJevKeyStore::new(&paths.data_dir)
         .put(
@@ -231,10 +237,15 @@ fn sorting_on(paths: &Paths) {
         )
         .unwrap();
     let split = SplitId::new();
-    let text = format!(
+    format!(
         "{CONFIG}[split_inboxes]\nenabled=true\naccounts=['w@example.com']\n[split_inboxes.setup]\nsetup_version=1\ncredential_backend='file'\ncredential_ref='{credential}'\n[[split_inboxes.splits]]\nid='{split}'\nname='Senders'\nquestion=''\nfilter='from:<sender@example.com>'\n"
-    );
-    std::fs::write(paths.config_file(), text).unwrap();
+    )
+}
+
+/// Saves the settings in one step, so that a running daemon never reads a part of them, and the
+/// consent that they need.
+fn save_settings(paths: &Paths, text: &str) {
+    write_private_atomic(&paths.config_file(), text.as_bytes()).unwrap();
     let config = rail_core::config::load(&paths.config_file()).unwrap();
     hosted_consent::record_fixture_consent(paths, &config.split_inboxes).unwrap();
 }
@@ -476,14 +487,13 @@ async fn split_cleanup_is_offered_after_a_restart_until_the_data_is_deleted() {
     f.stop().await;
 }
 
-/// `sorting_on` without its split, saved by another front end while the fixture's daemon runs.
+/// Another front end saves the settings of `sorting_on` while the daemon runs, without the split.
 /// Reads the List until the daemon has taken the settings over: its answers are all that this
 /// screen learns of them.
 async fn setup_saved_elsewhere(f: &mut Fixture) {
-    sorting_on(&f.paths);
-    let text = std::fs::read_to_string(f.paths.config_file()).unwrap();
-    let (setup, _) = text.split_once("[[split_inboxes.splits]]").unwrap();
-    std::fs::write(f.paths.config_file(), setup).unwrap();
+    let settings = sorting_settings(&f.paths);
+    let (setup, _) = settings.split_once("[[split_inboxes.splits]]").unwrap();
+    save_settings(&f.paths, setup);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let read = f.screen.read_split_snapshot();
