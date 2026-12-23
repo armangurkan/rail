@@ -46,7 +46,15 @@ fn bounded_capture_timeout_reaps_the_child() {
 fn bounded_daemon_stop_runs_during_test_unwinding() {
     let dir = tempfile::tempdir().unwrap();
     write_config(&dir, "[general]\nsecrets = 'file'\n");
-    let started = bounded(rail_cmd(&dir).args(["account", "list"]));
+    // Stops the daemon if a check fails before the guard under test exists; it drops after
+    // the checks, and a stop with no daemon running exits 0.
+    let _outer = StopsDaemon(&dir);
+    // A long idle time, so that only the guard can stop this daemon before the checks below.
+    let started = bounded(
+        rail_cmd(&dir)
+            .args(["account", "list"])
+            .env("RAIL_TEST_IDLE_SECS", "600"),
+    );
     assert!(started.status.success(), "{started:?}");
     let socket = dir.path().join("run").join("rail.sock");
     assert!(socket.exists());
