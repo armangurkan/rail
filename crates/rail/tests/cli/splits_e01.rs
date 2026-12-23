@@ -15,6 +15,8 @@ use super::e01_terminal::{GuardedBinary, Terminal, isolate};
 /// after Rail starts again.
 #[path = "splits_cleanup_kept_pty.rs"]
 mod cleanup_kept;
+#[path = "editor_waiting_key_pty.rs"]
+mod editor_waiting_key;
 #[path = "splits_e01_http.rs"]
 mod http;
 #[path = "splits_e01_journey.rs"]

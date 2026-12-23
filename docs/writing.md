@@ -75,6 +75,8 @@ folder (`compose/<draft>.eml`, mode 0600).
 - An editor that returns at once needs its wait flag: use `editor = "code --wait"`.
 - While the editor runs Rail steps aside and ignores `Ctrl-C` and `Ctrl-\`. It takes the terminal
   back when the editor exits.
+- A key typed before Rail has the terminal back is dropped: it never answers a question that Rail
+  shows after the editor.
 
 ### The file
 

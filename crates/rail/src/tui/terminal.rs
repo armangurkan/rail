@@ -7,15 +7,17 @@ use std::panic::PanicHookInfo;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 use crossterm::cursor::Show;
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, poll};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use rustix::termios::{QueueSelector, tcflush};
 
 use super::classic_kitty::{Layer, Placement};
 use super::handover::Handover;
@@ -43,10 +45,31 @@ pub fn suspend() -> io::Result<()> {
 }
 
 /// Take the terminal back after `suspend`. The caller clears ratatui's buffers so the next
-/// frame repaints in full.
+/// frame repaints in full. Keys typed until now were for the editor: they are dropped, so none
+/// of them answers a question that the user has not seen.
 pub fn resume() -> io::Result<()> {
+    // Twice: `take_left_wake` reads the lines that are complete, and a key typed before raw mode
+    // is on would wait for the next key, because macOS does not report it as new input.
+    drop_typed_keys();
+    take_left_wake();
     enable_raw_mode()?;
+    drop_typed_keys();
     enter_screen(&mut io::stdout())
+}
+
+fn drop_typed_keys() {
+    if let Err(error) = tcflush(io::stdin(), QueueSelector::IFlush) {
+        tracing::warn!(error = %error, "could not drop the keys typed for the editor");
+    }
+}
+
+/// Dropping the event stream wakes its reader. When a key opened the editor that reader is idle,
+/// and the wake waits for the next one, which stops at it and leaves a key that came with it in
+/// the terminal until the user types again. A look that does not wait takes it.
+fn take_left_wake() {
+    if let Err(error) = poll(Duration::ZERO) {
+        tracing::warn!(error = %error, "could not look for terminal events after the editor");
+    }
 }
 
 fn enter_screen(out: &mut impl Write) -> io::Result<()> {

@@ -48,7 +48,7 @@ async fn interrupt_after_editor(after_run: bool) {
     } else {
         binary.start(&dir, &http.endpoint).await
     };
-    open_interrupt_editor(&mut terminal).await;
+    open_editor_for_a_new_message(&mut terminal).await;
     interrupt_editor_and_resume(&mut terminal).await;
     terminal.capture("e02-editor-interrupts-resumed-mail");
     if after_run {
@@ -93,7 +93,14 @@ done
 fn install_interrupt_editor(dir: &tempfile::TempDir, paths: &Paths) -> String {
     let script = dir.path().join("interrupt-editor.sh");
     std::fs::write(&script, INTERRUPT_EDITOR).unwrap();
-    let command = format!("/bin/sh {}", shell_words::quote(script.to_str().unwrap()));
+    use_editor(
+        paths,
+        &format!("/bin/sh {}", shell_words::quote(script.to_str().unwrap())),
+    )
+}
+
+/// Make `command` the editor in the seeded config, and return the config's new text.
+pub(super) fn use_editor(paths: &Paths, command: &str) -> String {
     let mut config: toml_edit::DocumentMut = std::fs::read_to_string(paths.config_file())
         .unwrap()
         .parse()
@@ -104,7 +111,8 @@ fn install_interrupt_editor(dir: &tempfile::TempDir, paths: &Paths) -> String {
     config
 }
 
-async fn open_interrupt_editor(terminal: &mut Terminal) {
+/// Write a new message up to its editor, and wait until that editor says it is open.
+pub(super) async fn open_editor_for_a_new_message(terminal: &mut Terminal) {
     terminal
         .wait("ordinary mail before editor handover", |frame| {
             ui::active_scope(frame, "All inboxes") && frame.contains("subject-0")

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use super::e01_screen::{Screen, screen};
 
+#[path = "splits_e01_terminal/editor_keys.rs"]
+mod editor_keys;
 #[path = "splits_e01_capture.rs"]
 mod evidence;
 #[path = "splits_e01_terminal/guarded_binary.rs"]
