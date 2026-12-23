@@ -5,6 +5,8 @@ use super::*;
 use crate::tui::data::splits_link::SplitEffect;
 use crate::tui::screens::mail::splits::{PREVIEW_RENEWAL_TICKS, RouteFocus};
 
+#[path = "splits_renewal_keys_tests.rs"]
+mod keys;
 #[path = "splits_renewal_view_tests.rs"]
 mod view;
 

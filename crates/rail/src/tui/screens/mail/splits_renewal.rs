@@ -59,6 +59,31 @@ impl SplitUi {
         !self.closed && renewing && self.route_updating().is_some()
     }
 
+    /// A preview of a remembered number runs, so the window draws its main control as usable:
+    /// the read must not make the window busy for the user.
+    pub(super) fn renewal_runs(&self) -> bool {
+        self.page == Page::Route
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|work| matches!(work.command, SplitCommand::Preview(_)))
+            && self.route_takes_wish()
+    }
+
+    /// Runs a key or a paste as if that read were not outstanding. The read comes back when the
+    /// edit kept the number it renews; otherwise its answer is moot and is ignored.
+    pub(super) fn beside_renewal(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> UiOutcome,
+    ) -> UiOutcome {
+        let running = self.pending.take();
+        let outcome = edit(self);
+        if self.pending.is_none() && self.page == Page::Route && self.route_updating().is_some() {
+            self.pending = running;
+        }
+        outcome
+    }
+
     /// Keeps Enter on the main control as a wish for this request and the number shown.
     pub(super) fn keep_route_wish(&mut self) -> bool {
         if !self.route_takes_wish() {

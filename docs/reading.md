@@ -267,8 +267,9 @@ If you press `Enter` on **Move**, **Add** or **Remove** while the count updates,
 Rail keeps that key and shows **Kept:**. Rail applies the rule only if the new
 count is the same as the count you saw. If the count is different, Rail shows
 the new count and the line **The number changed. Enter applies the new number.**
-Press `Enter` again to apply it. A change of a field, `Esc` or an error cancels
-a kept `Enter`.
+Press `Enter` again to apply it. A move to another control, a change of a field,
+`Esc` or an error cancels a kept `Enter`. While the count updates, you can still
+move between the controls, change a field or choose **Cancel**.
 
 A change of the split definitions or of your routing rules, or a pause or resume
 of sorting, requires a fresh **Preview** before you confirm. If a preview fails,

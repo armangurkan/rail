@@ -64,6 +64,9 @@ impl SplitUi {
         if self.page == Page::Route && key.code == KeyCode::Enter && self.keep_route_wish() {
             return UiOutcome::default();
         }
+        if self.renewal_runs() {
+            return self.beside_renewal(|ui| ui.route_key(key));
+        }
         if self.page == Page::TeachBulk {
             return self.bulk_key(key);
         }
@@ -164,6 +167,9 @@ impl SplitUi {
     }
 
     pub fn paste(&mut self, value: &str) -> UiOutcome {
+        if self.renewal_runs() {
+            return self.beside_renewal(|ui| ui.paste(value));
+        }
         if self.pending.is_some() || self.closed {
             return UiOutcome::default();
         }
@@ -284,6 +290,8 @@ impl SplitUi {
         };
         if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
             route.step(key.code == KeyCode::BackTab);
+            // A kept Enter belongs to the main control: moving away from it takes it back.
+            route.renewal.wish = None;
             return UiOutcome::default();
         }
         match route.focus {
