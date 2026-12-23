@@ -205,7 +205,7 @@ async fn current_preview(terminal: &mut Terminal, label: &str, count: usize) {
             && !frame.contains("(unavailable)")
     };
     let frame = terminal
-        .wait("broad scope has a preview or offers one", |frame| {
+        .wait_for_draw("broad scope has a preview or offers one", |frame| {
             ready(frame)
                 && (frame.contains("Preview: ")
                     || frame.contains("Preview required before applying this rule."))
@@ -214,7 +214,7 @@ async fn current_preview(terminal: &mut Terminal, label: &str, count: usize) {
     let frame = if frame.contains("Preview required before applying this rule.") {
         actions::activate(terminal, "Preview").await;
         terminal
-            .wait("explicit Preview shows the affected count", |frame| {
+            .wait_for_draw("explicit Preview shows the affected count", |frame| {
                 ready(frame) && frame.contains("Preview: ")
             })
             .await

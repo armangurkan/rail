@@ -71,7 +71,7 @@ async fn mark_oldest_two(profile: &Profile, binary: &Path, visible: &str) -> Ter
 async fn close_dialog(mut tui: Terminal) {
     tui.keys(b"\x1b");
     let inbox = tui
-        .wait("modal closed", |p| {
+        .wait_for_draw("modal closed", |p| {
             !p.contains("Teach selected conversations") && p.to_ascii_lowercase().contains("inbox")
         })
         .await;
