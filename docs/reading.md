@@ -540,7 +540,7 @@ Rail renders HTML mail in rich mode by default.
   and other format characters) take no room.
 - Content that browsers never draw, such as the fallback text of a frame or embed (`iframe`,
   `noembed`, `noframes`), does not show. The content of `xmp`, `textarea` and anything after
-  `plaintext` shows as written, tags included, as a browser shows it.
+  `plaintext` shows as text, tags included.
 
 Rich mode omits text inside elements with the HTML `hidden` attribute or an inline
 `display: none` style, including text a browser keeps inside such an element when the mail's

@@ -28,7 +28,13 @@ crates/rail-core/        Library: paths, config, store, auth, onboarding, operat
     store/addresses.rs   The addresses mail has taught the store, for `To:` completion
     store/apply_local.rs Local changes of actions and their exact reverse, and the conflict rule
     store/snoozes.rs     Snoozes: the archive and its record, the wake, a reply's early wake, the Snoozed scope's condition
+    store/calendar*.rs   The calendar: each account's calendars and events, the outbox of calendar changes, and that outbox drawn over the stored events when they are read
+    store/invitation*.rs The meeting invitation a message carries, the stored event it is for, and its answer
+    store/notes*.rs      Calendar notes, for a day or for one event occurrence
+    store/splits/        Split inboxes: consent, rules and examples, the conversations waiting to be sorted, and which split each one is in
   src/auth/              Secret stores (keyring, file, 1Password), OAuth endpoints, loopback listener, login and admin consent, token refresh
+  src/calendar/          The types the calendar's providers, store and operations share, and their rules: events and changes to them, `.ics` invitations, the answer by mail, time zones by name
+  src/splits/            Split inboxes: the routing rules, the text sent to Jev and its client, the consent, the examples behind "Teach me", and the scheduler the daemon runs
   src/onboarding/        Presets and the setup wizard's pure state machine
   src/ops/               The operation layer: every request and response type, OpError, Untrusted
     ops/drafts.rs        The draft operations' types and the limits on a message
@@ -37,6 +43,9 @@ crates/rail-core/        Library: paths, config, store, auth, onboarding, operat
     ops/attachment_image.rs  `attachment.image`: its types, the image types the reader draws, the size cap and how long a cached picture lives
     ops/remote_image.rs  `image.remote`: its types and the address length cap; which addresses are fetched is the daemon's guarded fetch's to decide
     ops/saved.rs         `saved_search.put` and `saved_search.remove`: their types, and why a saved query keeps `Debug` off all of them
+    ops/calendar*.rs     The calendar operations: on and off, reads, new, changed and deleted events, answers to invitations, and the queue of changes
+    ops/notes*.rs        The calendar note operations, and the `Debug` that never prints a note's text
+    ops/splits.rs        The split-inbox operations
   src/daemon/            JSON-RPC wire format, client and connector, the socket server and its handlers
     daemon/handlers/drafts.rs  The `draft.save`, `draft.send` and `draft.discard` handlers
     daemon/handlers/drafts_gmail.rs  The `draft.push` and `draft.import` handlers (either provider)
@@ -47,6 +56,9 @@ crates/rail-core/        Library: paths, config, store, auth, onboarding, operat
     daemon/handlers/remote_image.rs  The `image.remote` handler: a remote picture fetched into the same cache, named by a hash of its address
     daemon/remote_fetch.rs  The guarded fetch for remote pictures: https on its own port from public addresses only, names filtered at resolution, redirects checked again, no proxy, cookies or referrer
     daemon/handlers/saved.rs  The `saved_search.put` and `saved_search.remove` handlers: every refusal decided before the edit and under the config lock, so a clashing name and an unknown one are told apart
+    daemon/handlers/calendar_*.rs  The calendar handlers: on and off, the reads and the invitation list, what a change must pass before it is queued, answers to invitations, the queue, and notes
+    daemon/handlers/splits*.rs  The split-inbox handlers: setup, rules, "Teach me", undo, and the removal of what turning them off leaves
+    daemon/splits_runtime.rs  Runs the split scheduler while split inboxes are on, and passes on its notices, which hold no mail content
   src/accounts/          The add, login and remove pipeline the daemon runs
   src/guide/             Google and Microsoft setup steps as versioned data
   src/provider/          The provider trait, the shared HTTP layer (quota pacing, retries, the Graph dialect and limiter), the HTML-to-text scanner (`provider/html.rs`), and the Gmail and Graph providers
@@ -54,6 +66,9 @@ crates/rail-core/        Library: paths, config, store, auth, onboarding, operat
     provider/graph/drafts.rs, upload.rs, send.rs  Outlook drafts, attachment upload sessions, and sending a draft once
     provider/graph/reconcile.rs  Matching an Outlook draft's file attachments to Rail's: keep, delete, upload
     provider/graph/windows_zones.rs  The Windows zone name of each IANA zone, for Microsoft 365's all-day and repeating events (scripts/update-windows-zones.sh regenerates windows_zones.txt from pinned Unicode CLDR and tz database releases; never edit it by hand). A test fails when the machine's tz database lists a zone the table lacks, which a newer tz release can cause on CI's runners; the fix is to run the script with newer pins
+    provider/calendar.rs, recurrence.rs  The calendar trait beside the mail one, and how a new event repeats in each provider's form
+    provider/gcal/       Google Calendar over its REST API
+    provider/graph/calendar*.rs  Microsoft 365's calendar over Graph
     provider/http_upload.rs  One upload-session chunk: a `PUT` with no `Authorization`, its address never logged
     provider/gmail/write.rs  Gmail's writing entry point: an `OutgoingMail` built with the MIME builder, then sent or saved
     provider/gmail/mime.rs, send.rs  The MIME builder (RFC 5322 bytes), and Gmail's raw send and "sent already" lookup
@@ -64,20 +79,29 @@ crates/rail-core/        Library: paths, config, store, auth, onboarding, operat
     sync/outbox/         The per-account outbox worker that sends actions to the account's provider
     sync/outbox/compose.rs Assembles a draft into the `OutgoingMail` the provider sends
     sync/outbox/pushing.rs Saves a draft to the provider (create or update) and deletes its provider copy
+    sync/calendar*.rs    Each account's calendar task: it sends the queued calendar changes, then reads the account's calendars and events
   src/doctor.rs          The `rail doctor` checks
-crates/rail/             Binary: clap CLI, logging, and the account, daemon, doctor, mcp, search, secrets, setup and sync commands
+crates/rail/             Binary: clap CLI, logging, and the account, calendar, daemon, doctor, mcp, search, secrets, setup and sync commands
   src/cmd/mcp/           The MCP server: tools, the setup prompt, confirmation through elicitation, summaries
+  src/cmd/calendar/      `rail calendar`: on and off, calendars and events, changes and their queue, invitations, notes
   src/tui/               App shell: terminal guard, event loop, widgets, the wizard screen and its effects
     tui/keys             Actions, their default keys and `[keys]` overrides: the keymap every screen reads
     tui/text             Escaping, width, wrapping and hyperlinks for text that came from outside
     tui/data             The mail screen's read side (the store reader) and its link to the daemon
     tui/data/attachments_link.rs  The two attachment calls the mail screen sends, and what each answer carries back to its own status line
     tui/data/saved_link.rs  The two saved-search calls the mail screen sends, and the rename an answer carries back so the open search can follow it
+    tui/data/calendar_link.rs, splits_link.rs  The calendar and split-inbox calls the screens send
     tui/snooze.rs        The snooze chooser's choices and the times it reads from typed text
+    tui/event_file, note_file.rs  The files the editor gets for an event and for a calendar note
+    tui/screens/session.rs  The mail screen and the calendar screen behind one screen; `C` switches between them
+    tui/screens/calendar  The calendar screen: the month, week, day and agenda views, the inspector, and writing events and notes
+    tui/screens/jev_setup*.rs  The split-inbox setup form
     tui/screens/mail     The mail screen: thread list, sidebar, status bar; `events.rs` takes the store's and the daemon's answers, `header.rs` and `hints.rs` draw the header row and the hint bar, `sidebar_tree.rs` builds the sidebar's rows and folds and `sidebar_view.rs` draws them, `list_view.rs` draws the thread list's rows and date groups, `composing*.rs` is its side of writing mail, `drafts_pane.rs` and `drafts_flow.rs` its Drafts folder, `snooze_flow.rs` its snooze chooser and what it sends
     tui/screens/mail/attachments.rs  The mail screen's side of `s`, `S`, `w` and the open question: what each key sends, and the status line each answer gets
     tui/screens/mail/saved.rs  The mail screen's side of `S`, `r` and `d`: what each key sends, the one rule that resolves a saved-search position plus the name shown with it, and what a changed list does to the open search
     tui/screens/mail/search_counts_toggle.rs  `:search-counts`: the count beside each saved search off or on, for the session and in `config.toml`
+    tui/screens/mail/invitation.rs  The mail screen's side of `y`: which invitation it answers, and what it sends
+    tui/screens/mail/split*.rs  Split inboxes in the mail screen: their sidebar rows, their editor and "Teach me"
     tui/screens/mail/tests/compose_gmail.rs, drafts_folder.rs  The tests of saving to Gmail and of the Drafts folder
     tui/screens/reader   The reader: `cards.rs` builds the title block, the newest message and the cards, `lines.rs` the parts of an open message (folded quotes, numbered links), `view.rs` draws them
     tui/screens/compose  The composer: the compose file, reply and forward prefill, prompts with completion, the review
