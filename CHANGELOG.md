@@ -173,16 +173,18 @@ All notable changes to Rail are recorded here. The format follows
   sent, its notes, deleted messages' numbers, now never reused, and the event an answer to an
   invitation reached). An older Rail refuses the upgraded store. To keep a way back, copy the store
   with the older Rail, before you install this version: this version's daemon upgrades the store as
-  soon as it starts. First note the store's path, which `rail doctor` prints (it starts the daemon
-  if it is not running), and wait until Rail's header shows nothing `queued`: put back later, the
-  older Rail sends a change that waited in the copy again. Then quit every Rail window and every
+  soon as it starts. First run `rail doctor` (it starts the daemon if it is not running) and note
+  the path and the schema number on its `store` line, such as `schema v12`. Wait until no account
+  in the status bar shows `queued` (widen the window if it cuts the accounts off): put back later,
+  the older Rail sends a change that waited in the copy again. Then quit every Rail window and every
   program that runs `rail mcp` (an open one starts the daemon again), stop the daemon
-  (`rail daemon stop`) and run `sqlite3 <store> ".backup '<copy>'"`. The copy is good when
-  `sqlite3 <copy> "PRAGMA user_version;"` prints a number below 19. It holds your mail, so put it in
-  a folder that only you can open, such as the store's own. To go back, quit the same programs, stop
-  the daemon and put the older `rail` in place. Then run `sqlite3 <store> ".restore '<copy>'"` and
-  start the older Rail. What Rail stored only on this computer after the copy is lost, such as
-  calendar notes and changes still waiting to be sent.
+  (`rail daemon stop`) and run `sqlite3 "<store>" ".backup '<copy>'"`, with both paths in full and
+  in the quotes shown: on macOS the store's path holds a space. The copy is good when
+  `sqlite3 "<copy>" "PRAGMA user_version;"` prints the number you noted; `0` means that there is no
+  copy. It holds your mail, so put it in a folder that only you can open, such as the store's own.
+  To go back, quit the same programs, stop the daemon and put the older `rail` in place. Then run
+  `sqlite3 "<store>" ".restore '<copy>'"` and start the older Rail. What Rail stored only on this
+  computer after the copy is lost, such as calendar notes and changes still waiting to be sent.
 
 ## [0.11.0] - 2026-11-28
 
