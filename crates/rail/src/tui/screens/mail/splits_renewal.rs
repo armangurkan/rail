@@ -49,25 +49,20 @@ impl SplitUi {
         (route.renewal.wanted && route.request(&self.snapshot).is_some()).then_some(last)
     }
 
-    /// While the list is read or Rail's renewal runs, Enter on the main control is kept.
+    /// While the list is read or Rail's renewal runs, Enter on the main control is kept. While
+    /// a Move or another write is saved, nothing is kept: its answer decides what comes next.
     pub(super) fn route_takes_wish(&self) -> bool {
-        let renewing = self.refresh != Refresh::Current
-            || self
-                .pending
-                .as_ref()
-                .is_some_and(|work| matches!(work.command, SplitCommand::Preview(_)));
+        let renewing = match &self.pending {
+            Some(work) => matches!(work.command, SplitCommand::Preview(_)),
+            None => self.refresh != Refresh::Current,
+        };
         !self.closed && renewing && self.route_updating().is_some()
     }
 
     /// A preview of a remembered number runs, so the window draws its main control as usable:
     /// the read must not make the window busy for the user.
     pub(super) fn renewal_runs(&self) -> bool {
-        self.page == Page::Route
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|work| matches!(work.command, SplitCommand::Preview(_)))
-            && self.route_takes_wish()
+        self.page == Page::Route && self.pending.is_some() && self.route_takes_wish()
     }
 
     /// Runs a key or a paste as if that read were not outstanding. The read comes back when the
@@ -133,10 +128,7 @@ impl SplitUi {
         if !same_request(wished, request) || preview.affected_conversations != *seen {
             return None;
         }
-        let effect = self.submit_route()?;
-        if let Some(route) = self.route.as_mut() {
-            route.renewal.wish = None;
-        }
-        Some(effect)
+        // The sent Move uses up the kept Enter.
+        self.submit_route()
     }
 }

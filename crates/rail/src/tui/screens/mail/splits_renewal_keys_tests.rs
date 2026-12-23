@@ -130,3 +130,45 @@ fn split_renewal_keys_wait_while_a_move_is_saved() {
     );
     assert!(ui.is_busy(), "the Move is still being saved");
 }
+
+#[test]
+fn split_renewal_enter_while_a_move_is_saved_is_not_kept() {
+    let mut ui = sender_route();
+    shown(&mut ui, 1, 4);
+    let saving = enter(&mut ui).expect("Move");
+    retire(&mut ui, 2);
+    let frame = drawn(&ui);
+    assert!(frame.contains("Saving or loading"), "{frame}");
+    assert!(frame.contains("(unavailable)"), "{frame}");
+    assert!(enter(&mut ui).is_none());
+    assert!(!wished(&ui), "an Enter while the Move is saved is not kept");
+    ui.finish(saving.ticket, Err(SplitErrorCode::StorageFailed));
+    let error = ui.error().expect("the failed Move is shown");
+    fresh(&mut ui, 2);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    let answered = ui.finish(ticket, Ok(answer(2, 4)));
+    assert!(answered.effect.is_none(), "the failed Move waits for a key");
+    assert_eq!(ui.error(), Some(error), "its error stays");
+}
+
+#[test]
+fn split_renewal_a_failed_move_is_not_sent_again_by_itself() {
+    let mut ui = sender_route();
+    due(&mut ui);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    assert!(enter(&mut ui).is_none());
+    retire(&mut ui, 3);
+    let fenced = ui.finish(ticket, Ok(answer(3, 4)));
+    assert!(fenced.effect.is_none(), "the list is still read");
+    fresh(&mut ui, 3);
+    let saving = enter(&mut ui).expect("the user's Enter before the tick");
+    assert!(matches!(saving.command, SplitCommand::Route(_)));
+    ui.finish(saving.ticket, Err(SplitErrorCode::StorageFailed));
+    assert!(ui.error().is_some(), "the failed Move is shown");
+    for tick in 1..PREVIEW_RENEWAL_TICKS * 2 {
+        assert!(
+            ui.renew_preview(tick).is_none(),
+            "tick {tick} sends nothing"
+        );
+    }
+}

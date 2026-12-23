@@ -486,9 +486,11 @@ impl SplitUi {
             return None;
         }
         let effect = self.send(SplitCommand::Route(request))?;
-        // The note that the number changed asked for this Enter.
+        // The note that the number changed asked for this Enter, and a kept Enter is used up:
+        // if this Move fails, only a new key sends it again.
         if let Some(route) = &mut self.route {
             route.renewal.changed = false;
+            route.renewal.wish = None;
         }
         Some(effect)
     }
