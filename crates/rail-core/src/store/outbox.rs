@@ -299,11 +299,18 @@ pub(super) fn save_threads_and_reversal(
     Ok(())
 }
 
+/// The account's threads among the given ones. The `+` here and in the other reads by id keeps
+/// the account out of SQLite's choice of an index, which would walk all of its threads.
+pub(super) const HELD: &str =
+    "SELECT id FROM threads WHERE +account_id = ?1 AND id IN (SELECT value FROM json_each(?2))";
+
+/// The provider ids of the account's threads among the given ones.
+pub(super) const THREAD_REMOTES: &str = "SELECT remote_id FROM threads WHERE +account_id = ?1
+     AND id IN (SELECT value FROM json_each(?2)) ORDER BY id";
+
 /// The ids of `threads` the store holds for `account`, in the order given.
 fn held(tx: &Transaction, account: i64, threads: &[i64]) -> Result<Vec<i64>, StoreError> {
-    let mut stmt = tx.prepare(
-        "SELECT id FROM threads WHERE account_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
-    )?;
+    let mut stmt = tx.prepare(HELD)?;
     let found: BTreeSet<i64> = stmt
         .query_map(params![account, json(&threads)], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
@@ -700,10 +707,7 @@ impl Store {
         account_id: i64,
         threads: &[i64],
     ) -> Result<Vec<String>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT remote_id FROM threads WHERE account_id = ?1
-             AND id IN (SELECT value FROM json_each(?2)) ORDER BY id",
-        )?;
+        let mut stmt = self.conn.prepare(THREAD_REMOTES)?;
         let rows = stmt.query_map(params![account_id, json(&threads)], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

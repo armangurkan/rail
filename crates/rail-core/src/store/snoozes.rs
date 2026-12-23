@@ -84,6 +84,33 @@ pub(super) const HELD: &str = concat!(
     ")"
 );
 
+/// The messages of a return that the account's given threads still hold outside Trash and Spam.
+pub(super) const RETURNABLE: &str = "SELECT r.value FROM json_each(?3) r WHERE EXISTS (
+       SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
+       WHERE +t.account_id = ?1 AND m.remote_id = r.value
+         AND m.thread_id IN (SELECT value FROM json_each(?2))
+         AND NOT EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                         WHERE mf.message_id = m.id AND f.kind IN ('trash', 'spam')))
+     ORDER BY r.key";
+
+/// The account's threads among the given ones with no mail in the inbox and no snooze.
+pub(super) const UNSNOOZABLE: &str = concat!(
+    "SELECT t.id FROM threads t
+     WHERE +t.account_id = ?1 AND t.id IN (SELECT value FROM json_each(?2))
+       AND NOT EXISTS (SELECT 1 FROM messages m
+                       JOIN message_folders mf ON mf.message_id = m.id
+                       JOIN folders f ON f.id = mf.folder_id
+                       WHERE m.thread_id = t.id AND f.kind = 'inbox')
+       AND NOT EXISTS (SELECT 1 FROM snoozes s
+                       JOIN threads ht ON ht.account_id = s.account_id
+                         AND ht.remote_id = s.thread_remote
+                       LEFT JOIN outbox o ON o.id = s.archive_row
+                       WHERE ht.id = t.id AND ",
+    holds!(),
+    ")
+     ORDER BY t.id"
+);
+
 /// When the snooze holding `thread` ends, while one does (`HELD`).
 pub(super) fn held_until(conn: &Connection, thread: i64) -> Result<Option<i64>, StoreError> {
     Ok(conn
@@ -701,16 +728,7 @@ impl Store {
         threads: &[i64],
         messages: &[String],
     ) -> Result<Vec<String>, StoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT r.value FROM json_each(?3) r WHERE EXISTS (
-               SELECT 1 FROM messages m JOIN threads t ON t.id = m.thread_id
-               WHERE t.account_id = ?1 AND m.remote_id = r.value
-                 AND m.thread_id IN (SELECT value FROM json_each(?2))
-                 AND NOT EXISTS (SELECT 1 FROM message_folders mf
-                                 JOIN folders f ON f.id = mf.folder_id
-                                 WHERE mf.message_id = m.id AND f.kind IN ('trash', 'spam')))
-             ORDER BY r.key",
-        )?;
+        let mut stmt = self.conn.prepare(RETURNABLE)?;
         let rows = stmt.query_map(params![account_id, json(&threads), json(&messages)], |r| {
             r.get(0)
         })?;
@@ -736,22 +754,7 @@ impl Store {
     /// # Errors
     /// The database's, as a `StoreError`.
     pub fn unsnoozable(&self, account_id: i64, threads: &[i64]) -> Result<Vec<i64>, StoreError> {
-        let mut stmt = self.conn.prepare(concat!(
-            "SELECT t.id FROM threads t
-             WHERE t.account_id = ?1 AND t.id IN (SELECT value FROM json_each(?2))
-               AND NOT EXISTS (SELECT 1 FROM messages m
-                               JOIN message_folders mf ON mf.message_id = m.id
-                               JOIN folders f ON f.id = mf.folder_id
-                               WHERE m.thread_id = t.id AND f.kind = 'inbox')
-               AND NOT EXISTS (SELECT 1 FROM snoozes s
-                               JOIN threads ht ON ht.account_id = s.account_id
-                                 AND ht.remote_id = s.thread_remote
-                               LEFT JOIN outbox o ON o.id = s.archive_row
-                               WHERE ht.id = t.id AND ",
-            holds!(),
-            ")
-             ORDER BY t.id"
-        ))?;
+        let mut stmt = self.conn.prepare(UNSNOOZABLE)?;
         let rows = stmt.query_map(params![account_id, json(&threads)], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

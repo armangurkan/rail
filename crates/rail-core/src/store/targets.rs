@@ -21,13 +21,13 @@ pub(crate) struct StoredTarget {
 }
 
 /// A message's folder is its lowest-numbered one (Gmail's first label; Graph has one).
-const TARGETS: &str = "SELECT t.id, t.remote_id, m.id, m.remote_id, f.kind, f.remote_id,
+pub(super) const TARGETS: &str = "SELECT t.id, t.remote_id, m.id, m.remote_id, f.kind, f.remote_id,
        m.is_read, m.is_starred, m.date
      FROM threads t
      LEFT JOIN messages m ON m.thread_id = t.id
      LEFT JOIN folders f ON f.id =
        (SELECT min(mf.folder_id) FROM message_folders mf WHERE mf.message_id = m.id)
-     WHERE t.account_id = ?1 AND t.id IN (SELECT value FROM json_each(?2))
+     WHERE +t.account_id = ?1 AND t.id IN (SELECT value FROM json_each(?2))
      ORDER BY t.id, m.id";
 
 /// `(thread, thread remote id, (message, facts))`; no message for a thread with none stored.

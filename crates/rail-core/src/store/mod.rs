@@ -111,6 +111,8 @@ mod sync_write_tests;
 mod targets;
 #[cfg(test)]
 mod targets_tests;
+#[cfg(test)]
+mod thread_reads_tests;
 pub mod view;
 #[cfg(test)]
 mod view_attachments_tests;

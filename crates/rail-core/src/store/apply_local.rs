@@ -115,6 +115,18 @@ fn change_for(tx: &Transaction, account: i64, action: &Action) -> Result<Change,
     })
 }
 
+/// The messages of a return among the account's given threads, without mail in Trash or Spam.
+pub(super) const RETURNED: &str = "SELECT m.id FROM messages m JOIN threads t ON t.id = m.thread_id
+     WHERE +t.account_id = ?1 AND m.thread_id IN (SELECT value FROM json_each(?2))
+       AND m.remote_id IN (SELECT value FROM json_each(?3))
+       AND NOT EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                       WHERE mf.message_id = m.id AND f.kind IN ('trash', 'spam'))";
+
+/// Every message of the account's given threads.
+pub(super) const MESSAGES_OF: &str = "SELECT m.id, m.thread_id, m.is_read, m.is_starred
+     FROM messages m JOIN threads t ON t.id = m.thread_id
+     WHERE +t.account_id = ?1 AND m.thread_id IN (SELECT value FROM json_each(?2)) ORDER BY m.id";
+
 /// The messages of `threads` a snooze's return puts back: those named by `remotes` that are not
 /// in Trash or Spam (mail deleted or reported since the snooze stays where it is).
 fn returned(
@@ -125,13 +137,7 @@ fn returned(
 ) -> Result<BTreeSet<i64>, StoreError> {
     let threads = serde_json::to_string(threads).unwrap_or_else(|_| "[]".into());
     let remotes = serde_json::to_string(remotes).unwrap_or_else(|_| "[]".into());
-    let mut stmt = tx.prepare(
-        "SELECT m.id FROM messages m JOIN threads t ON t.id = m.thread_id
-         WHERE t.account_id = ?1 AND m.thread_id IN (SELECT value FROM json_each(?2))
-           AND m.remote_id IN (SELECT value FROM json_each(?3))
-           AND NOT EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
-                           WHERE mf.message_id = m.id AND f.kind IN ('trash', 'spam'))",
-    )?;
+    let mut stmt = tx.prepare(RETURNED)?;
     let rows = stmt.query_map(params![account, threads, remotes], |r| r.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -143,11 +149,7 @@ fn messages_of(
     threads: &[i64],
 ) -> Result<Vec<(i64, i64, bool, bool)>, StoreError> {
     let ids = serde_json::to_string(threads).unwrap_or_else(|_| "[]".into());
-    let mut stmt = tx.prepare(
-        "SELECT m.id, m.thread_id, m.is_read, m.is_starred FROM messages m
-         JOIN threads t ON t.id = m.thread_id
-         WHERE t.account_id = ?1 AND m.thread_id IN (SELECT value FROM json_each(?2)) ORDER BY m.id",
-    )?;
+    let mut stmt = tx.prepare(MESSAGES_OF)?;
     let rows = stmt.query_map(params![account, ids], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
     })?;
