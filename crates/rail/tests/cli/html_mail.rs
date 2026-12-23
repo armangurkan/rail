@@ -3,7 +3,8 @@
 //!   picture) opens in the reader with neither the references nor rows of spaces for them, even
 //!   when its stored text, synced before Rail decoded them, still holds them as written;
 //! - text a browser puts in a hidden formatting element it opens again after a paragraph closed
-//!   it stays hidden in the reader, even when the stored text shows it.
+//!   it stays hidden in the reader, even when the stored text shows it;
+//! - a link marker of a message an older Rail stored opens the link it is drawn on (`links`).
 
 use std::io::Write;
 use std::process::{ChildStdin, Command, Stdio};
@@ -45,7 +46,18 @@ fn padding() -> String {
 /// A store for `WORK_FILE_BACKEND`'s account holding one inbox thread, `subject`, whose body is
 /// `html` with the stored text `text`.
 fn seed_thread(dir: &tempfile::TempDir, subject: &str, html: String, text: String) {
-    use rail_core::provider::{Body, Envelope, FolderKind, Mailbox, RemoteFolder};
+    let body = rail_core::provider::Body {
+        text,
+        html: Some(html),
+        ..rail_core::provider::Body::default()
+    };
+    seed_body(dir, subject, body);
+}
+
+/// A store for `WORK_FILE_BACKEND`'s account holding one inbox thread, `subject`, whose one
+/// message has `body`, written as a sync writes a fetched body.
+fn seed_body(dir: &tempfile::TempDir, subject: &str, body: rail_core::provider::Body) {
+    use rail_core::provider::{Envelope, FolderKind, Mailbox, RemoteFolder};
     use rail_core::store::Store;
     use rail_core::sync::Batch;
     let data = dir.path().join("data");
@@ -70,11 +82,6 @@ fn seed_thread(dir: &tempfile::TempDir, subject: &str, html: String, text: Strin
         internal_date: 1_760_000_000_000,
         folders: vec!["INBOX".into()],
         ..Envelope::default()
-    };
-    let body = Body {
-        text,
-        html: Some(html),
-        ..Body::default()
     };
     let batch = Batch {
         folders: Some(vec![RemoteFolder {
@@ -125,6 +132,15 @@ fn open_in_reader(
     dir: &tempfile::TempDir,
     subject: &'static str,
 ) -> (Running, ChildStdin, Arc<Mutex<Vec<u8>>>) {
+    open_in_reader_with(dir, subject, |_| {})
+}
+
+/// As `open_in_reader`, with `tweak` applied to the command that starts Rail.
+fn open_in_reader_with(
+    dir: &tempfile::TempDir,
+    subject: &'static str,
+    tweak: impl FnOnce(&mut Command),
+) -> (Running, ChildStdin, Arc<Mutex<Vec<u8>>>) {
     let command = format!(
         "stty cols {COLS} rows {ROWS}; exec '{}'",
         env!("CARGO_BIN_EXE_rail")
@@ -135,6 +151,7 @@ fn open_in_reader(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    tweak(&mut script);
     let mut child = Running(script.spawn().unwrap());
     let mut keys = child.0.stdin.take().unwrap();
     let output = collect(child.0.stdout.take().unwrap());
@@ -212,3 +229,8 @@ fn text_in_a_hidden_font_a_paragraph_closed_stays_hidden_in_the_reader() {
     }
     quit(child, keys, &output);
 }
+
+/// A message an older Rail stored with the link list of its own scan, in a terminal that shows
+/// hyperlinks, with this module's helpers.
+#[path = "html_mail_links.rs"]
+mod links;
