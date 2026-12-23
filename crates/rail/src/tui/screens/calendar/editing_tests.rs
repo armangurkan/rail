@@ -46,7 +46,7 @@ fn bytes_read() -> u64 {
 }
 
 /// The refusal comes from the first bytes, not from the length of a file read to its end. Only
-/// Linux tells a thread what it has read.
+/// Linux tells a thread what it has read, and a read on another thread does not count here.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_many_times_the_cap_is_refused_without_being_read_to_its_end() {
