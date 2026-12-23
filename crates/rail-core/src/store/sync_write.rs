@@ -1,6 +1,6 @@
 //! `Store::apply`: one sync batch in one transaction. Only the writer thread calls it.
 
-mod folder_snapshot;
+pub(super) mod folder_snapshot;
 mod verified_body;
 
 use std::collections::BTreeSet;

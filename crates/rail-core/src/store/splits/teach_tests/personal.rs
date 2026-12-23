@@ -601,3 +601,20 @@ fn retry_leaves_a_locally_resolved_arrival_without_hosted_work() {
     assert_eq!(write(&mut db, |tx| retry(tx, Some(&b), 30)), 0);
     assert!(!has_job(&db, 3), "a local decision needs no hosted request");
 }
+
+#[test]
+fn a_conversation_finds_its_lessons_without_a_walk_through_its_account() {
+    let (conn, _) = fixture();
+    let sql = crate::store::splits::personal::LESSONS;
+    let steps: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map([1, 1], |row| row.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(
+        matches!(steps.as_slice(), [only] if only.contains("(thread_id=?")),
+        "{steps:#?}"
+    );
+}

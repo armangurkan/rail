@@ -74,18 +74,28 @@ pub(super) fn folder_threads(
     for id in linked.query_map(params![account, remotes], |row| row.get::<_, i64>(0))? {
         ids.insert(id?);
     }
-    let mut queued = tx.prepare_cached(
-        "SELECT DISTINCT th.id FROM outbox o, json_each(o.thread_ids) t
-         JOIN threads th ON th.id = t.value AND th.account_id = o.account_id
-         WHERE o.account_id = ?1 AND o.state IN ('pending', 'inflight')
-           AND EXISTS (SELECT 1 FROM json_each(o.folder_remotes) f
-                       WHERE f.value IN (SELECT value FROM json_each(?2)))",
-    )?;
+    let mut queued = tx.prepare_cached(QUEUED_IN_FOLDERS)?;
     for id in queued.query_map(params![account, remotes], |row| row.get::<_, i64>(0))? {
         ids.insert(id?);
     }
     Ok(())
 }
+
+/// The threads of the account's live queued actions that name one of the given folders.
+/// The `+` keeps SQLite from walking every thread of the account for each action.
+pub(in crate::store) const QUEUED_IN_FOLDERS: &str =
+    "SELECT DISTINCT t.id FROM outbox o, json_each(o.thread_ids) named
+     JOIN threads t ON t.id = named.value AND +t.account_id = o.account_id
+     WHERE o.account_id = ?1 AND o.state IN ('pending', 'inflight')
+       AND EXISTS (SELECT 1 FROM json_each(o.folder_remotes) f
+                   WHERE f.value IN (SELECT value FROM json_each(?2)))";
+
+/// The threads of the account's live queued actions that find a folder by its kind.
+pub(in crate::store) const QUEUED_BY_KIND: &str =
+    "SELECT DISTINCT t.id FROM outbox o, json_each(o.thread_ids) named
+     JOIN threads t ON t.id = named.value AND +t.account_id = o.account_id
+     WHERE o.account_id = ?1 AND o.state IN ('pending', 'inflight')
+       AND json_extract(o.payload, '$.kind') IN ('archive', 'trash', 'move', 'unsnooze')";
 
 /// The kinds of folder that queued actions find by kind, not by a stored id: Archive, Trash,
 /// Move and Unsnooze take or put back the inbox, and Trash adds the trash
@@ -115,12 +125,7 @@ pub(super) fn kind_action_threads(
     if !listed && !stored {
         return Ok(());
     }
-    let mut statement = tx.prepare_cached(
-        "SELECT DISTINCT th.id FROM outbox o, json_each(o.thread_ids) t
-         JOIN threads th ON th.id = t.value AND th.account_id = o.account_id
-         WHERE o.account_id = ?1 AND o.state IN ('pending', 'inflight')
-           AND json_extract(o.payload, '$.kind') IN ('archive', 'trash', 'move', 'unsnooze')",
-    )?;
+    let mut statement = tx.prepare_cached(QUEUED_BY_KIND)?;
     for id in statement.query_map([account], |row| row.get::<_, i64>(0))? {
         ids.insert(id?);
     }

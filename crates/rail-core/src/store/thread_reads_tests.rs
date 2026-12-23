@@ -3,6 +3,7 @@
 
 use rusqlite::params_from_iter;
 
+use super::sync_write::folder_snapshot;
 use super::{Store, apply_local, outbox, snoozes, targets};
 
 #[test]
@@ -16,6 +17,8 @@ fn an_action_finds_its_conversations_by_their_ids() {
         ("messages of", apply_local::MESSAGES_OF),
         ("returnable", snoozes::RETURNABLE),
         ("unsnoozable", snoozes::UNSNOOZABLE),
+        ("queued in folders", folder_snapshot::QUEUED_IN_FOLDERS),
+        ("queued by kind", folder_snapshot::QUEUED_BY_KIND),
     ] {
         let mut plan = store
             .conn()

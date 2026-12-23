@@ -28,22 +28,24 @@ pub(super) fn decision(value: i64) -> StoreResult<RuleDecision> {
     }
 }
 
+/// The lessons that the user gave with one conversation. The `+` keeps SQLite from walking every
+/// lesson of the account.
+pub(super) const LESSONS: &str = "SELECT split_id,decision FROM split_personal_examples
+     WHERE thread_id=?1 AND +account_id=?2";
+
 pub(super) fn lessons(
     conn: &Connection,
     thread: &ThreadRef,
 ) -> StoreResult<BTreeMap<SplitId, RuleDecision>> {
-    conn.prepare_cached(
-        "SELECT split_id,decision FROM split_personal_examples
-        WHERE thread_id=?1 AND account_id=?2",
-    )?
-    .query_and_then(params![thread.thread_id, thread.account_id], |r| {
-        let key: String = r.get(0)?;
-        Ok((
-            key.parse().map_err(|_| SplitStoreError::InvalidInput)?,
-            decision(r.get(1)?)?,
-        ))
-    })?
-    .collect()
+    conn.prepare_cached(LESSONS)?
+        .query_and_then(params![thread.thread_id, thread.account_id], |r| {
+            let key: String = r.get(0)?;
+            Ok((
+                key.parse().map_err(|_| SplitStoreError::InvalidInput)?,
+                decision(r.get(1)?)?,
+            ))
+        })?
+        .collect()
 }
 
 // Reject dense conversations and large related fields before ordering or decoding them.
