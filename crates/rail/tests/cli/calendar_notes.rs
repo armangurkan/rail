@@ -6,7 +6,9 @@
 //! `k1` in a fresh profile, and a file left for it opens through either. Without a terminal,
 //! `--file -` saves from a pipe, and an empty pipe, a missing file, the editor and `--remove` are
 //! refused before any daemon starts. An event's note shows in `show` and `agenda`, a day's in
-//! `agenda`, and once the calendar is off `rail calendar notes` lists the event's as kept.
+//! `agenda`, and once the calendar is off `rail calendar notes` lists the event's as kept. While
+//! one editor has today's note open, the command line's or the calendar screen's, a second flow
+//! on it is refused before its editor starts (`overlap`).
 
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Output, Stdio};
@@ -121,7 +123,19 @@ impl InTerminal {
         editor: &str,
         args: &[&str],
     ) -> Self {
-        let script = dir.path().join(SCRIPT);
+        Self::start_as(dir, server, SCRIPT, editor, args)
+    }
+
+    /// As `start`, with the script written to `script` in `dir`: two terminals at once each
+    /// run their own.
+    fn start_as(
+        dir: &tempfile::TempDir,
+        server: Option<&MockServer>,
+        script: &str,
+        editor: &str,
+        args: &[&str],
+    ) -> Self {
+        let script = dir.path().join(script);
         std::fs::write(&script, editor).unwrap();
         let words: Vec<_> = args.iter().map(|arg| shell_words::quote(arg)).collect();
         let command = format!("exec '{RAIL}' calendar note {}", words.join(" "));
@@ -566,3 +580,7 @@ async fn a_file_left_for_an_events_note_opens_by_its_number_and_by_k1() {
     assert!(kept.contains(NOTICE) && kept.contains(on_k1), "{kept:?}");
     assert_eq!(printed(&dir, "k1"), "Left by k1\n");
 }
+
+/// One day's note in two editors at once, with `InTerminal`'s starter and the calendar screen.
+#[path = "calendar_notes_overlap.rs"]
+mod overlap;

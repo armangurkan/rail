@@ -39,7 +39,7 @@ const SYNC_LIMIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(100);
 
 /// `body` as the editor: a shell script in `dir`, run with the note file's path as `$1`.
-fn editor(dir: &tempfile::TempDir, body: &str) -> String {
+pub(super) fn editor(dir: &tempfile::TempDir, body: &str) -> String {
     let script = dir.path().join("editor.sh");
     std::fs::write(&script, body).unwrap();
     format!("/bin/sh {}", quoted(&script))
@@ -51,7 +51,11 @@ fn quoted(path: &Path) -> String {
 
 /// Rail in `dir` against `server` in a `COLS` x `ROWS` pseudo-terminal, in UTC, with `visual`
 /// as the editor.
-fn spawn_rail(dir: &tempfile::TempDir, server: &wiremock::MockServer, visual: &str) -> Running {
+pub(super) fn spawn_rail(
+    dir: &tempfile::TempDir,
+    server: &wiremock::MockServer,
+    visual: &str,
+) -> Running {
     let command = format!(
         "stty cols {COLS} rows {ROWS}; exec '{}'",
         env!("CARGO_BIN_EXE_rail")
@@ -74,21 +78,25 @@ fn spawn_rail(dir: &tempfile::TempDir, server: &wiremock::MockServer, visual: &s
 
 /// The calendar screen over the inbox, its grid drawn: the header names the days shown after
 /// `Calendar · `, so grid keys reach the grid.
-fn to_the_grid(keys: &mut std::process::ChildStdin, output: &Arc<Mutex<Vec<u8>>>) {
+pub(super) fn to_the_grid(keys: &mut std::process::ChildStdin, output: &Arc<Mutex<Vec<u8>>>) {
     wait_shown("the inbox", output, |rows| shows(rows, THREAD));
     type_keys(keys, b"C");
     wait_shown("the grid", output, |rows| shows(rows, "Calendar · "));
 }
 
 /// `q` quits Rail cleanly.
-fn quit(child: &mut Running, keys: &mut std::process::ChildStdin, output: &Arc<Mutex<Vec<u8>>>) {
+pub(super) fn quit(
+    child: &mut Running,
+    keys: &mut std::process::ChildStdin,
+    output: &Arc<Mutex<Vec<u8>>>,
+) {
     type_keys(keys, b"q");
     let status = wait_for_exit(child, output);
     assert!(status.success(), "{:?}", text(output));
 }
 
 /// Calendar on for the work account, its tokens stored, and the daemon stopped at the end.
-fn calendar_on(dir: &tempfile::TempDir) -> StopsDaemon<'_> {
+pub(super) fn calendar_on(dir: &tempfile::TempDir) -> StopsDaemon<'_> {
     let daemon = StopsDaemon(dir);
     write_config(dir, &format!("{WORK_FILE_BACKEND}calendar = true\n"));
     store_tokens(dir);

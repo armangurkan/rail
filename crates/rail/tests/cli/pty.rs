@@ -3,6 +3,7 @@
 //! the terminal and saves nothing. And `rail account remove` asks, and removes only on a yes.
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -63,6 +64,59 @@ pub(super) fn wait_until(what: &str, output: &Mutex<Vec<u8>>, mut done: impl FnM
             text(output)
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How many times a held editor looks for its release, a tenth of a second apart, before it
+/// gives up by itself: five minutes, longer than any wait of a test.
+const HELD_LOOKS: u32 = 3_000;
+
+/// An editor that stays open until the test lets it end. Its script runs `before` on the file
+/// in `$1`, says it is open by making its `open` file, waits until the test makes its `release`
+/// file, then runs `after`. It exits 1 by itself once the test's folder is gone or after
+/// `HELD_LOOKS` looks, so a test that died leaves no editor waiting.
+pub(super) struct HeldEditor {
+    /// The script's text, for a starter to write where `VISUAL` runs it.
+    pub(super) script: String,
+    open: PathBuf,
+    release: PathBuf,
+}
+
+impl HeldEditor {
+    /// The editor `name` in `dir`: its two files are `<name>.open` and `<name>.release` there.
+    /// `before` and `after` are shell lines, each ending in a line break, or empty.
+    pub(super) fn new(dir: &tempfile::TempDir, name: &str, before: &str, after: &str) -> Self {
+        let open = dir.path().join(format!("{name}.open"));
+        let release = dir.path().join(format!("{name}.release"));
+        let quoted = |path: &Path| shell_words::quote(&path.to_string_lossy()).into_owned();
+        let script = format!(
+            r#"{before}: > {open}
+i=0
+while [ ! -e {release} ]; do
+    [ -d {folder} ] && [ "$i" -lt {HELD_LOOKS} ] || exit 1
+    i=$((i + 1))
+    sleep 0.1
+done
+{after}"#,
+            open = quoted(&open),
+            release = quoted(&release),
+            folder = quoted(dir.path()),
+        );
+        Self {
+            script,
+            open,
+            release,
+        }
+    }
+
+    /// Waits until the editor is open; `output` is its terminal's, shown on a timeout.
+    pub(super) fn wait_open(&self, output: &Mutex<Vec<u8>>) {
+        wait_until("the editor to open", output, || self.open.exists());
+    }
+
+    /// Lets the editor end.
+    pub(super) fn release(&self) {
+        std::fs::write(&self.release, "").unwrap();
     }
 }
 
