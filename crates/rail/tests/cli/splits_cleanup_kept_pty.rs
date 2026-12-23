@@ -34,8 +34,10 @@ async fn split_cleanup_stays_offered_after_a_key_only_cleanup_and_a_restart() {
     finish(terminal, &dir).await;
 
     let (_running, relay, mut terminal) = super::relayed_restart(&dir, &http, &[]).await;
-    relay.wait_for("the daemon's answer to the first split list", || {
-        relay.answers(LIST) >= 1
+    // The screen reads the list at once, and again when it is connected. It throws away an answer
+    // to the first read that comes after it connected, so only the second answer is sure to land.
+    relay.wait_for("the answer to the list the connected screen reads", || {
+        relay.answers(LIST) >= 2
     });
     assert!(
         offered_again(&mut terminal).await,
@@ -105,8 +107,8 @@ async fn offered(terminal: &mut Terminal) -> bool {
 }
 
 /// `offered` in a screen that has just started. The palette takes its entries when it opens, and
-/// the answer to the first split list can reach the screen just after the daemon sent it; a
-/// palette that opened first is closed and opened again, up to `TRIES` times.
+/// the answer to the list the connected screen reads can reach the screen just after the daemon
+/// sent it; a palette that opened first is closed and opened again, up to `TRIES` times.
 async fn offered_again(terminal: &mut Terminal) -> bool {
     for _ in 1..TRIES {
         if offered(terminal).await {
