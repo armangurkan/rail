@@ -19,6 +19,8 @@ mod editor_keys;
 mod evidence;
 #[path = "splits_e01_terminal/guarded_binary.rs"]
 mod guarded_binary;
+#[path = "splits_e01_terminal/hang_up.rs"]
+mod hang_up;
 #[path = "splits_e01_observer.rs"]
 pub(super) mod observer;
 #[path = "splits_e01_terminal/wrapper.rs"]

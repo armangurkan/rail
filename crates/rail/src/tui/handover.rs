@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use crossterm::event::Event as TermEvent;
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 
 use super::classic_kitty::Placement;
 use super::editor;
@@ -150,6 +150,8 @@ impl Suspend for () {
 pub struct Input<E, F> {
     stream: Option<E>,
     make: F,
+    /// What `close` read that nobody typed: a new size, or why reading failed.
+    kept: Option<io::Result<TermEvent>>,
 }
 
 impl<E, F> Input<E, F>
@@ -162,12 +164,43 @@ where
         Self {
             stream: Some(make()),
             make,
+            kept: None,
         }
     }
 
     /// The next terminal event; `None` when the stream ended.
     pub async fn next(&mut self) -> Option<io::Result<TermEvent>> {
+        if let Some(kept) = self.kept.take() {
+            return Some(kept);
+        }
         self.stream.as_mut()?.next().await
+    }
+
+    /// Leave the tty to a child process. Keys that were read ahead go: they would answer what
+    /// Rail shows after the child, which the user has not seen.
+    ///
+    /// The stream is dropped only when it has nothing left. Its reader thread waits for input
+    /// then, and takes the wake that the drop sends. An idle reader would leave that wake to the
+    /// next one, which stops at it and overlooks a key that came with it until another is typed.
+    fn close(&mut self) {
+        let Some(mut stream) = self.stream.take() else {
+            return;
+        };
+        while let Some(Some(event)) = stream.next().now_or_never() {
+            match event {
+                Ok(size @ TermEvent::Resize(..)) => self.kept = Some(Ok(size)),
+                Ok(_) => {}
+                Err(error) => {
+                    self.kept = Some(Err(error));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Read the tty again after `close`.
+    fn open(&mut self) {
+        self.stream = Some((self.make)());
     }
 }
 
@@ -198,9 +231,9 @@ where
 {
     fn run_editor(&mut self, command: &[String], path: &Path) -> Result<i32, String> {
         // Nothing reads the tty but the editor while it runs.
-        self.input.stream = None;
+        self.input.close();
         let result = run_editor_blocking(self.suspend, command, path);
-        self.input.stream = Some((self.input.make)());
+        self.input.open();
         result
     }
 }

@@ -17,6 +17,8 @@ use super::handover::{Handover, Suspend, run_editor_blocking};
 use super::run::run_loop;
 use super::test_util::{Hello, RecordingClipboard, key};
 
+mod typed_ahead;
+
 type Log = Arc<Mutex<Vec<&'static str>>>;
 
 /// Records the order of hand-over calls; `fail_suspend` makes the first `suspend` fail,

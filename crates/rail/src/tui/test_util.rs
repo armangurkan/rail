@@ -138,6 +138,8 @@ pub struct Hello {
     pub copied: Vec<Result<(), String>>,
     /// Every `TaskResult::EditorDone` the screen was told about.
     pub edited: Vec<Result<i32, String>>,
+    /// Every new size the screen was told about.
+    pub sizes: Vec<(u16, u16)>,
     pub on_key: Box<dyn FnMut(KeyEvent) -> Vec<Effect>>,
     /// Quit before the first frame (see `Screen::start`).
     pub quit_at_start: bool,
@@ -151,6 +153,7 @@ impl Default for Hello {
             keys: Vec::new(),
             copied: Vec::new(),
             edited: Vec::new(),
+            sizes: Vec::new(),
             on_key: Box::new(|_| Vec::new()),
             quit_at_start: false,
         }
@@ -170,6 +173,10 @@ impl Screen for Hello {
             }
             Msg::Task(TaskResult::EditorDone(result)) => {
                 self.edited.push(result);
+                Vec::new()
+            }
+            Msg::Resize(width, height) => {
+                self.sizes.push((width, height));
                 Vec::new()
             }
             _ => Vec::new(),

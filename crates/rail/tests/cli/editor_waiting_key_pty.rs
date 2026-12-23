@@ -70,10 +70,62 @@ async fn split_pty_a_key_typed_as_rail_takes_the_terminal_back_acts_at_once() {
     keeps(&mut terminal, "text of editor 1").await;
 
     // `e` opens the editor from the key itself, with no answer of the daemon in between.
-    terminal.keys(b"e");
+    for run in 2..=4 {
+        terminal.keys(b"e");
+        terminal
+            .wait_editor_checkpoint(&format!("QA_EDITOR_READY_{run}"))
+            .await;
+        terminal.keys_as_rail_returns(b"y", || release(&dir, run));
+        keeps(&mut terminal, &format!("text of editor {run}")).await;
+    }
+    http.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_pty_a_key_typed_together_with_the_editor_key_does_not_answer_the_box_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = StopsDaemon(&dir);
+    let paths = super::seed(&dir);
+    install_held_editor(&dir, &paths);
+    let http = Http::start().await;
+    let mut terminal = Terminal::start(&dir, &http.endpoint).await;
+
+    signals::open_editor_for_a_new_message(&mut terminal).await;
+    release(&dir, 1);
+    terminal
+        .wait_for_draw("the box after the first editor", |frame| {
+            frame.contains(BOX)
+        })
+        .await;
+    terminal.keys(b"y");
+    keeps(&mut terminal, "text of editor 1").await;
+
+    // Rail reads both at once: `e` opens the editor, and `n` would drop its text afterwards.
+    terminal.keys(b"en");
     terminal.wait_editor_checkpoint("QA_EDITOR_READY_2").await;
-    terminal.keys_as_rail_returns(b"y", || release(&dir, 2));
+    release(&dir, 2);
+    terminal
+        .wait_for_draw("the box after the second editor", |frame| {
+            frame.contains(BOX)
+        })
+        .await;
+    terminal.keys(b"y");
     keeps(&mut terminal, "text of editor 2").await;
+    http.finish().await;
+}
+
+/// Nothing is left to read and nobody to ask: Rail ends, and does not look for keys for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_pty_rail_ends_when_its_terminal_closes_while_the_editor_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = StopsDaemon(&dir);
+    let paths = super::seed(&dir);
+    install_held_editor(&dir, &paths);
+    let http = Http::start().await;
+    let mut terminal = Terminal::start(&dir, &http.endpoint).await;
+
+    signals::open_editor_for_a_new_message(&mut terminal).await;
+    terminal.close_under_rail().await;
     http.finish().await;
 }
 

@@ -20,7 +20,8 @@ impl Terminal {
 
     /// Lets the editor end with `release` and types `bytes` when Rail has taken the screen again
     /// but has not looked for keys yet. Rail is stopped meanwhile, so that the keys are in the
-    /// terminal, whatever the speed of this machine, when it looks for the first time.
+    /// terminal, whatever the speed of this machine, when it looks for the first time. A stop
+    /// that comes after that first look proves nothing, so a test does this more than once.
     pub fn keys_as_rail_returns(&mut self, bytes: &[u8], release: impl FnOnce()) {
         let rail = self.rail_pid().expect("owned Rail child");
         self.refresh_output();
