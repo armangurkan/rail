@@ -100,8 +100,6 @@ impl RouteDraft {
         request: SplitRouteRequest,
         answer: SplitRoutePreviewResponse,
     ) -> Option<(SplitRouteRequest, u64)> {
-        self.renewal.last = None;
-        self.renewal.changed = false;
         self.preview = Some((request, answer));
         self.renewal.wish.take()
     }

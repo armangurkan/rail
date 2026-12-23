@@ -485,7 +485,12 @@ impl SplitUi {
             self.error = Some("Review a current preview before applying this rule.");
             return None;
         }
-        self.send(SplitCommand::Route(request))
+        let effect = self.send(SplitCommand::Route(request))?;
+        // The note that the number changed asked for this Enter.
+        if let Some(route) = &mut self.route {
+            route.renewal.changed = false;
+        }
+        Some(effect)
     }
 
     pub fn open_rules(&mut self, thread: ThreadRef, rules: SplitRulesListResponse) {

@@ -296,6 +296,91 @@ fn split_renewal_never_applies_a_number_the_user_has_not_seen() {
     assert!(frame.contains(CHANGED), "{frame}");
     let request = route_request(enter(&mut ui));
     assert_eq!(request.scope, SplitScope::Sender);
+    assert!(!drawn(&ui).contains(CHANGED), "the Enter it asked for came");
+}
+
+#[test]
+fn split_renewal_a_newer_view_retires_the_changed_note_with_the_number() {
+    let mut ui = sender_route();
+    due(&mut ui);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    assert!(enter(&mut ui).is_none());
+    assert!(ui.finish(ticket, Ok(answer(2, 5))).effect.is_none());
+    assert!(drawn(&ui).contains(CHANGED));
+    retire(&mut ui, 3);
+    let frame = drawn(&ui);
+    assert!(
+        frame.contains("Preview: 5 conversations affected. Updating..."),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains(CHANGED),
+        "the note was about a number now updating"
+    );
+}
+
+/// The precedence reason of the last preview stays below its number while Rail renews it.
+#[test]
+fn split_renewal_keeps_the_reason_of_the_last_number() {
+    let mut ui = sender_route();
+    let ticket = preview_ticket(ui.preview_route());
+    let SplitReply::Preview(mut value) = answer(1, 4) else {
+        unreachable!("built as a Preview");
+    };
+    value.selected_outcomes[0].requested_effect_applied = false;
+    value.selected_outcomes[0].destination_resolution = Some(SplitResolution {
+        kind: ResolutionKind::Excluded,
+        source: ResolutionSource::Conversation,
+        probability: None,
+        removal_safe: false,
+    });
+    assert!(
+        ui.finish(ticket, Ok(SplitReply::Preview(value)))
+            .effect
+            .is_none()
+    );
+    let reason = "A conversation choice takes priority.";
+    let before = drawn(&ui);
+    assert!(before.contains(reason), "{before}");
+    retire(&mut ui, 2);
+    let after = drawn(&ui);
+    assert!(after.contains(UPDATING), "{after}");
+    let row = |frame: &str| frame.lines().position(|line| line.contains(reason));
+    assert_eq!(row(&after), row(&before), "{after}");
+}
+
+#[test]
+fn split_renewal_kept_enter_waits_for_the_list_when_its_preview_arrives_first() {
+    let mut ui = sender_route();
+    due(&mut ui);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    assert!(enter(&mut ui).is_none());
+    // The notice of the preview's own view arrives first; its list is still read.
+    retire(&mut ui, 3);
+    assert!(
+        ui.finish(ticket, Ok(answer(3, 4))).effect.is_none(),
+        "fenced"
+    );
+    assert!(wished(&ui), "kept while the list is read");
+    assert!(ui.renew_preview(1).is_none());
+    fresh(&mut ui, 3);
+    route_request(ui.renew_preview(2));
+    assert!(!wished(&ui));
+}
+
+#[test]
+fn split_renewal_keeps_an_error_the_window_shows() {
+    let mut ui = sender_route();
+    shown(&mut ui, 1, 4);
+    let effect = enter(&mut ui).expect("Move");
+    assert!(matches!(effect.command, SplitCommand::Route(_)));
+    ui.finish(effect.ticket, Err(SplitErrorCode::StorageFailed));
+    let error = ui.error().expect("the failed Move is shown");
+    retire(&mut ui, 2);
+    fresh(&mut ui, 2);
+    preview_ticket(ui.renew_preview(0));
+    assert_eq!(ui.error(), Some(error), "Rail's own read keeps it");
+    assert!(drawn(&ui).contains(error));
 }
 
 #[test]
