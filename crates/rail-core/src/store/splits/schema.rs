@@ -276,10 +276,15 @@ pub fn prepare(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<bool>
 /// The mail is as it was prepared, but the lessons can have changed since then. A Teach me review
 /// skips a long conversation, and for any other one it can still be waiting. So the lessons see
 /// each open question once more before it goes to the hosted model. Every other decision stays.
+/// A queued job that has no open question leaves the queue here, whatever answered the last one:
+/// the next job of the account gets its turn.
 fn classify_again(tx: &Transaction<'_>, input: &PreparedInput) -> StoreResult<()> {
+    let id = input.thread.thread_id;
     if super::personal::classify_open(tx, &input.thread, &input.canonical)? {
-        refresh_job(tx, input.thread.thread_id)?;
+        refresh_job(tx, id)?;
         bump_view(tx)?;
+    } else if in_queue(tx, id)? && !thread_pending(tx, id)? {
+        suspend_job(tx, id, true)?;
     }
     Ok(())
 }
@@ -354,6 +359,13 @@ pub(super) fn refresh_background_job(
         return Ok(());
     }
     refresh_job(conn, id)
+}
+
+/// Whether this conversation has a job that is not suspended.
+fn in_queue(conn: &Connection, id: i64) -> StoreResult<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM split_jobs WHERE thread_id=?1 AND suspended=0")?
+        .exists([id])?)
 }
 
 /// Whether a lesson or a trained vote is recorded for this conversation, current or not.

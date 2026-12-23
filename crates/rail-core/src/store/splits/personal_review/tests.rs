@@ -3,8 +3,8 @@ use crate::ops::splits::{SplitTeachApplyRequest, SplitTeachReadRequest, SplitTea
 use crate::splits::{
     ConfigRevision, ResolutionKind, ResolutionSource, RuleDecision, SplitSnapshot,
 };
-use crate::store::splits::test_support::{fixture, seed, write};
-use crate::store::splits::{DirtyReason, mark_dirty, reconcile, rules, teach_read};
+use crate::store::splits::test_support::{fixture, prepared, seed, write};
+use crate::store::splits::{DirtyReason, mark_dirty, prepare, reconcile, rules, teach_read};
 
 fn inbox_fixture() -> (Connection, SplitSnapshot) {
     let (mut db, mut snapshot) = fixture();
@@ -216,14 +216,15 @@ fn review_never_clears_a_suspension_on_a_pending_job() {
     );
 }
 
-/// Saves a lesson for one conversation, or forgets it, in the first split.
+/// Saves a lesson for one conversation, or forgets it, in the first split, and returns the
+/// request that undoes this.
 fn teach(
     db: &mut Connection,
     snapshot: &SplitSnapshot,
     id: i64,
     decision: RuleDecision,
     forget: bool,
-) {
+) -> SplitTeachUndoRequest {
     let read = SplitTeachReadRequest {
         thread: thread_ref(db, id).unwrap().unwrap(),
         expected_revision: snapshot.revision.clone(),
@@ -239,7 +240,21 @@ fn teach(
         expected_rules_revision: selected.rules.rules_revision,
         expected_epoch: selected.epoch,
     };
-    write(db, |tx| rules::teach_apply(tx, &request, 1));
+    let saved = write(db, |tx| rules::teach_apply(tx, &request, 1));
+    SplitTeachUndoRequest {
+        thread: request.thread,
+        split_id: request.split_id,
+        undo_token: saved.undo_token,
+        expected_revision: request.expected_revision,
+        expected_rules_revision: saved.rules_revision,
+        expected_epoch: request.expected_epoch,
+    }
+}
+
+/// What the dispatch does first with a due conversation. Its mail is always the same here.
+fn visit(db: &mut Connection, id: i64) {
+    let input = prepared(db, id);
+    assert!(write(db, |tx| prepare(tx, &input)), "conversation {id}");
 }
 
 fn review(db: &mut Connection) {
@@ -319,4 +334,25 @@ fn the_check_of_recorded_decisions_needs_a_recorded_decision() {
         .unwrap();
     write(&mut db, settle_jobs);
     assert_eq!(due(&db), vec![1, 3]);
+}
+
+#[test]
+fn a_visit_takes_a_job_with_no_open_question_out_of_the_queue() {
+    let (mut db, snapshot) = inbox_fixture();
+    visit(&mut db, 3);
+    teach(&mut db, &snapshot, 1, RuleDecision::Include, false);
+    review(&mut db);
+    let undo = teach(&mut db, &snapshot, 1, RuleDecision::Include, true);
+    write(&mut db, settle_jobs);
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 2));
+    write(&mut db, settle_jobs);
+    assert_eq!(
+        due(&db),
+        vec![3, 4],
+        "the lesson files 3 again, and its review still waits"
+    );
+
+    visit(&mut db, 3);
+
+    assert_eq!(due(&db), vec![4], "4 is the next one to be asked about");
 }
