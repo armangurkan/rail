@@ -553,10 +553,13 @@ pub(crate) mod tests {
             )
         );
         let started = built(&paths, &saved);
-        assert!(started.split_setup_recorded, "{saved}");
+        assert!(
+            started.split_setup_recorded,
+            "the record of the key was not read"
+        );
         assert!(
             started.split_saved_data,
-            "the settings are saved next to the key: {saved}"
+            "the settings are saved next to the key"
         );
     }
 

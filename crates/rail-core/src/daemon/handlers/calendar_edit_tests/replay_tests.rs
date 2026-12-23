@@ -262,10 +262,14 @@ async fn a_replay_answered_from_the_store_names_the_events_own_id() {
     assert_eq!(
         distinct.len(),
         ids.len(),
-        "account, calendar, row, event: {ids:?}"
+        "the account, the calendar, the row and the event share an id"
     );
 
     let again = create(&d.client, &request).await;
 
-    assert_eq!(again, Ok(written(event, "tok-replay")), "{ids:?}");
+    assert_eq!(
+        again,
+        Ok(written(event, "tok-replay")),
+        "the answer does not name the event's own id"
+    );
 }

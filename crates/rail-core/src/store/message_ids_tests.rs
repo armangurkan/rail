@@ -105,8 +105,8 @@ fn a_message_that_went_with_its_account_takes_its_id_with_it() {
     deliver(&mut store, 1, Origin::Sync, &["gone"]);
     let gone = id_of(&store, "gone").unwrap();
 
-    let account = "DELETE FROM accounts WHERE id = 1";
-    store.conn().execute(account, []).unwrap();
+    let removal = "DELETE FROM accounts WHERE id = 1";
+    store.conn().execute(removal, []).unwrap();
     let left = id_of(&store, "gone");
     deliver(&mut store, 2, Origin::Sync, &["later"]);
 
