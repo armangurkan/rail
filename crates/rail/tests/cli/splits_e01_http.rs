@@ -1,6 +1,7 @@
 //! A bounded loopback HTTP fixture. Held replies cross the real daemon transport.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -447,6 +448,25 @@ async fn held_request(mut http: Http) -> (Http, TcpStream, Evaluation) {
     (http, socket, held)
 }
 
+/// True when the endpoint refuses a connection within two seconds. One look is not enough on
+/// macOS: a program that another test starts holds a copy of the closed listener until its own
+/// code runs.
+async fn refuses_connections(endpoint: &str) -> bool {
+    let address = endpoint
+        .strip_prefix("http://")
+        .unwrap()
+        .trim_end_matches('/');
+    // Few looks: a listener that stays open keeps each connection in its queue, and a full queue
+    // gives an error too. Only a refusal counts.
+    for _ in 0..20 {
+        match TcpStream::connect(address).await {
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => return true,
+            _ => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+    false
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_e01_http_shutdown_cancels_unreleased_response_and_joins_connections() {
     let (http, mut socket, held) = held_request(Http::start().await).await;
@@ -470,14 +490,7 @@ async fn split_e01_http_shutdown_cancels_unreleased_response_and_joins_connectio
         "held connection returned no response body"
     );
     assert!(
-        TcpStream::connect(
-            endpoint
-                .strip_prefix("http://")
-                .unwrap()
-                .trim_end_matches('/')
-        )
-        .await
-        .is_err(),
+        refuses_connections(&endpoint).await,
         "listener closed after server join"
     );
 }
@@ -547,14 +560,7 @@ async fn split_e01_http_cancelled_finish_aborts_server_and_held_connection() {
         "cancelled socket returns no body"
     );
     assert!(
-        TcpStream::connect(
-            endpoint
-                .strip_prefix("http://")
-                .unwrap()
-                .trim_end_matches('/')
-        )
-        .await
-        .is_err(),
+        refuses_connections(&endpoint).await,
         "cancelled server releases listener"
     );
 }
