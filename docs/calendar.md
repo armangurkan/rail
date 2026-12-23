@@ -1154,13 +1154,15 @@ Your answer: none in Rail yet (y answers)
   and the meeting on your calendar and the warnings are not shown; an answer already sent or
   emailed keeps its words.
 - **A later answer on the calendar,** in Rail or elsewhere, shows here once Rail has read it back.
-  For a repeating meeting that is an answer to the whole series: while the occurrences on your
-  calendar hold different answers, the earlier one stays here. An emailed answer stays too, and so
-  does one in the queue, also one that was not sent, until it leaves the queue. Two invitations read
+  It does not replace an emailed answer, nor one in the queue, also one that was not sent, until
+  that leaves the queue. An invitation to a repeating meeting asks about the whole series: an answer
+  you gave from this message stays while the occurrences on your calendar hold different answers,
+  and without one the line shows what the first occurrence that was not cancelled holds.
+- **No match on your calendar:** an invitation that Rail cannot match to a meeting there reads
   `none in Rail yet` until you answer that message, also when you answered the meeting on the
-  calendar or from an earlier message: a Gmail one to a single occurrence of a repeating meeting,
-  and a Microsoft 365 one that Rail stored without its meeting (it fetched the message with the
-  calendar off or could not read the meeting then).
+  calendar or from an earlier message. That is so for a Gmail one that names no organizer or is to a
+  single occurrence of a repeating meeting, and for a Microsoft 365 one that Rail stored without its
+  meeting (it fetched the message with the calendar off or could not read the meeting then).
 - **Which message `y` answers:** the invitation of the message at the cursor or, when that message
   has none, of the thread's newest message that has one, by when it arrived. A thread with
   invitations to two meetings answers the one you are on.
@@ -1183,9 +1185,10 @@ Your answer: none in Rail yet (y answers)
 
   On a short terminal the box leaves out its other rows before the address and `Esc cancel`.
 - **A box that closes by itself:** when its invitation can no longer be answered, the box or its
-  note prompt closes, sends nothing and says why, with a notice above. When its message left the
-  conversation and another invitation is still there, it says
-  `That invitation is no longer in this conversation.`
+  note prompt closes, sends nothing and says why, with a notice above. When its invitation left the
+  conversation and another one is still there, it says
+  `That invitation is no longer in this conversation.` When the whole conversation left Rail, the
+  reader closes too and says `That thread is no longer in the store.`
 - **Taking it back:** the answer waits 10 seconds before it is sent (see
   [Changes waiting to be sent](#changes-waiting-to-be-sent)). The status bar says
   `accepted · z undoes` (`with a note` when there is one), and for those 10 seconds `z` takes it
