@@ -33,3 +33,35 @@ fn a_file_one_byte_past_the_cap_is_refused_in_full_words_as_too_large() {
     assert_eq!(refused.to_string(), TOO_LONG_WORDS);
     assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
 }
+
+/// The bytes this thread has read so far with `read` and the calls like it, as Linux counts them,
+/// whether they came from the disk or not.
+#[cfg(target_os = "linux")]
+fn bytes_read() -> u64 {
+    let counters = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+    let read = counters
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: "));
+    read.unwrap().parse().unwrap()
+}
+
+/// The refusal comes from the first bytes, not from the length of a file read to its end. Only
+/// Linux tells a thread what it has read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_many_times_the_cap_is_refused_without_being_read_to_its_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("new-1-1.txt");
+    std::fs::write(&path, " ".repeat(8 * MAX_FRAME_BYTES)).unwrap();
+    let before = bytes_read();
+
+    let refused = read_back(&path).unwrap_err();
+
+    let read = bytes_read() - before;
+    assert_eq!(refused.kind(), io::ErrorKind::FileTooLarge);
+    assert!(
+        read < 2 * MAX_FRAME_BYTES as u64,
+        "{read} bytes of a file of {} were read",
+        8 * MAX_FRAME_BYTES
+    );
+}
