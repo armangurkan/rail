@@ -313,3 +313,24 @@ async fn split_renewal_definition_change_asks_for_a_new_preview_by_hand() {
     );
     fixture.stop().await;
 }
+
+/// Through the real screen while Rail renews: Shift-Tab reaches Cancel, Enter there leaves the
+/// route, and the renewed answer with the same number applies nothing.
+#[tokio::test]
+async fn split_renewal_cancel_through_the_screen_while_rail_renews() {
+    let mut fixture = current(SplitScope::Sender).await;
+    let screen = &mut fixture.screen;
+    focus_submit(screen);
+    changed(screen, 2);
+    fresh_list(screen, 2);
+    let seq = renewal_starts(screen);
+    assert!(screen.update(Msg::Key(key(KeyCode::BackTab))).is_empty());
+    let cancel = screen.update(Msg::Key(key(KeyCode::Enter)));
+    assert!(cancel.is_empty(), "Cancel sends nothing");
+    let ui = &screen.split.manager.as_ref().unwrap().1;
+    assert_eq!(ui.page(), crate::tui::screens::mail::splits::Page::Manage);
+    drop(reply(screen, seq, Ok(answer(SplitScope::Sender, 2, 2))));
+    assert!(manager_requests(screen).is_empty(), "no Move is sent");
+    assert!(ticks(screen, INTERVAL_TICKS * 2).is_empty());
+    fixture.stop().await;
+}
