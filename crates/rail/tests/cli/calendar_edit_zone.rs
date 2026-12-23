@@ -26,7 +26,7 @@ use super::super::super::pty::{
 use super::super::super::sync::store_tokens;
 use super::super::super::{StopsDaemon, WORK_FILE_BACKEND, stdout_of, write_config};
 use super::super::from_a_file::new_from;
-use super::super::terminal::spawn_in;
+use super::super::terminal::{press_until_read, spawn_in};
 use super::gone::synced_id;
 use super::{InTerminal, SCRIPT};
 
@@ -205,11 +205,15 @@ async fn e_in_errors_in_another_zone_keeps_a_new_events_times_when_only_its_titl
     type_keys(&mut keys, b"C");
     // The grid's hints name `n` once a calendar has synced.
     wait_shown("the grid's hints", &output, |rows| shows(rows, "n new"));
-    errors_until_editable(&mut keys, &output);
-    type_keys(&mut keys, b"e");
-    wait_shown("the review box", &output, |rows| {
-        shows(rows, &format!("Title: {RETITLED}")) && shows(rows, "y save")
-    });
+    // `e` before the calendars are read only says so: `:errors` and `e` again once it is gone.
+    let press = || {
+        errors_until_editable(&mut keys, &output);
+        type_keys(&mut keys, b"e");
+    };
+    let title = format!("Title: {RETITLED}");
+    let review = |rows: &[String]| shows(rows, &title) && shows(rows, "y save");
+    let opened = press_until_read(&output, "the review box", press, review);
+    assert!(opened, "the review box never opened: {}", text(&output));
     type_keys(&mut keys, b"y");
     wait_shown("the event saved again", &output, |rows| {
         shows(rows, &format!("saved the new event \"{RETITLED}\" again"))

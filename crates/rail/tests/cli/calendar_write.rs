@@ -278,11 +278,10 @@ mod terminal {
     /// An editor that names the event "Lunch" and exits 0: it rewrites the file's `Title:`
     /// line in place.
     const NAMES_IT_LUNCH: &str = "sed -i 's/^Title:.*/Title: Lunch/' \"$1\"\n";
-    /// What `n` says before `calendar.list` has answered.
+    /// What `n`, and `e` in `:errors`, say before `calendar.list` has answered.
     pub(super) const STILL_READING: &str = "Rail is still reading your calendars";
-    /// How many times `n` is pressed while the calendars are read, and the pause after each.
+    /// How many times such a key is pressed while the calendars are read.
     pub(super) const TRIES: usize = 5;
-    const PAUSE: Duration = Duration::from_millis(500);
     /// The editor script's name in the test's directory.
     const EDITOR: &str = "editor.sh";
     /// An editor that moves the event to Room 5: it rewrites the file's `Where:` line in place.
@@ -308,23 +307,45 @@ fi
         shows(rows, "Title: Lunch") && shows(rows, "y save")
     }
 
+    /// `press` until the screen passes `opened`, at most `TRIES` times: whether it did. While
+    /// the calendars are still read, the key `press` types only says so, and it is typed again
+    /// once that notice is gone. The notice stays on the screen for seconds, and an editor
+    /// leaves the last frame on it, so a notice already there is never taken for an answer.
+    /// `what` names the screen `opened` waits for.
+    pub(super) fn press_until_read(
+        output: &Arc<Mutex<Vec<u8>>>,
+        what: &str,
+        mut press: impl FnMut(),
+        opened: impl Fn(&[String]) -> bool,
+    ) -> bool {
+        for _ in 0..TRIES {
+            press();
+            let (shown, mut reading) = (output.clone(), false);
+            wait_until(&format!("{what} or the reading notice"), output, || {
+                let rows = screen(&text(&shown), COLS, ROWS);
+                let open = opened(&rows);
+                reading = !open && shows(&rows, STILL_READING);
+                open || reading
+            });
+            if !reading {
+                return true;
+            }
+            wait_shown("the reading notice gone", output, |rows| {
+                !shows(rows, STILL_READING)
+            });
+        }
+        false
+    }
+
     /// `n` until the review box opens: while the calendars are still read, `n` says so and
-    /// is pressed again after a pause.
+    /// is pressed again once that notice is gone.
     pub(super) fn press_n_until_the_box(
         keys: &mut std::process::ChildStdin,
         output: &Arc<Mutex<Vec<u8>>>,
     ) {
-        for _ in 0..TRIES {
-            type_keys(keys, b"n");
-            wait_shown("the review box or the reading notice", output, |rows| {
-                review_box(rows) || shows(rows, STILL_READING)
-            });
-            if review_box(&screen(&text(output), COLS, ROWS)) {
-                return;
-            }
-            std::thread::sleep(PAUSE);
-        }
-        panic!("the review box never opened: {}", text(output));
+        let press = || type_keys(keys, b"n");
+        let opened = press_until_read(output, "the review box", press, review_box);
+        assert!(opened, "the review box never opened: {}", text(output));
     }
 
     /// Rail in `dir` against `server` in a `COLS` x `ROWS` pseudo-terminal, in UTC, with the

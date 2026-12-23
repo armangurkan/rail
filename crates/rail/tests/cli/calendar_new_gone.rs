@@ -25,7 +25,7 @@ use super::super::super::pty::{
 };
 use super::super::super::sync::{gmail, store_tokens, store_tokens_for};
 use super::super::super::{StopsDaemon, WORK_FILE_BACKEND, bounded, stdout_of, write_config};
-use super::super::terminal::{STILL_READING, TRIES, review_box, spawn_in};
+use super::super::terminal::{press_until_read, review_box, spawn_in};
 use super::InTerminal;
 
 /// Work's address, whose tokens `store_tokens` stores.
@@ -116,21 +116,9 @@ fn given_up(mut new: InTerminal) -> (Option<i32>, String) {
 /// `n` until the editor has started, which it says in `started`: while the calendars are still
 /// read `n` says so instead, and is pressed again once that notice is gone.
 pub(super) fn n_until_the_editor(keys: &mut ChildStdin, output: &Drawn, started: &Path) {
-    for _ in 0..TRIES {
-        type_keys(keys, b"n");
-        let shown = output.clone();
-        wait_until("the editor or the reading notice", output, || {
-            let rows = screen(&text(&shown), COLS, ROWS);
-            started.exists() || shows(&rows, STILL_READING)
-        });
-        if started.exists() {
-            return;
-        }
-        wait_shown("the reading notice gone", output, |rows| {
-            !shows(rows, STILL_READING)
-        });
-    }
-    panic!("the editor never started: {}", text(output));
+    let press = || type_keys(keys, b"n");
+    let opened = press_until_read(output, "the editor", press, |_| started.exists());
+    assert!(opened, "the editor never started: {}", text(output));
 }
 
 /// Rail in `dir` in UTC against `server`, with `held` as the editor: the inbox drawn, then `C`
