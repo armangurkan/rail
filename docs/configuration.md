@@ -218,7 +218,9 @@ How to get the `client_id` and the rest: [Account setup](accounts.md).
 
 A Rail older than the calendar cannot read a `config.toml` in which an account has `calendar`: it
 reports the config invalid. To go back to an older version, run `rail calendar disable` for each
-such account first, or delete its `calendar` line.
+such account first, or delete its `calendar` line. One older than split inboxes refuses the
+[`[split_inboxes]`](#split-inboxes) table in the same way: save a copy of the file before you
+take the table out, because the definitions of your split inboxes are in it.
 
 ## Sync settings
 

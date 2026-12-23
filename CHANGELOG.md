@@ -150,9 +150,10 @@ All notable changes to Rail are recorded here. The format follows
   An older build that can open the profile but only understands the previous bookmark format
   rereads the synced folders after a downgrade. If that build saves an older bookmark,
   returning to this version triggers another folder read for all-history accounts.
-- An older Rail cannot read a `config.toml` in which an account has the new `calendar` key. Before
-  going back to an older version, run `rail calendar disable` for each such account, or delete
-  its `calendar` line.
+- An older Rail refuses a `config.toml` that holds something new in this version: an account's
+  `calendar` key, the `[split_inboxes]` table, or a `[keys]` entry for a `calendar.*` or `event.*`
+  action. Before going back to an older version, save a copy of the file, because the definitions of
+  your split inboxes are in it, and take these out.
 - `y` now answers an invitation in mail's reader: a `[keys]` entry that binds `y` to a
   `reader.*` action, or to a `list.*` action that also works in the reader (such as
   `list.archive` or `list.reply`), now stops Rail at startup with a clash error until you bind
@@ -183,12 +184,13 @@ All notable changes to Rail are recorded here. The format follows
   `sqlite3 "<copy>" "PRAGMA user_version;"` must print the number you noted. `0` means that there
   is no copy, and `19` that this version had already upgraded the store, so an older Rail refuses
   the copy too. The copy holds your mail, so put it in a folder that only you can open, such as the
-  store's own. To go back, take the `calendar` key out of `config.toml` as described above, quit the
-  same programs, stop the daemon and put the older `rail` in place. Check the copy again in the same
-  way: a restore from a path that holds no copy empties the store and reports no error. Then run
+  store's own. To go back, take what is new out of `config.toml` as described above, quit the same
+  programs, stop the daemon and put the older `rail` in place. Check the copy again in the same way:
+  a restore from a path that holds no copy empties the store and reports no error. Then run
   `sqlite3 "<store>" ".restore '<copy>'"` and start the older Rail. What Rail stored only on this
   computer after the copy is lost, such as drafts not saved with `s`, snoozes (their threads stay
-  archived), calendar notes and changes still waiting to be sent.
+  archived), calendar notes, what split inboxes filed and learned, and changes still waiting to be
+  sent.
 
 ## [0.11.0] - 2026-11-28
 
