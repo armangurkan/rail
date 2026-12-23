@@ -13,6 +13,7 @@
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -21,7 +22,10 @@ use serde_json::{Value, json};
 use wiremock::MockServer;
 
 use super::calendar_read::{agenda, calendar, google, id_of, synced};
-use super::pty::{LIMIT, Running, collect, script_available, text, wait_for_exit, wait_until};
+use super::pty::{
+    LIMIT, Running, collect_to_end, script_available, text, wait_for_end, wait_for_reader,
+    wait_until,
+};
 use super::sync::API;
 use super::{StopsDaemon, finish_within, rail_cmd, rail_env, stdout_of};
 
@@ -106,12 +110,13 @@ fn refused(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// A `rail calendar note` running in a pseudo-terminal: its process, its keys and what it
-/// printed.
+/// A `rail calendar note` running in a pseudo-terminal: its process, its keys, what it printed
+/// and the thread that collects that.
 struct InTerminal {
     child: Running,
     keys: ChildStdin,
     output: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
 }
 
 impl InTerminal {
@@ -159,11 +164,12 @@ impl InTerminal {
             .stderr(Stdio::null());
         let mut child = Running(terminal.spawn().unwrap());
         let keys = child.0.stdin.take().unwrap();
-        let output = collect(child.0.stdout.take().unwrap());
+        let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
         Self {
             child,
             keys,
             output,
+            reader,
         }
     }
 
@@ -179,10 +185,26 @@ impl InTerminal {
         self.keys.flush().unwrap();
     }
 
+    /// What the command printed once `done` holds for it, or once it ended, when all it printed
+    /// is read; `what` names the wait if it runs out.
+    fn shown_or_ended(&mut self, what: &str, done: impl Fn(&str) -> bool) -> String {
+        let shown = self.output.clone();
+        let child = &mut self.child;
+        let mut ended = false;
+        wait_until(what, &self.output, || {
+            ended = child.0.try_wait().unwrap().is_some();
+            ended || done(&text(&shown))
+        });
+        if ended {
+            wait_for_reader(&self.output, &self.reader);
+        }
+        text(&self.output)
+    }
+
     /// The exit code once the command ends, and everything it printed.
     fn ended(mut self) -> (Option<i32>, String) {
-        let status = wait_for_exit(&mut self.child, &self.output);
-        (status.code(), text(&self.output))
+        let (status, shown) = wait_for_end(&mut self.child, &self.output, &self.reader);
+        (status.code(), shown)
     }
 }
 

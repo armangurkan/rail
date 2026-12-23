@@ -14,6 +14,7 @@
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -22,7 +23,9 @@ use serde_json::{Value, json};
 use wiremock::MockServer;
 
 use super::super::calendar_read::{CALENDAR, agenda, google, id_of, synced};
-use super::super::pty::{Running, collect, script_available, text, wait_for_exit, wait_until};
+use super::super::pty::{
+    Running, collect_to_end, script_available, text, wait_for_end, wait_until,
+};
 use super::super::sync::API;
 use super::super::{StopsDaemon, rail_env};
 use super::terminal::{NEVER_OPENED, TO_ROOM_5, no_event_file, own_event, sent, takes_changes};
@@ -30,11 +33,13 @@ use super::terminal::{NEVER_OPENED, TO_ROOM_5, no_event_file, own_event, sent, t
 /// The editor script's name in the test's directory.
 const SCRIPT: &str = "command-editor.sh";
 
-/// A command running in a pseudo-terminal: its process, its keys and what it printed.
+/// A command running in a pseudo-terminal: its process, its keys, what it printed and the
+/// thread that collects that.
 struct InTerminal {
     child: Running,
     keys: ChildStdin,
     output: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
 }
 
 impl InTerminal {
@@ -97,11 +102,12 @@ impl InTerminal {
             .stderr(Stdio::null());
         let mut child = Running(terminal.spawn().unwrap());
         let keys = child.0.stdin.take().unwrap();
-        let output = collect(child.0.stdout.take().unwrap());
+        let (output, reader) = collect_to_end(child.0.stdout.take().unwrap());
         Self {
             child,
             keys,
             output,
+            reader,
         }
     }
 
@@ -119,8 +125,8 @@ impl InTerminal {
 
     /// The exit code once the command ends, and everything it printed.
     fn ended(mut self) -> (Option<i32>, String) {
-        let status = wait_for_exit(&mut self.child, &self.output);
-        (status.code(), text(&self.output))
+        let (status, shown) = wait_for_end(&mut self.child, &self.output, &self.reader);
+        (status.code(), shown)
     }
 }
 

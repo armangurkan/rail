@@ -14,7 +14,7 @@ use super::super::bulk::type_keys;
 use super::super::calendar_notes_tui::{calendar_on, editor, quit, spawn_rail, to_the_grid};
 use super::super::calendar_read::google;
 use super::super::calendar_tui::{COLS, ROWS, shows, wait_shown};
-use super::super::pty::{HeldEditor, collect, screen, script_available, text, wait_until};
+use super::super::pty::{HeldEditor, collect, screen, script_available, text};
 use super::{InTerminal, NOTICE, notes_dir, on_one_day, printed, saved_today, today};
 
 /// The refusal of a second editor on a note another editor has open.
@@ -50,15 +50,12 @@ async fn on_one_day_awaiting<F: Future<Output = ()>>(flow: impl Fn() -> F) {
 }
 
 /// What the first command line printed once it answered its editor's end: the saved line, a
-/// question, or its exit.
+/// question, or its exit, after which all it printed is read.
 fn answered(first: &mut InTerminal) -> String {
-    let (saved, shown) = (saved_today(), first.output.clone());
-    let child = &mut first.child;
-    wait_until("the first editor's flow to answer", &first.output, || {
-        let now = text(&shown);
-        now.contains(&saved) || now.contains("[y/N] ") || child.0.try_wait().unwrap().is_some()
-    });
-    text(&first.output)
+    let saved = saved_today();
+    first.shown_or_ended("the first editor's flow to answer", |now| {
+        now.contains(&saved) || now.contains("[y/N] ")
+    })
 }
 
 /// The first command line saved its draft and exited 0, and the note is that draft.

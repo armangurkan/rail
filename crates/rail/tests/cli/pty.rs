@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{
@@ -35,10 +36,18 @@ pub(super) fn script_available() -> bool {
 }
 
 /// Everything the pseudo-terminal shows, collected on a thread.
-pub(super) fn collect(mut out: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>> {
+pub(super) fn collect(out: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>> {
+    collect_to_end(out).0
+}
+
+/// As `collect`, with the thread that collects. It ends once it has read the end of the output,
+/// which comes only after `script` has exited and closed it.
+pub(super) fn collect_to_end(
+    mut out: impl Read + Send + 'static,
+) -> (Arc<Mutex<Vec<u8>>>, JoinHandle<()>) {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let sink = buffer.clone();
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         while let Ok(n) = out.read(&mut chunk) {
             if n == 0 {
@@ -47,7 +56,26 @@ pub(super) fn collect(mut out: impl Read + Send + 'static) -> Arc<Mutex<Vec<u8>>
             sink.lock().unwrap().extend_from_slice(&chunk[..n]);
         }
     });
-    buffer
+    (buffer, reader)
+}
+
+/// Waits until `reader`, the thread of `collect_to_end`, has read the end of `output`. When
+/// `try_wait` sees that `script` has exited, the thread may not have added the last bytes
+/// `script` wrote yet.
+pub(super) fn wait_for_reader(output: &Mutex<Vec<u8>>, reader: &JoinHandle<()>) {
+    wait_until("the end of the output", output, || reader.is_finished());
+}
+
+/// The exit status of `child` once it has exited, and everything it showed, all of it: read
+/// only once `reader` has read the end of `output`.
+pub(super) fn wait_for_end(
+    child: &mut Running,
+    output: &Mutex<Vec<u8>>,
+    reader: &JoinHandle<()>,
+) -> (ExitStatus, String) {
+    let status = wait_for_exit(child, output);
+    wait_for_reader(output, reader);
+    (status, text(output))
 }
 
 pub(super) fn text(buffer: &Mutex<Vec<u8>>) -> String {
