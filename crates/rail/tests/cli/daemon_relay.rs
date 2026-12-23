@@ -5,6 +5,8 @@
 //! The relay passes every line on in both directions, but holds back the reply to each request
 //! of the operations it holds until the test lets it go. It counts the requests of every
 //! operation and the daemon's replies to them, so a test can wait until the daemon has answered.
+//! It can also hold every notification the daemon sends (a line with a method and no id), so the
+//! program hears nothing of what the daemon does until the test passes them on.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -40,6 +42,10 @@ struct State {
     answers: HashMap<String, usize>,
     /// Each held reply by its operation and request number (0 is the first).
     replies: HashMap<(String, usize), Held>,
+    /// Whether the daemon's notifications wait for `pass_notifications`.
+    quiet: bool,
+    /// The notifications held so far, in the order they came, each with where it goes.
+    notes: Vec<(Vec<u8>, Writer)>,
     /// Every stream of every connection, to close them all at the end.
     streams: Vec<UnixStream>,
 }
@@ -173,6 +179,24 @@ impl Relay {
             let _ = lock(&to).write_all(&line);
         }
     }
+
+    /// From now on, hold every notification the daemon sends on any connection. The flow that
+    /// needs it draws in a pseudo-terminal, which these tests have only on Linux.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hold_notifications(&self) {
+        lock(&self.shared).quiet = true;
+    }
+
+    /// Pass on the held notifications in the order they came, and every later one at once.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pass_notifications(&self) {
+        let mut state = lock(&self.shared);
+        state.quiet = false;
+        // Written under the state's lock, so no later notification overtakes them.
+        for (line, to) in state.notes.drain(..) {
+            let _ = lock(&to).write_all(&line);
+        }
+    }
 }
 
 impl Drop for Relay {
@@ -280,8 +304,19 @@ fn requests(
     let _ = lock(writer).shutdown(Shutdown::Both);
 }
 
-/// The daemon's lines: a reply to a held request waits in the state, every other line goes
-/// on to the program.
+/// Whether `line` is a notification the relay holds now; then it waits in the state, for
+/// `writer`.
+fn note_held(line: &mut Vec<u8>, writer: &Writer, shared: &Mutex<State>) -> bool {
+    let mut state = lock(shared);
+    if !state.quiet {
+        return false;
+    }
+    state.notes.push((std::mem::take(line), writer.clone()));
+    true
+}
+
+/// The daemon's lines: a reply to a held request, or a notification while they are held,
+/// waits in the state; every other line goes on to the program.
 fn replies(daemon: UnixStream, writer: &Writer, open: &Open, shared: &Mutex<State>) {
     let mut lines = BufReader::new(daemon);
     let mut line = Vec::new();
@@ -291,6 +326,7 @@ fn replies(daemon: UnixStream, writer: &Writer, open: &Open, shared: &Mutex<Stat
     {
         let answered = match method_and_id(&line) {
             (None, Some(id)) => lock(open).remove(&id),
+            (Some(_), None) if note_held(&mut line, writer, shared) => continue,
             _ => None,
         };
         if let Some((method, held)) = answered {

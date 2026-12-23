@@ -84,10 +84,17 @@ fn stored(dir: &tempfile::TempDir, remote: &str) -> Option<i64> {
 /// records a pass apart; `rail sync` runs until the store holds Lee's invitation and not Sam's
 /// message.
 async fn sams_message_replaced_by_lees(dir: &tempfile::TempDir, server: &MockServer) {
-    serve_mail(server, "m2", lees_mail()).await;
+    sams_message_replaced_in(dir, server, "t-m2").await;
+}
+
+/// As `sams_message_replaced_by_lees`, with Lee's invitation in Gmail's conversation `thread`.
+async fn sams_message_replaced_in(dir: &tempfile::TempDir, server: &MockServer, thread: &str) {
+    let mut lees = lees_mail();
+    lees["threadId"] = json!(thread);
+    serve_mail(server, "m2", lees).await;
     let removed = json!([{"id": "11", "messagesDeleted": [{"message": {"id": "m1"}}]}]);
     let added = json!([{"id": "12", "messagesAdded": [
-        {"message": {"id": "m2", "threadId": "t-m2", "labelIds": ["INBOX"]}},
+        {"message": {"id": "m2", "threadId": thread, "labelIds": ["INBOX"]}},
     ]}]);
     history(server, "10", removed, "11").await;
     history(server, "11", added, "12").await;
@@ -178,3 +185,8 @@ async fn rsvp_queues_nothing_when_a_sync_replaced_its_message_while_it_waited() 
         "Lee's invitation took the number of Sam's message"
     );
 }
+
+/// The same replacement while the answer box of mail's reader is open, in a pseudo-terminal.
+#[cfg(target_os = "linux")]
+#[path = "calendar_invite_reader.rs"]
+mod reader;

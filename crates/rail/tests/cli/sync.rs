@@ -38,7 +38,7 @@ pub(super) fn store_tokens_for(dir: &tempfile::TempDir, address: &str) {
         .unwrap();
 }
 
-fn message(id: &str, subject: &str, days_ago: i64) -> Value {
+pub(super) fn message(id: &str, subject: &str, days_ago: i64) -> Value {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

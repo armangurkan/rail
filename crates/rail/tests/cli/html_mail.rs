@@ -14,9 +14,9 @@ use super::pty::{Running, collect, screen, script_available, text, wait_for_exit
 use super::{StopsDaemon, WORK_FILE_BACKEND, rail_env, write_config};
 
 /// The terminal's width, in columns.
-const COLS: usize = 100;
+pub(super) const COLS: usize = 100;
 /// The terminal's height, in rows.
-const ROWS: usize = 30;
+pub(super) const ROWS: usize = 30;
 /// References in the padding, about as many as the newsletter that showed them carried.
 const PADDING_REFERENCES: usize = 200;
 /// The thread's subject, as the list shows it.
@@ -122,7 +122,7 @@ fn seed_statement_thread(dir: &tempfile::TempDir) {
 }
 
 /// The first screen row (0 is the top) showing `needle`.
-fn row_of(rows: &[String], needle: &str) -> Option<usize> {
+pub(super) fn row_of(rows: &[String], needle: &str) -> Option<usize> {
     rows.iter().position(|row| row.contains(needle))
 }
 
@@ -136,7 +136,7 @@ fn open_in_reader(
 }
 
 /// As `open_in_reader`, with `tweak` applied to the command that starts Rail.
-fn open_in_reader_with(
+pub(super) fn open_in_reader_with(
     dir: &tempfile::TempDir,
     subject: &'static str,
     tweak: impl FnOnce(&mut Command),
@@ -165,7 +165,7 @@ fn open_in_reader_with(
 }
 
 /// Leaves the reader and Rail, and checks Rail exited cleanly.
-fn quit(mut child: Running, mut keys: ChildStdin, output: &Mutex<Vec<u8>>) {
+pub(super) fn quit(mut child: Running, mut keys: ChildStdin, output: &Mutex<Vec<u8>>) {
     keys.write_all(b"qq").unwrap();
     keys.flush().unwrap();
     let status = wait_for_exit(&mut child, output);
