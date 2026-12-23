@@ -12,6 +12,8 @@ mod authority;
 mod bulk;
 #[path = "teach_tests/personal.rs"]
 mod personal;
+#[path = "teach_tests/preparation.rs"]
+mod preparation;
 #[path = "teach_tests/reward.rs"]
 mod reward_learning;
 

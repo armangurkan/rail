@@ -1,10 +1,11 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::types::StoreResult;
 use super::{RuntimeState, SplitStoreError};
 use crate::splits::{
-    ConfigRevision, RulesRevision, RuntimeGeneration, SplitViewRevision, ThreadRef,
+    ConfigRevision, InputHash, RulesRevision, RuntimeGeneration, SplitViewRevision, ThreadRef,
 };
 
 pub fn runtime(conn: &Connection) -> StoreResult<RuntimeState> {
@@ -139,6 +140,35 @@ pub(super) fn consented(conn: &Connection, account_id: i64) -> StoreResult<bool>
     let current = super::consent::current_sql("a");
     let sql = format!("SELECT 1 FROM split_accounts a WHERE account_id=?1 AND {current}");
     Ok(conn.prepare_cached(&sql)?.exists([account_id])?)
+}
+
+/// What must stay the same from a user's review of a conversation until its save.
+#[derive(Clone, PartialEq, Serialize)]
+pub(super) struct ReviewedMail {
+    /// Each change of the mail raises this number.
+    version: i64,
+    /// The store holds another text for this version than the review read.
+    other_text: Option<String>,
+}
+
+/// The worker prepares conversations for their next question while the user reads a review. It
+/// then stores the hash of the same text, and that must not make the review invalid.
+pub(super) fn reviewed_mail(
+    conn: &Connection,
+    thread_id: i64,
+    text: Option<&InputHash>,
+) -> StoreResult<Option<ReviewedMail>> {
+    let Some((version, prepared, stored)) = current_input(conn, thread_id)? else {
+        return Ok(None);
+    };
+    let is_of_older_mail = (1..version).contains(&prepared);
+    let other_text = stored.filter(|stored| {
+        !is_of_older_mail && text.is_some_and(|text| text.as_str() != stored.as_str())
+    });
+    Ok(Some(ReviewedMail {
+        version,
+        other_text,
+    }))
 }
 
 pub(super) fn current_input(

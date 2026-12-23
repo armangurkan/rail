@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::common::{ReviewedMail, reviewed_mail};
 use super::{SplitStoreError, mail_evidence, personal, types::StoreResult};
 use crate::ops::splits::{
     SplitTeachAction, SplitTeachEpoch, SplitTeachProposal, SplitTeachProposalSource,
@@ -12,8 +13,8 @@ use crate::splits::personalization::{
     BanditFeedback, BanditModel, Features, HumanReward, extract_with_evidence,
 };
 use crate::splits::{
-    ConfigRevision, MailEvidence, PreparedInput, ResolutionKind, ResolutionSource, RuleDecision,
-    RulesRevision, SplitId, SplitResolution, ThreadRef,
+    ConfigRevision, InputHash, MailEvidence, PreparedInput, ResolutionKind, ResolutionSource,
+    RuleDecision, RulesRevision, SplitId, SplitResolution, ThreadRef,
 };
 
 mod worker;
@@ -154,14 +155,15 @@ pub(super) struct Selected {
     input: PreparedInput,
     pub(super) features: Features,
     fact: MailEvidence,
-    input_version: (i64, i64, Option<String>),
+    reviewed: ReviewedMail,
 }
 
 /// Server-only proof from the reader. The writer rechecks the point keys before using it.
 #[derive(Clone)]
 pub struct Admission {
     pub(super) captured: Option<Captured>,
-    input_version: (i64, i64, Option<String>),
+    text: InputHash,
+    reviewed: ReviewedMail,
     proposal: SplitTeachProposal,
     fact: MailEvidence,
     resolution: SplitResolution,
@@ -189,8 +191,8 @@ impl Admission {
         resolution: &SplitResolution,
         proposal: &SplitTeachProposal,
     ) -> StoreResult<()> {
-        let current = super::common::current_input(conn, thread.thread_id)?;
-        if current.as_ref() != Some(&self.input_version)
+        let reviewed = reviewed_mail(conn, thread.thread_id, Some(&self.text))?;
+        if reviewed.as_ref() != Some(&self.reviewed)
             || proposal != &self.proposal
             || self.resolution != *resolution
             || self.fact != mail_evidence::for_thread(conn, thread)?
@@ -213,7 +215,8 @@ impl Selected {
     pub(super) fn from_input(conn: &Connection, input: PreparedInput) -> StoreResult<Option<Self>> {
         let thread = &input.thread;
         let fact = mail_evidence::for_thread(conn, thread)?;
-        let Some(input_version) = super::common::current_input(conn, thread.thread_id)? else {
+        let text = Some(&input.canonical.hash);
+        let Some(reviewed) = reviewed_mail(conn, thread.thread_id, text)? else {
             return Ok(None);
         };
         Ok(
@@ -221,7 +224,7 @@ impl Selected {
                 input,
                 features,
                 fact,
-                input_version,
+                reviewed,
             }),
         )
     }
@@ -252,7 +255,7 @@ impl Selected {
             revision,
             rules,
             epoch,
-            &self.input_version,
+            &self.reviewed,
             &self.input.canonical.hash,
             self.fact,
             policy.active,
@@ -282,7 +285,8 @@ impl Selected {
             SplitTeachAction::Abstain => None,
         };
         Ok(Admission {
-            input_version: self.input_version,
+            text: self.input.canonical.hash,
+            reviewed: self.reviewed,
             proposal: proposal.clone(),
             fact: self.fact,
             resolution,

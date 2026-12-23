@@ -6,8 +6,9 @@ use crate::ops::splits::{
     SplitTeachBulkReadRequest, SplitTeachBulkReadResponse, SplitTeachBulkRow,
     SplitTeachBulkUndoRequest, SplitTeachProposal, SplitTeachProposalSource,
 };
-use crate::splits::{MailEvidence, PreparedInput, personalization};
-use crate::store::splits::{common::current_input, mail_evidence, personal};
+use crate::splits::{InputHash, MailEvidence, PreparedInput, personalization};
+use crate::store::splits::common::{ReviewedMail, reviewed_mail};
+use crate::store::splits::{mail_evidence, personal};
 
 mod examples;
 mod undo;
@@ -90,7 +91,7 @@ impl Scope {
 
 #[derive(Clone, PartialEq, Serialize)]
 struct Stamp {
-    input: (i64, i64, Option<String>),
+    mail: ReviewedMail,
     fact: MailEvidence,
     policy: (i64, i64),
     resolution: crate::splits::SplitResolution,
@@ -103,6 +104,7 @@ impl Stamp {
         scope: &Scope,
         thread: &ThreadRef,
         selected: &view::SelectedThread,
+        text: Option<&InputHash>,
     ) -> StoreResult<Self> {
         let subject: Vec<u8> = conn
             .prepare_cached(
@@ -116,7 +118,7 @@ impl Stamp {
             .take(128)
             .collect();
         Ok(Self {
-            input: current_input(conn, thread.thread_id)?.ok_or(SplitStoreError::Conflict)?,
+            mail: reviewed_mail(conn, thread.thread_id, text)?.ok_or(SplitStoreError::Conflict)?,
             fact: mail_evidence::for_thread(conn, thread)?,
             policy: reward::versions(conn, thread.account_id, scope.split)?,
             resolution: selected.resolution_for(conn, scope.split, &[])?,
@@ -134,6 +136,7 @@ struct Lesson {
 
 struct Reviewed {
     row: SplitTeachBulkRow,
+    text: Option<InputHash>,
     stamp: Stamp,
     signed: Option<Lesson>,
     unsigned: Option<Lesson>,
@@ -141,13 +144,13 @@ struct Reviewed {
 
 fn inspect(conn: &Connection, scope: &Scope, thread: &ThreadRef) -> StoreResult<Reviewed> {
     let point = scope.selected(conn, thread)?;
-    let stamp = Stamp::load(conn, scope, thread, &point)?;
     let input = if scope.learnable {
         personal::bounded_input(conn, thread)?
     } else {
         None
     };
-    let hash = input.as_ref().map(|i| i.canonical.hash.clone());
+    let text = input.as_ref().map(|i| i.canonical.hash.clone());
+    let stamp = Stamp::load(conn, scope, thread, &point, text.as_ref())?;
     let unsigned = input
         .as_ref()
         .and_then(|i| personalization::extract(&i.canonical))
@@ -167,7 +170,7 @@ fn inspect(conn: &Connection, scope: &Scope, thread: &ThreadRef) -> StoreResult<
         scope.runtime.rules_revision,
         scope.epoch,
         &stamp,
-        hash,
+        &text,
         can_learn,
         &proposal,
     ))?;
@@ -179,6 +182,7 @@ fn inspect(conn: &Connection, scope: &Scope, thread: &ThreadRef) -> StoreResult<
             proposal,
             can_learn,
         },
+        text,
         stamp,
         signed,
         unsigned,
@@ -244,6 +248,7 @@ pub fn teach_bulk_read(
 
 #[derive(Clone)]
 struct PointAdmission {
+    text: Option<InputHash>,
     stamp: Stamp,
     lesson: Option<Lesson>,
 }
@@ -274,6 +279,7 @@ fn admit(item: &SplitTeachBulkItem, reviewed: Reviewed) -> StoreResult<PointAdmi
         _ => return Err(SplitStoreError::Conflict),
     };
     Ok(PointAdmission {
+        text: reviewed.text,
         stamp: reviewed.stamp,
         lesson,
     })
@@ -339,7 +345,8 @@ fn bulk_changes(
     let mut affected_conversations = 0;
     for (item, point) in request.items.iter().zip(&proof.points) {
         let selected = scope.selected(tx, &item.thread)?;
-        if Stamp::load(tx, scope, &item.thread, &selected)? != point.stamp {
+        let text = point.text.as_ref();
+        if Stamp::load(tx, scope, &item.thread, &selected, text)? != point.stamp {
             return Err(SplitStoreError::Conflict);
         }
         let change = choice(&item.thread, scope.split, request.decision);

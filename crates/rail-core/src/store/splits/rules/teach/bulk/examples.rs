@@ -87,9 +87,14 @@ impl Delta {
                 if ConfigRevision::from_bytes(&features) != prior.fingerprint {
                     return Err(SplitStoreError::UndoConflict);
                 }
-                let version =
-                    current_input(conn, thread.thread_id)?.ok_or(SplitStoreError::UndoConflict)?;
-                Ok(Restored { features, version })
+                let text = input.canonical.hash;
+                let mail = reviewed_mail(conn, thread.thread_id, Some(&text))?
+                    .ok_or(SplitStoreError::UndoConflict)?;
+                Ok(Restored {
+                    features,
+                    text,
+                    mail,
+                })
             })
             .collect()
     }
@@ -105,7 +110,8 @@ impl Delta {
         }
         for (prior, prepared) in self.removed.iter().zip(restored) {
             prior.thread(tx)?;
-            if current_input(tx, prior.thread)?.as_ref() != Some(&prepared.version) {
+            let mail = reviewed_mail(tx, prior.thread, Some(&prepared.text))?;
+            if mail.as_ref() != Some(&prepared.mail) {
                 return Err(SplitStoreError::UndoConflict);
             }
         }
@@ -157,7 +163,8 @@ impl Prior {
 #[derive(Clone)]
 pub(super) struct Restored {
     features: Vec<u8>,
-    version: (i64, i64, Option<String>),
+    text: InputHash,
+    mail: ReviewedMail,
 }
 
 struct Capacity {
