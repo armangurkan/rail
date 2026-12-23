@@ -1152,7 +1152,11 @@ Your answer: none in Rail yet (y answers)
   `replaced by a newer invitation`. With the account's calendar off, or before Rail has heard
   from it, an answer not yet sent and `needs reply` read `none in Rail yet (calendar off for work)`,
   and the meeting on your calendar and the warnings are not shown; an answer already sent or
-  emailed keeps its words.
+  emailed keeps its words. When you answer the same event on the calendar later, in Rail or
+  elsewhere (for a repeating meeting, the whole series), that answer shows here once Rail has read
+  it back; an emailed answer stays. A Gmail invitation to one occurrence of a repeating meeting
+  reads `none in Rail yet` until you answer that message, also when you answered the occurrence on
+  the calendar or from an earlier message.
 - **Which message `y` answers:** the invitation of the message at the cursor or, when that message
   has none, of the thread's newest message that has one, by when it arrived. A thread with
   invitations to two meetings answers the one you are on.
@@ -1216,7 +1220,9 @@ rail calendar rsvp m<id> <accept|tentative|decline> [--note <text>]
     `needs reply` when the meeting on your calendar waits for one, or `accepted`,
     `answered tentative` or `declined`, with `(queued)`, `(sending)` or `(not sent)` while it is in
     the queue (`rail calendar queue` says why one was not sent) and `(emailed)` for one Rail
-    emailed. An invitation a newer one for the same meeting replaced says `replaced`.
+    emailed. An invitation a newer one for the same meeting replaced says `replaced`. A later
+    answer on the calendar, and an invitation to one occurrence, show as in
+    [the reader](#answering-from-the-reader).
   - **What an answer goes to:** when the meeting is on your calendar and its summary or start
     there is not the email's, the line says what your calendar holds, before your answer:
     `on your calendar: Wed 2025-10-08 09:00  Q3 budget review`. For a repeating meeting only the
