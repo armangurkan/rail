@@ -59,7 +59,7 @@ async fn missing_key(
     (paths, original, text)
 }
 
-fn config(paths: &Paths) -> SplitInboxes {
+pub(super) fn config(paths: &Paths) -> SplitInboxes {
     rail_core::config::load(&paths.config_file())
         .unwrap()
         .split_inboxes
@@ -317,7 +317,7 @@ async fn delete_saved_items(terminal: &mut Terminal, paths: &Paths, repaired: &S
     );
 }
 
-async fn finish(terminal: Terminal, dir: &tempfile::TempDir) {
+pub(super) async fn finish(terminal: Terminal, dir: &tempfile::TempDir) {
     terminal.assert_secret_absent(SECRET);
     terminal.finish().await;
     assert!(

@@ -627,7 +627,9 @@ pub(super) fn feature_off_env(
     }
 }
 
-fn isolate(command: &mut Command, dir: &tempfile::TempDir, endpoint: &str) {
+/// The environment of every Rail the PTY scenarios start, the mocked Jev at `endpoint` included;
+/// a daemon that a test runs itself gets it too.
+pub(super) fn isolate(command: &mut Command, dir: &tempfile::TempDir, endpoint: &str) {
     for name in [
         "HTTP_PROXY",
         "HTTPS_PROXY",

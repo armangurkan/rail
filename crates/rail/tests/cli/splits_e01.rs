@@ -7,9 +7,14 @@ use rail_core::provider::Relabel;
 use rail_core::store::Store;
 use rail_core::sync::batch::Batch;
 
-use super::super::{StopsDaemon, bounded, rail_cmd, write_config};
-use super::e01_terminal::{GuardedBinary, Terminal};
+use super::super::daemon::relay::{Relay, run_daemon};
+use super::super::{KillsChild, StopsDaemon, bounded, rail_cmd, write_config};
+use super::e01_terminal::{GuardedBinary, Terminal, isolate};
 
+/// The cleanup entry after a cleanup that deleted only the Jev key, in the same session and
+/// after Rail starts again.
+#[path = "splits_cleanup_kept_pty.rs"]
+mod cleanup_kept;
 #[path = "splits_e01_http.rs"]
 mod http;
 #[path = "splits_e01_journey.rs"]
@@ -238,6 +243,29 @@ async fn setup_and_enable(terminal: &mut Terminal, paths: &Paths, http: &mut Htt
     assert_consent(paths, &["reader@example.test"]);
     assert!(config.split_inboxes.splits.is_empty());
     assert_eq!(http.counts().evaluations, 0);
+}
+
+/// Rail started again: its daemon, run by the test with the mocked Jev of `http`; a relay at the
+/// daemon's place in the run directory that holds the replies to `held`; and Rail in front of
+/// them, once it shows the mail. Drop the three in reverse order.
+async fn relayed_restart(
+    dir: &tempfile::TempDir,
+    http: &Http,
+    held: &[&str],
+) -> (KillsChild, Relay, Terminal) {
+    let running = run_daemon(dir, |command| {
+        isolate(command, dir, &http.endpoint);
+        command
+    });
+    let relay = Relay::start_in_run(dir, held);
+    let mut terminal = Terminal::start(dir, &http.endpoint).await;
+    terminal.protect_secret(http::SECRET);
+    terminal
+        .wait("mail after Rail started again", |frame| {
+            ui::active_scope(frame, "All inboxes") && frame.contains("subject-0")
+        })
+        .await;
+    (running, relay, terminal)
 }
 
 fn mark_reader_fixture_bodies(store: &Store) {

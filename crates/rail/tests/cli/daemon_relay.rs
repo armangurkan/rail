@@ -1,6 +1,7 @@
 //! A relay between a `rail` under test and its daemon, for flows in which a daemon reply comes
 //! late. The daemon listens in the test's `run` directory as always; the program under test
-//! gets the relay's directory as `RAIL_RUNTIME_DIR` and reaches the daemon through the relay.
+//! gets the relay's directory as `RAIL_RUNTIME_DIR` and reaches the daemon through the relay, or,
+//! with `start_in_run`, keeps the `run` directory and finds the relay at the daemon's place.
 //! The relay passes every line on in both directions, but holds back the reply to each request
 //! of the operations it holds until the test lets it go. It counts the requests of every
 //! operation and the daemon's replies to them, so a test can wait until the daemon has answered.
@@ -66,17 +67,31 @@ impl Relay {
     pub(crate) fn start(dir: &tempfile::TempDir, held: &[&str]) -> Self {
         let relay = dir.path().join("relay");
         std::fs::create_dir_all(&relay).unwrap();
-        let listener = UnixListener::bind(relay.join("rail.sock")).unwrap();
+        Self::listen(relay, dir.path().join("run").join("rail.sock"), held)
+    }
+
+    /// `start`, but listening in `dir`'s `run` directory itself, after the daemon's socket there
+    /// moved aside to `daemon.sock`. The program under test then keeps its usual run directory,
+    /// which also holds the files it hands to the daemon, such as a confirmed split cleanup.
+    pub(crate) fn start_in_run(dir: &tempfile::TempDir, held: &[&str]) -> Self {
+        let run = dir.path().join("run");
+        let daemon = run.join("daemon.sock");
+        std::fs::rename(run.join("rail.sock"), &daemon).unwrap();
+        Self::listen(run, daemon, held)
+    }
+
+    /// Listen at `dir`'s `rail.sock` and pass each connection on to the daemon at `daemon`.
+    fn listen(dir: PathBuf, daemon: PathBuf, held: &[&str]) -> Self {
+        let listener = UnixListener::bind(dir.join("rail.sock")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let state = State {
             held: held.iter().map(|name| (*name).to_string()).collect(),
             ..State::default()
         };
         let shared = Arc::new(Mutex::new(state));
-        let daemon = dir.path().join("run").join("rail.sock");
         let accepting = shared.clone();
         std::thread::spawn(move || accept(&listener, &daemon, &accepting));
-        Self { dir: relay, shared }
+        Self { dir, shared }
     }
 
     /// The run directory to give the program under test.

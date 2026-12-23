@@ -19,6 +19,24 @@ pub(super) async fn palette(terminal: &mut Terminal, command: &str) {
     terminal.keys(b"\r");
 }
 
+/// Opens the palette and types `words`: the first whole draw with the typed line, the palette
+/// still open. The typed line holds the words once, so an entry with them shows them again.
+pub(super) async fn palette_typed(terminal: &mut Terminal, words: &str) -> String {
+    terminal.keys(b":");
+    terminal
+        .wait("command palette opened", |frame| {
+            frame.contains("Command palette")
+        })
+        .await;
+    terminal.keys(words.as_bytes());
+    let typed = format!(":{words}");
+    terminal
+        .wait_for_draw("the palette with the words typed", |frame| {
+            frame.contains(&typed)
+        })
+        .await
+}
+
 pub(super) async fn complete_setup(terminal: &mut Terminal, http: &mut Http) {
     super::open_initial_setup(terminal).await;
     connect_jev(terminal, http).await;
