@@ -271,6 +271,15 @@ impl Terminal {
         self.frame()
     }
 
+    /// Waits until Rail has finished `more` draws after those already in the output. Rail draws
+    /// at least once each tick, so the screen's own timers run meanwhile.
+    pub async fn wait_for_draws(&mut self, label: &str, more: usize) {
+        self.refresh_output();
+        let seen = finished_draws(&String::from_utf8_lossy(&self.output));
+        self.wait_raw(label, |raw| finished_draws(raw) >= seen + more)
+            .await;
+    }
+
     /// A checkpoint from the private editor whose parent is this exact Rail child.
     pub async fn wait_editor_checkpoint(&mut self, checkpoint: &str) {
         let parent = self.rail_pid().expect("owned Rail child").to_string();
@@ -563,6 +572,11 @@ impl Terminal {
         self.finished = reaped && self.owned_processes_gone();
         self.finished
     }
+}
+
+/// The draws in raw output: ratatui ends each one by showing or hiding the cursor.
+fn finished_draws(raw: &str) -> usize {
+    raw.matches("\x1b[?25l").count() + raw.matches("\x1b[?25h").count()
 }
 
 fn marker<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {

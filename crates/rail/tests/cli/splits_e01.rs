@@ -23,6 +23,9 @@ mod journey;
 mod keypress;
 #[path = "splits_setup_repair_pty.rs"]
 mod repair_pty;
+/// The split inbox settings after a change of the accounts made Rail ask for the setup again.
+#[path = "splits_setup_after_ready_pty.rs"]
+mod setup_after_ready;
 #[path = "splits_e02.rs"]
 mod signals;
 /// The palette's Enable entry, chosen after the Ready list landed while the palette was open.
