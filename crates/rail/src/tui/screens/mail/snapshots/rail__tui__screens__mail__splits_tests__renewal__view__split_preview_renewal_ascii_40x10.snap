@@ -1,0 +1,63 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_renewal_view_tests.rs
+expression: combined
+---
+current
+
+[selected] Needs reply
+  Apply to: Always for billing@example.…
+Preview: 4 conversations affected.
+
+Other split choices stay as they are.
+  Cancel
+
+> Move
+Tab: scope/actions   Enter: choose   Es…
+
+updating
+
+[selected] Needs reply
+  Apply to: Always for billing@example.…
+Preview: 4 conversations affected.
+Updating...
+Other split choices stay as they are.
+  Cancel
+Refreshing split choices... Esc returns…
+> Move
+Tab: scope/actions   Enter: choose   Es…
+
+kept
+[selected] Needs reply
+  Apply to: Always for billing@example.…
+Preview: 4 conversations affected.
+Updating...
+Other split choices stay as they are.
+  Cancel
+Refreshing split choices... Esc returns…
+> Move
+Kept: Rail applies this when the update
+shows the same number.
+
+changed
+[selected] Needs reply
+  Apply to: Always for billing@example.…
+Preview: 12 conversations affected.
+
+Other split choices stay as they are.
+  Cancel
+
+> Move
+The number changed. Enter applies the
+new number.
+
+unchosen
+From: Billing
+Find destination
+
+[ ] Needs reply
+  Apply to: This conversation
+Other split choices stay as they are.
+  Cancel
+> Move (unavailable)
+No split chosen. Tab to Find
+destination, then type a name.

@@ -15,6 +15,8 @@ use crate::tui::theme::Theme;
 
 #[path = "split_parent_refresh_failure_tests.rs"]
 mod refresh_failure_tests;
+#[path = "split_parent_renewal_tests.rs"]
+mod renewal_tests;
 
 fn id(n: u8) -> SplitId {
     format!("00000000-0000-4000-8000-{n:012}").parse().unwrap()

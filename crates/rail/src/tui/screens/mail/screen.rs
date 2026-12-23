@@ -52,6 +52,7 @@ impl Screen for MailScreen {
                 self.opened_attachments.expire(self.tick);
                 let mut effects = self.keymap_trial_tick();
                 effects.extend(self.split_tick());
+                effects.extend(self.renew_split_preview());
                 effects
             }
             Msg::Resize(width, height) => {

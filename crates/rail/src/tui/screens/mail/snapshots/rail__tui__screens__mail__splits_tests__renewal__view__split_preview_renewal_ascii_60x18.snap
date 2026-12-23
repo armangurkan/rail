@@ -1,0 +1,96 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_renewal_view_tests.rs
+expression: combined
+---
+current
+Move to split
+From: Billing
+Find destination
+
+[selected] Needs reply
+  Apply to: Always for billing@example.test
+Preview: 4 conversations affected.
+Other split choices stay as they are.
+  Cancel
+
+> Move
+Tab: scope/actions   Enter: choose   Esc: back
+
+
+
+
+
+
+
+updating
+Move to split
+From: Billing
+Find destination
+
+[selected] Needs reply
+  Apply to: Always for billing@example.test
+Preview: 4 conversations affected. Updating...
+Other split choices stay as they are.
+  Cancel
+Refreshing split choices... Esc returns to mail.
+> Move
+Tab: scope/actions   Enter: choose   Esc: back
+
+
+
+
+
+
+
+kept
+Move to split
+From: Billing
+Find destination
+
+[selected] Needs reply
+  Apply to: Always for billing@example.test
+Preview: 4 conversations affected. Updating...
+Other split choices stay as they are.
+  Cancel
+Refreshing split choices... Esc returns to mail.
+> Move
+Kept: Rail applies this when the update shows the same
+number.
+Tab: scope/actions   Enter: choose   Esc: back
+
+
+
+
+
+changed
+Move to split
+From: Billing
+Find destination
+
+[selected] Needs reply
+  Apply to: Always for billing@example.test
+Preview: 12 conversations affected.
+Other split choices stay as they are.
+  Cancel
+
+> Move
+The number changed. Enter applies the new number.
+Tab: scope/actions   Enter: choose   Esc: back
+
+
+
+
+
+
+unchosen
+Move to split
+From: Billing
+Find destination
+
+[ ] Needs reply
+  Apply to: This conversation
+Other split choices stay as they are.
+  Cancel
+> Move (unavailable)
+No split chosen. Tab to Find destination, then type a name.
+Tab: scope/actions   Enter: choose   Esc: back

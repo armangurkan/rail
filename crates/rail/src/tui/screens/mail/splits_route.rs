@@ -25,6 +25,33 @@ pub(crate) struct RouteDraft {
     pub focus: RouteFocus,
     pub remove_only: bool,
     pub preview: Option<(SplitRouteRequest, SplitRoutePreviewResponse)>,
+    pub renewal: Renewal,
+}
+
+/// A route moves at most this many conversations, as the daemon checks.
+pub(crate) const ROUTE_LIMIT: usize = 100;
+
+/// The reason drawn when no destination is chosen; the window leaves it out while the focus is
+/// in Find destination, where the user is choosing it.
+pub(crate) const NO_SPLIT: &str = "No split chosen. Tab to Find destination, then type a name.";
+
+/// What the window keeps while Rail renews a preview that a newer view retired.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Renewal {
+    /// A preview of this choice was asked for, by Enter or by a scope change.
+    pub wanted: bool,
+    /// The last number shown for this choice: drawn as being updated, never applied.
+    pub last: Option<LastPreview>,
+    /// Enter pressed while Rail renewed the preview: the request and the number the user saw.
+    pub wish: Option<(SplitRouteRequest, u64)>,
+    /// The renewal answered another number than the one the user saw at Enter.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LastPreview {
+    pub affected: u64,
+    pub reason: Option<&'static str>,
 }
 
 impl RouteDraft {
@@ -46,7 +73,37 @@ impl RouteDraft {
             focus: RouteFocus::Destination,
             remove_only: false,
             preview: None,
+            renewal: Renewal::default(),
         }
+    }
+
+    /// A newer view retired the preview. Its number stays, drawn as being updated.
+    pub fn retire_preview(&mut self) {
+        if let Some((_, preview)) = self.preview.take() {
+            self.renewal.last = Some(LastPreview {
+                affected: preview.affected_conversations,
+                reason: precedence_notice(&preview.selected_outcomes),
+            });
+        }
+        self.renewal.changed = false;
+    }
+
+    /// A field or the routing choices changed, so nothing of the old preview may stay.
+    pub fn forget_preview(&mut self) {
+        self.preview = None;
+        self.renewal = Renewal::default();
+    }
+
+    /// Takes a current preview and gives back the Enter kept while it was renewed.
+    pub fn accept_preview(
+        &mut self,
+        request: SplitRouteRequest,
+        answer: SplitRoutePreviewResponse,
+    ) -> Option<(SplitRouteRequest, u64)> {
+        self.renewal.last = None;
+        self.renewal.changed = false;
+        self.preview = Some((request, answer));
+        self.renewal.wish.take()
     }
 
     pub fn set_scope(&mut self, scope: SplitScope) -> bool {
@@ -54,7 +111,7 @@ impl RouteDraft {
             return false;
         }
         if self.scope != scope {
-            self.preview = None;
+            self.forget_preview();
         }
         self.scope = scope;
         true
@@ -124,7 +181,7 @@ impl RouteDraft {
             (None, _) => 0,
         };
         self.destination = Some(ids[next]);
-        self.preview = None;
+        self.forget_preview();
     }
 
     pub fn request(&self, snapshot: &SplitListResponse) -> Option<SplitRouteRequest> {
@@ -136,7 +193,7 @@ impl RouteDraft {
         };
         if !snapshot.local_routing_ready()
             || self.threads.is_empty()
-            || self.threads.len() > 100
+            || self.threads.len() > ROUTE_LIMIT
             || self.source.is_some_and(|id| !valid_id(id))
             || self.destination.is_some_and(|id| !valid_id(id))
             || (self.source.is_none() && self.destination.is_none())
@@ -160,6 +217,31 @@ impl RouteDraft {
             expected_rules_revision: snapshot.rules_revision,
             expected_revision: snapshot.revision.clone(),
         })
+    }
+
+    /// Why `request` has nothing to send, in one sentence for the window.
+    pub fn missing(&self, snapshot: &SplitListResponse) -> &'static str {
+        let valid_id = |id| {
+            snapshot
+                .definitions
+                .iter()
+                .any(|split| split.id == id && split.enabled)
+        };
+        if !snapshot.local_routing_ready() {
+            "Sorting is paused. Manage splits shows why."
+        } else if self.threads.len() > ROUTE_LIMIT {
+            "Select at most 100 conversations."
+        } else if self.source.is_some_and(|id| !valid_id(id)) {
+            "The source split is no longer available."
+        } else if !self.remove_only && !self.destination.is_some_and(valid_id) {
+            NO_SPLIT
+        } else if self.scope != SplitScope::Conversation
+            && (self.threads.len() != 1 || self.anchor.is_none())
+        {
+            "A sender or domain rule needs one conversation."
+        } else {
+            "Choose a different split."
+        }
     }
 
     pub fn has_current_preview(

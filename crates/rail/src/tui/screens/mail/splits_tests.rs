@@ -30,6 +30,8 @@ mod link;
 mod readiness;
 #[path = "splits_reconnect_tests.rs"]
 mod reconnect;
+#[path = "splits_renewal_tests.rs"]
+mod renewal;
 mod routing;
 #[path = "splits_teach_tests.rs"]
 mod teach;

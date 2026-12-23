@@ -18,6 +18,8 @@ mod creation;
 mod editor;
 #[path = "splits_keys.rs"]
 mod keys;
+#[path = "splits_renewal.rs"]
+mod renewal;
 mod replies;
 #[path = "splits_route.rs"]
 mod routing;
@@ -34,6 +36,8 @@ mod view;
 pub(crate) use creation::CreationTarget;
 pub(crate) use editor::{Editor, EditorField};
 pub(crate) use keys::ManageAction;
+#[cfg(test)]
+pub(crate) use renewal::PREVIEW_RENEWAL_TICKS;
 pub(super) use replies::valid_outcomes;
 pub(crate) use routing::{RouteDraft, RouteFocus};
 pub(crate) use teach::TeachUndo;
@@ -104,6 +108,8 @@ pub(crate) struct SplitUi {
     refresh: Refresh,
     refresh_failed: bool,
     closed: bool,
+    /// The tick of Rail's last automatic preview renewal.
+    last_renewal: Option<usize>,
 }
 
 impl fmt::Debug for SplitUi {
@@ -139,6 +145,7 @@ impl SplitUi {
             refresh: Refresh::Current,
             refresh_failed: false,
             closed: false,
+            last_renewal: None,
         }
     }
 
@@ -150,7 +157,7 @@ impl SplitUi {
         }
         self.known_view_revision = revision;
         if let Some(route) = &mut self.route {
-            route.preview = None;
+            route.retire_preview();
         }
         UiOutcome {
             refresh: true,
@@ -172,7 +179,7 @@ impl SplitUi {
         self.bulk_connection_lost();
         self.pending = None;
         if let Some(route) = &mut self.route {
-            route.preview = None;
+            route.forget_preview();
         }
         self.refresh = Refresh::Required;
         self.error = Some(if saving_group {
@@ -197,7 +204,7 @@ impl SplitUi {
         {
             self.pending = None;
         }
-        self.invalidate_route_preview();
+        self.forget_route_preview();
         self.refresh = Refresh::Required;
     }
 
@@ -209,11 +216,21 @@ impl SplitUi {
         }
     }
 
+    /// A counter notice retires the preview; Rail renews it from the tick with its number kept.
     pub(super) fn invalidate_route_preview(&mut self) {
         self.pending
             .take_if(|work| matches!(work.command, SplitCommand::Preview(_)));
         if let Some(route) = &mut self.route {
-            route.preview = None;
+            route.retire_preview();
+        }
+    }
+
+    /// The routing choices changed meaning: the user reviews a new preview by hand.
+    fn forget_route_preview(&mut self) {
+        self.pending
+            .take_if(|work| matches!(work.command, SplitCommand::Preview(_)));
+        if let Some(route) = &mut self.route {
+            route.forget_preview();
         }
     }
 
@@ -243,11 +260,14 @@ impl SplitUi {
             || self.snapshot.feature_state != snapshot.feature_state
             || self.snapshot.service_status.pause_reason != snapshot.service_status.pause_reason;
         if routing_changed || !snapshot.local_routing_ready() {
-            self.invalidate_route_preview();
-        } else if let Some(route) = &mut self.route {
-            route
+            self.forget_route_preview();
+        } else if let Some(route) = &mut self.route
+            && route
                 .preview
-                .take_if(|(_, preview)| preview.view_revision.0 < self.known_view_revision.0);
+                .as_ref()
+                .is_some_and(|(_, preview)| preview.view_revision.0 < self.known_view_revision.0)
+        {
+            route.retire_preview();
         }
         if routing_changed {
             self.invalidate_teach();
@@ -440,7 +460,10 @@ impl SplitUi {
     }
 
     pub fn preview_route(&mut self) -> Option<SplitEffect> {
-        let request = self.route.as_ref()?.request(&self.snapshot)?;
+        let route = self.route.as_mut()?;
+        let request = route.request(&self.snapshot)?;
+        // Asked for even when a refresh holds the send: the tick sends it once the list is fresh.
+        route.renewal.wanted = true;
         self.send(SplitCommand::Preview(request))
     }
 

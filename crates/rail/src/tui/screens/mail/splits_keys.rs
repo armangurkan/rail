@@ -60,6 +60,10 @@ impl SplitUi {
             }
             return self.escape();
         }
+        // Rail renews the preview by itself; an Enter meanwhile waits for the renewed number.
+        if self.page == Page::Route && key.code == KeyCode::Enter && self.keep_route_wish() {
+            return UiOutcome::default();
+        }
         if self.page == Page::TeachBulk {
             return self.bulk_key(key);
         }
@@ -181,7 +185,7 @@ impl SplitUi {
                     }
                     route.query.set_keys(self.field_keys);
                     route.destination = None;
-                    route.preview = None;
+                    route.forget_preview();
                 }
             }
             _ => {}
@@ -398,7 +402,7 @@ fn destination_key(
         }
         _ => {
             route.query.handle_key(key);
-            route.preview = None;
+            route.forget_preview();
             let candidates = route.candidates(snapshot);
             if !candidates.iter().any(|id| Some(*id) == route.destination) {
                 route.destination = candidates.first().copied();

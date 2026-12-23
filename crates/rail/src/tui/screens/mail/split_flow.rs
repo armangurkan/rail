@@ -19,6 +19,7 @@ use crate::tui::keys::Action;
 #[path = "split_capture_flow.rs"]
 mod capture;
 mod cleanup;
+mod renewal;
 mod snapshot;
 
 #[cfg(test)]

@@ -79,7 +79,7 @@ so an AI coding agent can help you set it up without ever seeing your secrets.
   include an extra question about the mail. Rail excludes attachments, HTML, raw headers
   and the Bcc field. Sender rules and **Teach me** training run on your computer.
   Before you apply a sender or domain rule, Rail previews how many conversations
-  it affects.
+  it affects, and renews that count by itself when new mail arrives.
   [What leaves your device](docs/security.md#jev-split-inboxes) ·
   [Using split inboxes](docs/reading.md#split-inboxes)
 - **A reader built for threads.** Opens on the newest message with the older ones as cards,

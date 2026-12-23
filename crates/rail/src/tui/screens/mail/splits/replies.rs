@@ -38,6 +38,12 @@ impl SplitUi {
             }
             _ => error_message(error),
         });
+        // A failed preview is shown once; the user asks again with Enter, Rail does not loop.
+        if matches!(command, SplitCommand::Preview(_))
+            && let Some(route) = &mut self.route
+        {
+            route.forget_preview();
+        }
         if error == SplitErrorCode::Conflict {
             if matches!(command, SplitCommand::Put(put) if !put.create)
                 && let Some(editor) = &mut self.editor
@@ -153,6 +159,11 @@ impl SplitUi {
             SplitCommand::TeachRead(_)
             | SplitCommand::TeachApply(_)
             | SplitCommand::TeachFeedback(_) => self.invalidate_teach(),
+            SplitCommand::Preview(_) => {
+                if let Some(route) = &mut self.route {
+                    route.forget_preview();
+                }
+            }
             _ => {}
         }
         self.error = Some(error_message(SplitErrorCode::InvalidResponse));
@@ -279,20 +290,29 @@ impl SplitUi {
         request: SplitRoutePreviewRequest,
         answer: SplitRoutePreviewResponse,
     ) -> UiOutcome {
-        if let Some(route) = &mut self.route
-            && route
-                .request(&self.snapshot)
-                .as_ref()
-                .is_some_and(|current| routing::same_request(current, &request))
-            && answer.revision == request.expected_revision
-            && answer.rules_revision == request.expected_rules_revision
-            && answer.view_revision.0 >= self.known_view_revision.0
-            && valid_outcomes(&request, &answer.selected_outcomes)
-        {
-            self.known_view_revision = answer.view_revision;
-            route.preview = Some((request, answer));
+        let Some(route) = &mut self.route else {
+            return UiOutcome::default();
+        };
+        let asked = route
+            .request(&self.snapshot)
+            .as_ref()
+            .is_some_and(|current| routing::same_request(current, &request));
+        // A changed field made the answer moot. A newer view retired it; the tick renews it.
+        if !asked || answer.view_revision.0 < self.known_view_revision.0 {
+            return UiOutcome::default();
         }
-        UiOutcome::default()
+        if answer.revision != request.expected_revision
+            || answer.rules_revision != request.expected_rules_revision
+            || !valid_outcomes(&request, &answer.selected_outcomes)
+        {
+            // The answer describes other choices than the request: show it once, renew nothing.
+            route.forget_preview();
+            self.error = Some(error_message(SplitErrorCode::InvalidResponse));
+            return UiOutcome::default();
+        }
+        self.known_view_revision = answer.view_revision;
+        let wish = route.accept_preview(request, answer);
+        self.answer_wish(wish)
     }
 
     pub(in crate::tui::screens::mail) fn observe_revisions(

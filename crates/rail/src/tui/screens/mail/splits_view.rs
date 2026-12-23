@@ -15,6 +15,8 @@ mod bulk;
 mod manage;
 #[path = "splits_teach_modal.rs"]
 mod modal;
+#[path = "splits_view/renewal.rs"]
+mod renewal;
 #[path = "splits_view_rows.rs"]
 mod rows;
 #[path = "splits_teach_view.rs"]
@@ -26,6 +28,7 @@ const MODAL_WIDTH: u16 = 92;
 const MODAL_HEIGHT: u16 = 36;
 const COMPACT_COLUMNS: u16 = 60;
 const COMPACT_ROWS: u16 = 18;
+const REFRESHING: &str = "Refreshing split choices... Esc returns to mail.";
 
 pub(in crate::tui::screens::mail) fn draw_opening_bulk(
     frame: &mut Frame,
@@ -128,11 +131,7 @@ impl SplitUi {
             plain(rows, "Return to mail, then open", theme.muted);
             plain(rows, "Manage splits to try again.", theme.muted);
         } else if self.refresh.blocks(self.page == Page::Editor) {
-            plain(
-                rows,
-                "Refreshing split choices... Esc returns to mail.",
-                theme.muted,
-            );
+            plain(rows, REFRESHING, theme.muted);
         }
     }
 
@@ -414,19 +413,13 @@ impl SplitUi {
                 .is_some_and(|current| routing::same_request(current, request))
                 && route.has_current_preview(request, self.known_view_revision)
             {
-                wrapped(
-                    rows,
-                    &format!(
-                        "Preview: {} conversations affected.",
-                        preview.affected_conversations
-                    ),
-                    width,
-                    theme.text,
-                );
+                renewal::current_rows(rows, preview.affected_conversations, width, theme);
                 if let Some(reason) = routing::precedence_notice(&preview.selected_outcomes) {
                     wrapped(rows, reason, width, theme.muted);
                 }
             }
+        } else if let Some(last) = self.route_updating() {
+            renewal::updating_rows(rows, last, width, theme);
         } else if route.scope != SplitScope::Conversation {
             plain(
                 rows,
@@ -455,26 +448,16 @@ impl SplitUi {
             icons,
         );
         // Keep readiness beside Submit in the compact focus-following viewport.
-        self.readiness_rows(rows, theme);
+        self.route_readiness_rows(rows, theme);
         control(
             rows,
-            if self.route_needs_preview() {
-                "Preview"
-            } else if route.remove_only {
-                "Remove"
-            } else if route.source.is_some() {
-                "Move"
-            } else {
-                "Add"
-            },
+            self.route_label(),
             route.focus == RouteFocus::Submit,
-            !self.closed
-                && self.pending.is_none()
-                && self.refresh == Refresh::Current
-                && route.request(&self.snapshot).is_some(),
+            self.route_usable(),
             theme,
             icons,
         );
+        self.route_status_rows(rows, width, theme);
         plain(
             rows,
             "Tab: scope/actions   Enter: choose   Esc: back",

@@ -257,10 +257,26 @@ place, and your explicit choice always takes precedence.
 | **Retry split evaluation** | Retries eligible classification work after a failure. |
 
 Before applying a sender or domain rule, review the affected conversation count.
-If Rail refreshes the list, wait for **Move** or **Remove** to become available.
-A delayed notification for a routing revision you already previewed keeps
-the count. Changes to routing or sorting status can require a fresh **Preview**
-before you confirm.
+When new mail or a sorting answer changes the split view, Rail asks for the
+preview again by itself, at most once every 2 seconds. Until the new count
+arrives, the old count stays in its place with **Updating...** after it. A
+delayed notification for a routing revision you already previewed keeps the
+count.
+
+If you press `Enter` on **Move**, **Add** or **Remove** while the count updates,
+Rail keeps that key and shows **Kept:**. Rail applies the rule only if the new
+count is the same as the count you saw. If the count is different, Rail shows
+the new count and the line **The number changed. Enter applies the new number.**
+Press `Enter` again to apply it. A change of a field, `Esc` or an error cancels
+a kept `Enter`.
+
+A change of the split definitions or of your routing rules, or a pause or resume
+of sorting, requires a fresh **Preview** before you confirm. If a preview fails,
+Rail shows the error once and does not repeat it. Press `Enter` on **Preview**
+to ask again. When the main control is unavailable, the line next to it says
+why, for example that no split is chosen yet, that Rail is refreshing the split
+choices or working on the last request, that sorting is paused, or that more
+than 100 conversations are selected.
 
 Conversation rules take precedence over sender rules, followed by exact-domain
 rules, then automatic matching. These choices affect Rail's views. Your
