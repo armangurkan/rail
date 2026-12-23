@@ -274,9 +274,9 @@ mod terminal {
     /// line in place.
     const NAMES_IT_LUNCH: &str = "sed -i 's/^Title:.*/Title: Lunch/' \"$1\"\n";
     /// What `n` says before `calendar.list` has answered.
-    const STILL_READING: &str = "Rail is still reading your calendars";
+    pub(super) const STILL_READING: &str = "Rail is still reading your calendars";
     /// How many times `n` is pressed while the calendars are read, and the pause after each.
-    const TRIES: usize = 5;
+    pub(super) const TRIES: usize = 5;
     const PAUSE: Duration = Duration::from_millis(500);
     /// The editor script's name in the test's directory.
     const EDITOR: &str = "editor.sh";
@@ -299,7 +299,7 @@ fi
     const AFTER_GRACE: Duration = Duration::from_secs(10);
     const POLL: Duration = Duration::from_millis(200);
 
-    fn review_box(rows: &[String]) -> bool {
+    pub(super) fn review_box(rows: &[String]) -> bool {
         shows(rows, "Title: Lunch") && shows(rows, "y save")
     }
 
@@ -326,6 +326,16 @@ fi
         server: &wiremock::MockServer,
         editor: &Path,
     ) -> Running {
+        spawn_in(dir, server, editor, "UTC")
+    }
+
+    /// As `spawn_rail`, in the time zone `zone`, an IANA name, in place of UTC.
+    pub(super) fn spawn_in(
+        dir: &tempfile::TempDir,
+        server: &wiremock::MockServer,
+        editor: &Path,
+        zone: &str,
+    ) -> Running {
         let command = format!(
             "stty cols {COLS} rows {ROWS}; exec '{}'",
             env!("CARGO_BIN_EXE_rail")
@@ -333,7 +343,7 @@ fi
         let visual = format!("/bin/sh {}", shell_words::quote(&editor.to_string_lossy()));
         let mut script = Command::new("script");
         rail_env(&mut script, dir)
-            .env("TZ", "UTC")
+            .env("TZ", zone)
             .env("VISUAL", visual)
             .env("RAIL_TEST_GMAIL_URL", format!("{}{API}/", server.uri()))
             .env(

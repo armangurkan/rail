@@ -112,8 +112,61 @@ pub(super) async fn google(events: Vec<Value>) -> MockServer {
     server
 }
 
+/// A calendar list entry: the calendar `id`, named `summary`, which the account owns.
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(super) fn owned(id: &str, summary: &str) -> Value {
+    json!({
+        "kind": "calendar#calendarListEntry", "id": id, "summary": summary,
+        "accessRole": "owner", "primary": true, "selected": true, "timeZone": ZONE,
+    })
+}
+
+/// Requests that carry the access token `sync::store_tokens_for` stored for `address`.
+#[cfg(all(target_os = "linux", debug_assertions))]
+fn token_of(address: &str) -> wiremock::matchers::HeaderExactMatcher {
+    let bearer = format!("Bearer {}", super::sync::access_token(address));
+    wiremock::matchers::header("authorization", bearer.as_str())
+}
+
+/// Google's calendar list for the account at `address` alone: `entries`. Not mounted yet, so a
+/// caller can rank it over a list mounted before.
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(super) fn list_for(address: &str, entries: Vec<Value>) -> Mock {
+    let list = json!({"kind": "calendar#calendarList", "items": entries});
+    Mock::given(method("GET"))
+        .and(path("/calendar/v3/users/me/calendarList"))
+        .and(token_of(address))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+}
+
+/// Google's events in the calendar `id` for the account at `address` alone: `events`. Not
+/// mounted yet.
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(super) fn events_for(address: &str, id: &str, events: Vec<Value>) -> Mock {
+    let body = json!({"kind": "calendar#events", "timeZone": ZONE, "items": events});
+    Mock::given(method("GET"))
+        .and(path(format!("/calendar/v3/calendars/{id}/events")))
+        .and(token_of(address))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+}
+
+/// On `server`, the account at `address` alone has one calendar of its own, `id` named
+/// `summary`, holding `events`; another account's token gets none of it.
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(super) async fn own_calendar(
+    server: &MockServer,
+    address: &str,
+    (id, summary): (&str, &str),
+    events: Vec<Value>,
+) {
+    list_for(address, vec![owned(id, summary)])
+        .mount(server)
+        .await;
+    events_for(address, id, events).mount(server).await;
+}
+
 /// `rail` for `dir` in Los Angeles, its daemon's Gmail and Google Calendar on `server`.
-fn rail_at(dir: &tempfile::TempDir, server: &MockServer) -> Command {
+pub(super) fn rail_at(dir: &tempfile::TempDir, server: &MockServer) -> Command {
     let mut cmd = rail_cmd(dir);
     cmd.env("TZ", ZONE)
         .env("RAIL_TEST_GMAIL_URL", format!("{}{API}/", server.uri()))

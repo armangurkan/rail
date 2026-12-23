@@ -5,7 +5,8 @@
 //! is refused in Rail's words before any event file is written. `delete` names the event and
 //! its calendar and asks, and a yes queues the deletion: the calendar gets a `DELETE`. Ctrl-C or
 //! Ctrl-\ at a question, or a kill signal or hangup at any time, deletes the event file and
-//! exits 130; Ctrl-C in the editor is the editor's.
+//! exits 130; Ctrl-C in the editor is the editor's. A new event whose calendar left the store
+//! while the editor was open is refused, and nothing is queued (`gone`).
 
 use std::io::Write as _;
 use std::process::{ChildStdin, Command, Stdio};
@@ -48,7 +49,19 @@ impl InTerminal {
         args: &[&str],
         tail: &str,
     ) -> Self {
-        let script = dir.path().join(SCRIPT);
+        Self::with_script(dir, server, (SCRIPT, editor), args, tail)
+    }
+
+    /// As `with_tail`, with the editor's text written to the script named first in `dir`: two
+    /// terminals at once each run their own.
+    fn with_script(
+        dir: &tempfile::TempDir,
+        server: &MockServer,
+        (script, editor): (&str, &str),
+        args: &[&str],
+        tail: &str,
+    ) -> Self {
+        let script = dir.path().join(script);
         std::fs::write(&script, editor).unwrap();
         let words: Vec<_> = args.iter().map(|arg| shell_words::quote(arg)).collect();
         let rail = env!("CARGO_BIN_EXE_rail");
@@ -358,3 +371,8 @@ async fn delete_with_its_output_in_a_file_is_refused() {
     let deleted = requests.iter().any(|r| r.method.as_str() == "DELETE");
     assert!(!deleted, "{printed:?}");
 }
+
+/// A new event's calendar gone while its editor is open: `rail calendar new` with `InTerminal`'s
+/// starter, and `n` on the calendar screen.
+#[path = "calendar_new_gone.rs"]
+mod gone;

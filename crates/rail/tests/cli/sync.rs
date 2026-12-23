@@ -19,11 +19,17 @@ pub(super) fn store_tokens(dir: &tempfile::TempDir) {
     store_tokens_for(dir, "me@example.com");
 }
 
+/// The access token `store_tokens_for` stores for `address`: each address has its own, so a
+/// mock can tell the accounts apart by the `Authorization` header.
+pub(super) fn access_token(address: &str) -> String {
+    format!("test-access-{address}")
+}
+
 /// Tokens for `address` that stay fresh, beside any stored for other addresses.
 pub(super) fn store_tokens_for(dir: &tempfile::TempDir, address: &str) {
     use rail_core::auth::{FileSecretStore, SecretStore, TokenSet};
     let tokens = TokenSet {
-        access_token: "test-access".into(),
+        access_token: access_token(address),
         refresh_token: "test-refresh".into(),
         expires_at: 4_102_444_800,
     };

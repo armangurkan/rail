@@ -28,10 +28,10 @@ use super::{StopsDaemon, WORK_FILE_BACKEND, bounded, rail_cmd, rail_env, stdout_
 /// What the editor script prints when the file it opens holds the text a `n` kept.
 const KEPT_SEEN: &str = "QA_KEPT_TEXT_SEEN";
 /// A second Gmail account with its calendar on, synced from the same mock as work.
-const HOME: &str = "\n[[accounts]]\nname = \"home\"\nkind = \"gmail\"\n\
+pub(super) const HOME: &str = "\n[[accounts]]\nname = \"home\"\nkind = \"gmail\"\n\
                     address = \"home@example.com\"\nclient_id = \"cid\"\nclient_secret = \"sec\"\n\
                     calendar = true\n";
-const HOME_ADDRESS: &str = "home@example.com";
+pub(super) const HOME_ADDRESS: &str = "home@example.com";
 /// The event whose note work keeps, as each account's agenda and the screen name it.
 const KEPT_EVENT: &str = "Budget sync";
 /// How long both accounts' first calendar passes may take, under load.
