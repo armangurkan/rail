@@ -301,6 +301,56 @@ fn split_renewal_never_applies_a_number_the_user_has_not_seen() {
     assert!(!drawn(&ui).contains(CHANGED), "the Enter it asked for came");
 }
 
+/// The renewal answered 5 after the user saw 4, and the list is read once more.
+fn second_number(ui: &mut SplitUi) {
+    due(ui);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    assert!(ui.finish(ticket, Ok(answer(2, 5))).effect.is_none());
+    ui.refresh_view();
+    let frame = drawn(ui);
+    assert!(
+        frame.contains("Preview: 5 conversations affected."),
+        "{frame}"
+    );
+}
+
+#[test]
+fn split_renewal_an_enter_is_kept_for_the_number_on_the_screen() {
+    let mut ui = sender_route();
+    second_number(&mut ui);
+    assert!(enter(&mut ui).is_none());
+    assert!(drawn(&ui).contains(KEPT), "{}", drawn(&ui));
+    retire(&mut ui, 3);
+    fresh(&mut ui, 3);
+    let ticket = preview_ticket(ui.renew_preview(PREVIEW_RENEWAL_TICKS));
+    assert!(
+        ui.finish(ticket, Ok(answer(3, 4))).effect.is_none(),
+        "the user pressed Enter at 5, not at 4"
+    );
+    assert!(!wished(&ui));
+    assert!(drawn(&ui).contains(CHANGED), "{}", drawn(&ui));
+}
+
+#[test]
+fn split_renewal_an_enter_during_a_list_read_applies_when_the_number_stays() {
+    let mut ui = sender_route();
+    second_number(&mut ui);
+    assert!(enter(&mut ui).is_none());
+    fresh(&mut ui, 2);
+    route_request(ui.renew_preview(1));
+    assert!(!wished(&ui));
+}
+
+#[test]
+fn split_renewal_an_enter_is_not_kept_while_the_window_shows_no_number() {
+    let mut ui = sender_route();
+    second_number(&mut ui);
+    ui.observe_revisions(SplitViewRevision(3), RulesRevision(1));
+    assert!(!drawn(&ui).contains("Preview:"), "{}", drawn(&ui));
+    assert!(enter(&mut ui).is_none());
+    assert!(!wished(&ui));
+}
+
 #[test]
 fn split_renewal_a_newer_view_retires_the_changed_note_with_the_number() {
     let mut ui = sender_route();

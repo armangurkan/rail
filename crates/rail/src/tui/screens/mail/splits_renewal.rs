@@ -79,22 +79,35 @@ impl SplitUi {
         outcome
     }
 
+    /// The number that the window shows for this request: of a current preview, or of the last
+    /// one while Rail renews it.
+    fn number_shown(&self, request: &SplitRouteRequest) -> Option<u64> {
+        let route = self.route.as_ref()?;
+        match &route.preview {
+            Some((_, preview)) => route
+                .has_current_preview(request, self.known_view_revision)
+                .then_some(preview.affected_conversations),
+            None => route.renewal.last.map(|last| last.affected),
+        }
+    }
+
     /// Keeps Enter on the main control as a wish for this request and the number shown.
     pub(super) fn keep_route_wish(&mut self) -> bool {
         if !self.route_takes_wish() {
             return false;
         }
-        let Some(route) = self.route.as_mut() else {
+        let request = self
+            .route
+            .as_ref()
+            .filter(|route| route.focus == RouteFocus::Submit)
+            .and_then(|route| route.request(&self.snapshot));
+        let Some(request) = request else {
             return false;
         };
-        let (Some(request), Some(last)) = (route.request(&self.snapshot), route.renewal.last)
-        else {
+        let (Some(seen), Some(route)) = (self.number_shown(&request), self.route.as_mut()) else {
             return false;
         };
-        if route.focus != RouteFocus::Submit {
-            return false;
-        }
-        route.renewal.wish.get_or_insert((request, last.affected));
+        route.renewal.wish.get_or_insert((request, seen));
         true
     }
 
