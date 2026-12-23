@@ -1,11 +1,11 @@
 //! SVG and `MathML` inside HTML mail, read as browsers read them. An element's namespace
 //! follows from where it opens, not from its name: inside SVG or `MathML` a start tag opens an
 //! element of that namespace, which follows none of the HTML rules for its name and which
-//! `/>` ends, unless it is one of the HTML start tags that break out (`BREAKS_OUT`), or the
+//! `/>` ends, unless it is one of the HTML start tags that break out (`always_breaks_out`), or the
 //! innermost element is an integration point, which holds HTML elements (`Point`).
 
 use super::super::{decode_value, lookup_attribute, self_closing};
-use super::{HIDDEN, Layout, Scope};
+use super::{Layout, Scope, is_hidden};
 
 /// The namespace an element opens in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,57 +78,59 @@ impl Point {
 
 /// The start tags that cannot stand in SVG or `MathML`: each closes the SVG and `MathML` elements
 /// up to an HTML element or an integration point holding HTML, and opens as HTML there.
-const BREAKS_OUT: &[&[u8]] = &[
-    b"b",
-    b"big",
-    b"blockquote",
-    b"body",
-    b"br",
-    b"center",
-    b"code",
-    b"dd",
-    b"div",
-    b"dl",
-    b"dt",
-    b"em",
-    b"embed",
-    b"h1",
-    b"h2",
-    b"h3",
-    b"h4",
-    b"h5",
-    b"h6",
-    b"head",
-    b"hr",
-    b"i",
-    b"img",
-    b"li",
-    b"listing",
-    b"menu",
-    b"meta",
-    b"nobr",
-    b"ol",
-    b"p",
-    b"pre",
-    b"ruby",
-    b"s",
-    b"small",
-    b"span",
-    b"strong",
-    b"strike",
-    b"sub",
-    b"sup",
-    b"table",
-    b"tt",
-    b"u",
-    b"ul",
-    b"var",
-];
+fn always_breaks_out(tag: &[u8]) -> bool {
+    matches!(
+        tag,
+        b"b" | b"big"
+            | b"blockquote"
+            | b"body"
+            | b"br"
+            | b"center"
+            | b"code"
+            | b"dd"
+            | b"div"
+            | b"dl"
+            | b"dt"
+            | b"em"
+            | b"embed"
+            | b"h1"
+            | b"h2"
+            | b"h3"
+            | b"h4"
+            | b"h5"
+            | b"h6"
+            | b"head"
+            | b"hr"
+            | b"i"
+            | b"img"
+            | b"li"
+            | b"listing"
+            | b"menu"
+            | b"meta"
+            | b"nobr"
+            | b"ol"
+            | b"p"
+            | b"pre"
+            | b"ruby"
+            | b"s"
+            | b"small"
+            | b"span"
+            | b"strong"
+            | b"strike"
+            | b"sub"
+            | b"sup"
+            | b"table"
+            | b"tt"
+            | b"u"
+            | b"ul"
+            | b"var"
+    )
+}
 
 /// Whether a start tag `tag` with attributes `attrs` breaks out of SVG or `MathML`: one of
-/// `BREAKS_OUT`, or a `font` with a color, face or size.
+/// `always_breaks_out`, or a `font` with a color, face or size.
 fn breaks_out(tag: &[u8], attrs: &[u8]) -> bool {
-    BREAKS_OUT.contains(&tag)
+    always_breaks_out(tag)
         || (tag == b"font"
             && [b"color".as_slice(), b"face", b"size"]
                 .iter()
@@ -160,7 +162,7 @@ impl Layout {
             return false;
         }
         // The scan drops what a hidden element holds, its end tag too, so none opens.
-        if !self_closing(attrs) && !HIDDEN.contains(&tag) {
+        if !self_closing(attrs) && !is_hidden(tag) {
             self.open(tag, attrs, namespace);
         }
         true
@@ -169,12 +171,11 @@ impl Layout {
     /// Close the SVG and `MathML` elements up to an HTML element or an integration point
     /// holding HTML.
     fn break_out(&mut self) {
-        while let Some(top) = self.scopes.len().checked_sub(1)
-            && self.scopes[top].namespace != Namespace::Html
-            && !self.scopes[top].point.holds_html()
-        {
-            self.truncate(top);
-        }
+        let kept = self
+            .scopes
+            .iter()
+            .rposition(|scope| scope.namespace == Namespace::Html || scope.point.holds_html());
+        self.truncate(kept.map_or(0, |at| at + 1));
     }
 
     /// An end tag `tag` while the innermost element is SVG or `MathML`: whether it closed the

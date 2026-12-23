@@ -60,7 +60,7 @@ pub use styled::{Run, Style, Styled, html_styled};
 use crate::config::is_format_char;
 use crate::provider::links::{Numbering, Rendered};
 use attribute::{attribute, attribute_pairs, lookup_attribute, self_closing};
-use raw::RAW_TEXT;
+use raw::is_raw_text;
 use reference::{decode_reference, decode_value, encode_invisible};
 
 /// Bytes one tag (or `<!...>` declaration) may span before Rail treats it as closed.
@@ -70,49 +70,67 @@ const NAME_BYTES: usize = 10;
 /// Consecutive line breaks kept.
 const MAX_NEWLINES: usize = 2;
 
-const BLOCK: &[&[u8]] = &[
-    b"p",
-    b"div",
-    b"br",
-    b"li",
-    b"tr",
-    b"h1",
-    b"h2",
-    b"h3",
-    b"h4",
-    b"h5",
-    b"h6",
-    b"blockquote",
-    b"pre",
-    b"table",
-    b"ul",
-    b"ol",
-    b"dl",
-    b"dt",
-    b"dd",
-    b"hr",
-    b"section",
-    b"article",
-    b"header",
-    b"footer",
-];
-const CELL: &[&[u8]] = &[b"td", b"th"];
-const STRONG: &[&[u8]] = &[b"b", b"strong", b"h1", b"h2", b"h3", b"h4", b"h5", b"h6"];
-const EMPHASIS: &[&[u8]] = &[b"i", b"em"];
-const QUOTE: &[&[u8]] = &[b"blockquote"];
+// Each kind of element below is a `match` on the name, not a list: a debug build, which runs
+// the tests, compares a name with a list entry by entry, and with a `match` byte by byte.
+fn breaks_line(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"p" | b"div"
+            | b"br"
+            | b"li"
+            | b"tr"
+            | b"h1"
+            | b"h2"
+            | b"h3"
+            | b"h4"
+            | b"h5"
+            | b"h6"
+            | b"blockquote"
+            | b"pre"
+            | b"table"
+            | b"ul"
+            | b"ol"
+            | b"dl"
+            | b"dt"
+            | b"dd"
+            | b"hr"
+            | b"section"
+            | b"article"
+            | b"header"
+            | b"footer"
+    )
+}
+fn is_cell(name: &[u8]) -> bool {
+    matches!(name, b"td" | b"th")
+}
+fn is_strong(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"b" | b"strong" | b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6"
+    )
+}
+fn is_emphasis(name: &[u8]) -> bool {
+    matches!(name, b"i" | b"em")
+}
+fn is_quote(name: &[u8]) -> bool {
+    matches!(name, b"blockquote")
+}
 /// Elements whose content is dropped up to their own end tag: a browser reads it as text and
 /// draws none of it.
-const HIDDEN: &[&[u8]] = &[
-    b"script",
-    b"style",
-    b"head",
-    b"title",
-    b"template",
-    b"noscript",
-    b"iframe",
-    b"noembed",
-    b"noframes",
-];
+fn is_hidden(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"script"
+            | b"style"
+            | b"head"
+            | b"title"
+            | b"template"
+            | b"noscript"
+            | b"iframe"
+            | b"noembed"
+            | b"noframes"
+    )
+}
 /// What one scan wrote: the text, its links, and, for a styled scan, where each run starts and
 /// where each image stood in the text.
 struct Scanned {
@@ -208,10 +226,6 @@ impl Name {
     fn get(&self) -> Option<&[u8]> {
         (!self.long).then(|| &self.bytes[..self.len])
     }
-
-    fn is_in(&self, list: &[&[u8]]) -> bool {
-        self.get().is_some_and(|name| list.contains(&name))
-    }
 }
 
 /// Open tags of each style, saturating: stray end tags stop at zero.
@@ -223,16 +237,13 @@ struct Counts {
 }
 
 impl Counts {
-    /// Count the start or end tag `name`.
-    fn tag(&mut self, name: &Name, closing: bool) {
-        let count = if name.is_in(STRONG) {
-            &mut self.strong
-        } else if name.is_in(EMPHASIS) {
-            &mut self.emphasis
-        } else if name.is_in(QUOTE) {
-            &mut self.quote
-        } else {
-            return;
+    /// Count the start or end tag named `tag` (`Name::get`).
+    fn tag(&mut self, tag: Option<&[u8]>, closing: bool) {
+        let count = match tag {
+            Some(tag) if is_strong(tag) => &mut self.strong,
+            Some(tag) if is_emphasis(tag) => &mut self.emphasis,
+            Some(tag) if is_quote(tag) => &mut self.quote,
+            _ => return,
         };
         *count = if closing {
             count.saturating_sub(1)
@@ -444,27 +455,24 @@ impl Scanner<'_> {
 
     /// What starts with `<` at `at`: a comment, a declaration, a tag, or a plain `<`.
     fn markup(&mut self, at: usize) -> usize {
-        let rest = &self.bytes[at..];
-        if rest.starts_with(b"<!--") {
-            return find(self.bytes, at + 2, b"-->").map_or(self.bytes.len(), |e| e + 3);
+        if let Some(end) = self.declaration(at) {
+            return end;
         }
-        if rest.starts_with(b"<!") || rest.starts_with(b"<?") {
-            return self.tag_end(at + 2, at);
-        }
-        let closing = rest.get(1) == Some(&b'/');
+        let closing = matches!(&self.bytes[at..], [_, b'/', ..]);
         let name_at = at + 1 + usize::from(closing);
         if !self.bytes.get(name_at).is_some_and(u8::is_ascii_alphabetic) {
             return self.lone_angle(at);
         }
         let (name, after_name) = self.name(name_at, at);
         let end = self.tag_end(after_name, at);
-        if !closing && name.get() == Some(b"img".as_slice()) {
+        let tag = name.get();
+        if !closing && matches!(tag, Some(b"img")) {
             // An `img` holds nothing, but it breaks out of SVG and MathML before it stands.
             self.layout_tag(&name, false, after_name, end);
             self.image(after_name, end);
             return end;
         }
-        if name.get() == Some(b"a".as_slice()) {
+        if matches!(tag, Some(b"a")) {
             if closing {
                 self.close_link();
             } else {
@@ -476,20 +484,32 @@ impl Scanner<'_> {
         if !closing {
             self.layout_tag(&name, false, after_name, end);
         }
-        self.counts.tag(&name, closing);
-        if name.is_in(BLOCK) {
+        self.counts.tag(tag, closing);
+        if tag.is_some_and(breaks_line) {
             self.newline();
-        } else if name.is_in(CELL) {
+        } else if tag.is_some_and(is_cell) {
             self.space = true;
         }
         if closing {
             self.layout_tag(&name, true, after_name, end);
         }
-        match name.get() {
+        match tag {
             Some(b"head") if !closing => self.skip_head(end),
-            Some(hidden) if !closing && HIDDEN.contains(&hidden) => self.skip_hidden(end, hidden),
-            Some(raw) if !closing && RAW_TEXT.contains(&raw) => self.raw_text(raw, end),
+            Some(hidden) if !closing && is_hidden(hidden) => self.skip_hidden(end, hidden),
+            Some(raw) if !closing && is_raw_text(raw) => self.raw_text(raw, end),
             _ => end,
+        }
+    }
+
+    /// The end of the comment or the `<!...>` or `<?...>` declaration that starts at `at`, or
+    /// `None` when a tag or a plain `<` starts there.
+    fn declaration(&self, at: usize) -> Option<usize> {
+        match &self.bytes[at..] {
+            [b'<', b'!', b'-', b'-', ..] => {
+                Some(find(self.bytes, at + 2, b"-->").map_or(self.bytes.len(), |e| e + 3))
+            }
+            [b'<', b'!' | b'?', ..] => Some(self.tag_end(at + 2, at)),
+            _ => None,
         }
     }
 
@@ -545,11 +565,11 @@ impl Scanner<'_> {
         let mut quote: Option<u8> = None;
         let mut after_equals = false;
         let start_at = at.min(limit);
-        for (index, &b) in self.bytes[..limit].iter().enumerate().skip(start_at) {
+        for (offset, &b) in self.bytes[start_at..limit].iter().enumerate() {
             match quote {
                 Some(q) if b == q => quote = None,
                 Some(_) => {}
-                None if b == b'>' => return index + 1,
+                None if b == b'>' => return start_at + offset + 1,
                 None if b == b'=' => after_equals = true,
                 None if (b == b'"' || b == b'\'') && after_equals => quote = Some(b),
                 None if is_space(b) => {}

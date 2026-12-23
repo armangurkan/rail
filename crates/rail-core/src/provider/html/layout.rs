@@ -13,10 +13,10 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher, RandomState};
 
-use super::{HIDDEN, Image, NAME_BYTES, Style, paint, self_closing};
+use super::{Image, NAME_BYTES, Style, is_hidden, paint, self_closing};
 use elements::{
-    BARRIERS, ENDED_BY_OPTION, FORMATTING, HEADINGS, IMPLIED_ENDS, VOID, implied_ends,
-    reopens_formatting,
+    BARRIERS, ENDED_BY_OPTION, HEADINGS, IMPLIED_ENDS, implied_ends, is_formatting, is_heading,
+    is_void, reopens_formatting,
 };
 use foreign::{Namespace, Point};
 use formatting::Entry;
@@ -185,10 +185,13 @@ fn barriers(
     index: usize,
 ) -> [Option<usize>; BARRIERS.len()] {
     let mut barriers = parent.map_or([None; BARRIERS.len()], |s| s.barriers);
+    if kind.0 != Namespace::Html && kind.1 == Point::None {
+        return barriers;
+    }
     for (barrier, at) in BARRIERS.iter().zip(&mut barriers) {
         let holds = match kind {
             (Namespace::Html, _) => (barrier.holds)(tag),
-            (_, point) => barrier.foreign && point != Point::None,
+            _ => barrier.foreign,
         };
         if holds {
             *at = Some(index);
@@ -220,9 +223,12 @@ impl Layout {
     /// the scan froze hidden or `html` or `body` hides. A part of a table opened here does not
     /// go where a browser moves text, so it inherits none of that.
     fn inherited(&self) -> Style {
-        let style = self.scopes.last().map_or(Style::PLAIN, |s| s.style);
+        let style = match self.scopes.last() {
+            Some(scope) => scope.style,
+            None => Style::PLAIN,
+        };
         Style {
-            hidden: style.hidden || self.frozen == Some(true) || self.hides_all(),
+            hidden: style.hidden || matches!(self.frozen, Some(true)) || self.hides_all(),
             ..style
         }
     }
@@ -257,8 +263,8 @@ impl Layout {
         }
         // As in browsers, `/>` ends no HTML element, but it ends an `svg` or `math`.
         let opens = !(closing
-            || HIDDEN.contains(&tag)
-            || VOID.contains(&tag)
+            || is_hidden(tag)
+            || is_void(tag)
             || (matches!(tag, b"svg" | b"math") && self_closing(attrs)));
         if self.frozen.is_some() {
             if opens && declared(attrs, Namespace::Html).2 {
@@ -313,14 +319,11 @@ impl Layout {
     fn end(&mut self, tag: &[u8]) {
         if tag == b"form" {
             self.end_form();
-        } else if HEADINGS.contains(&tag) {
+        } else if is_heading(tag) {
             self.pop_matching(HEADINGS, tag, false);
-        } else if FORMATTING.contains(&tag) {
+        } else if is_formatting(tag) {
             self.end_formatting(tag);
-        } else if !HIDDEN.contains(&tag)
-            && !VOID.contains(&tag)
-            && !matches!(tag, b"body" | b"html")
-        {
+        } else if !is_hidden(tag) && !is_void(tag) && !matches!(tag, b"body" | b"html") {
             // As in browsers, `</body>` and `</html>` close nothing: what follows them stays
             // inside every element left open.
             self.pop_matching(&[tag], tag, false);
@@ -511,6 +514,7 @@ impl Layout {
                 None => self.innermost.remove(removed.key.bytes()),
             };
         }
+        let named_below = self.named_below(at);
         let moved = |index: usize| if index > at { index - 1 } else { index };
         for (index, scope) in self.scopes.iter_mut().enumerate().skip(at) {
             scope.below = if scope.below == Some(at) {
@@ -536,7 +540,8 @@ impl Layout {
             } else {
                 &mut self.innermost_foreign
             };
-            if let Some(innermost) = names.get_mut(scope.key.bytes())
+            if !named_below[index - at]
+                && let Some(innermost) = names.get_mut(scope.key.bytes())
                 && *innermost == index + 1
             {
                 *innermost = index;
@@ -545,6 +550,20 @@ impl Layout {
         if at < self.leading {
             self.leading -= 1;
         }
+    }
+
+    /// For each scope from `at` up, once the scope at `at` has left the stack, whether a scope
+    /// above it names it as `below`: then it is not the innermost of its name, which is all a
+    /// map holds, so `remove` looks it up in none.
+    fn named_below(&self, at: usize) -> Vec<bool> {
+        let mut named = vec![false; self.scopes.len() - at];
+        // Their `below` still counts the scope that left, which stood at `at`.
+        for below in self.scopes[at..].iter().filter_map(|scope| scope.below) {
+            if below > at {
+                named[below - 1 - at] = true;
+            }
+        }
+        named
     }
 
     /// The innermost scope of each name, of HTML elements when `is_html`, else of SVG and
@@ -573,6 +592,10 @@ impl Layout {
             if scope.marker {
                 self.clear_to_marker();
             }
+            // The scope below of the same name closes too, and hands the name on in its turn.
+            if scope.below.is_some_and(|below| below >= len) {
+                continue;
+            }
             let names = self.names_mut(scope.namespace == Namespace::Html);
             match scope.below {
                 Some(below) => names.insert(scope.key, below),
@@ -590,7 +613,7 @@ impl Layout {
                 for (names, target) in implied_ends(tag, self.quirks) {
                     self.pop_matching(names, target, true);
                 }
-                if HEADINGS.contains(&tag) {
+                if is_heading(tag) {
                     self.pop_top(HEADINGS);
                 }
             }

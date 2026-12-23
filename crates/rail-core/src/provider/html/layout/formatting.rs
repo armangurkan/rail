@@ -1,4 +1,4 @@
-//! The formatting elements (`a`, `b`, `font`, `i` and the rest of `FORMATTING`) as a browser
+//! The formatting elements (`a`, `b`, `font`, `i` and the rest `is_formatting` names) as a browser
 //! keeps them, in its list of active formatting elements: a formatting end tag misnested across
 //! a block runs the adoption agency, which ends the element outside the block and leaves the
 //! block open; an element a block closed implicitly opens again before the text after it; a
@@ -22,9 +22,9 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 
 use super::super::attribute_pairs;
-use super::elements::{FORMATTING, is_special, is_table_part};
+use super::elements::{is_formatting, is_special, is_table_part};
 use super::foreign::{Namespace, Point};
-use super::{Declared, Layout, Scope};
+use super::{Declared, Key, Layout, Scope};
 
 /// Identical formatting elements a section of the list keeps, as in browsers: a fourth drops
 /// the earliest of the three.
@@ -55,9 +55,9 @@ pub(super) enum Entry {
     Element(Element),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Element {
-    tag: &'static [u8],
+    tag: Key,
     declared: Declared,
     /// Its name and attributes, as `ark` sums them.
     ark: u64,
@@ -135,7 +135,7 @@ impl Layout {
         for (index, entry) in self.entries.iter().enumerate().rev() {
             match entry {
                 Entry::Marker => return None,
-                Entry::Element(element) if element.tag == tag => return Some(index),
+                Entry::Element(element) if element.tag.bytes() == tag => return Some(index),
                 Entry::Element(_) => {}
             }
         }
@@ -237,23 +237,23 @@ impl Layout {
     /// innermost scope, in the last section of the list. As in browsers, it drops the earliest
     /// of three identical ones; past `MAX_SECTION` it drops the earliest of all.
     pub(super) fn add_formatting(&mut self, tag: &[u8], attrs: &[u8]) {
-        let Some(&tag) = FORMATTING.iter().find(|&&name| name == tag) else {
+        if !is_formatting(tag) {
             return;
-        };
+        }
         let at = self.scopes.len() - 1;
         let element = Element {
-            tag,
+            tag: Key::new(tag),
             declared: self.scopes[at].declared,
             ark: ark(&self.ark_keys, tag, attrs),
             at: Some(at),
         };
         let section = self.section();
-        let held = |entry: &Entry| match entry {
-            Entry::Element(held) => Some((held.tag, held.ark)),
-            Entry::Marker => None,
+        let is_identical = |entry: &Entry| match entry {
+            Entry::Element(held) => held.tag.bytes() == tag && held.ark == element.ark,
+            Entry::Marker => false,
         };
-        let mut identical = (section..self.entries.len())
-            .filter(|&index| held(&self.entries[index]) == Some((tag, element.ark)));
+        let mut identical =
+            (section..self.entries.len()).filter(|&index| is_identical(&self.entries[index]));
         let earliest = identical.next();
         let count = usize::from(earliest.is_some()) + identical.count();
         if let Some(earliest) = earliest.filter(|_| count >= IDENTICAL) {
@@ -274,7 +274,9 @@ impl Layout {
     /// formatting elements a block closed, unless the innermost element is SVG or `MathML` that
     /// reads no HTML (`reopen_formatting`).
     pub(in super::super) fn reconstruct(&mut self, offset: usize) {
-        if !self.has_closed_formatting()
+        // Once frozen, nothing opens again and the text keeps the visibility last noted.
+        if self.frozen.is_some()
+            || !self.has_closed_formatting()
             || self
                 .scopes
                 .last()
@@ -348,11 +350,11 @@ impl Layout {
             return;
         }
         for index in first..self.entries.len() {
-            let Entry::Element(element) = self.entries[index] else {
+            let Entry::Element(element) = &self.entries[index] else {
                 continue;
             };
-            let visibility = (None, None, element.declared.2);
-            if !self.open_declared(element.tag, visibility, (Namespace::Html, Point::None)) {
+            let (tag, visibility) = (element.tag.clone(), (None, None, element.declared.2));
+            if !self.open_declared(tag.bytes(), visibility, (Namespace::Html, Point::None)) {
                 return;
             }
             self.link(index);
@@ -442,14 +444,17 @@ impl Layout {
         };
         let mut in_list = vec![None; self.scopes.len() - fe];
         for entry in &self.entries[section..] {
-            if let Entry::Element(element) = *entry {
+            if let Entry::Element(element) = entry {
                 let id = plan.elements.len();
                 let above = element.at.filter(|&open| open >= fe);
                 if let Some(slot) = above.and_then(|open| in_list.get_mut(open - fe)) {
                     *slot = Some(id);
                 }
                 let at = element.at.filter(|_| above.is_none());
-                plan.elements.push(Element { at, ..element });
+                plan.elements.push(Element {
+                    at,
+                    ..element.clone()
+                });
                 plan.order.push(id);
             }
         }
@@ -502,7 +507,7 @@ impl Layout {
         let mut index_of = vec![None; plan.elements.len()];
         for (offset, &id) in plan.order.iter().enumerate() {
             index_of[id] = Some(section + offset);
-            self.entries.push(Entry::Element(plan.elements[id]));
+            self.entries.push(Entry::Element(plan.elements[id].clone()));
         }
         for (key, declared, kind, form_pointer, id) in recipes {
             if !self.open_declared(key.bytes(), declared, kind) {
@@ -553,7 +558,7 @@ impl Plan {
         let position = self.order.iter().position(|&kept| kept == place)?;
         let position = position + usize::from(bookmark.is_some());
         let copy = self.elements.len();
-        self.elements.push(self.elements[id]);
+        self.elements.push(self.elements[id].clone());
         self.order.insert(position, copy);
         self.order.retain(|&kept| kept != id);
         Some(copy)

@@ -30,6 +30,6 @@ impl Root {
 
     /// Whether the element hides, and with it all of the mail.
     pub(super) fn hides(&self) -> bool {
-        self.hidden || self.style == Some(true)
+        self.hidden || matches!(self.style, Some(true))
     }
 }

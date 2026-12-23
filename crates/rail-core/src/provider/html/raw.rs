@@ -5,7 +5,9 @@
 use super::{Scanner, is_space};
 
 /// Elements whose content is text up to their own end tag; `plaintext` has none.
-pub(super) const RAW_TEXT: &[&[u8]] = &[b"xmp", b"textarea", b"plaintext"];
+pub(super) fn is_raw_text(name: &[u8]) -> bool {
+    matches!(name, b"xmp" | b"textarea" | b"plaintext")
+}
 
 impl Scanner<'_> {
     /// The content of raw text element `name`, whose start tag ends at `end`, written as text;

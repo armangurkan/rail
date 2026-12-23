@@ -1,73 +1,81 @@
 //! The HTML elements the layout scan treats specially: which are void, which end an open
-//! paragraph or sibling, and which bound the search for an element to close.
+//! paragraph or sibling, and which bound the search for an element to close. A kind that is only
+//! tested is a `match` on the name, as in `html.rs`; names that a search looks up one by one stay
+//! lists.
 
 /// Elements that hold nothing. Besides today's void elements, the ones browsers still parse as
 /// void (`basefont`, `bgsound`, `frame`, `keygen`), and `image`, which a browser reads as `img`.
-pub(super) const VOID: &[&[u8]] = &[
-    b"area",
-    b"base",
-    b"basefont",
-    b"bgsound",
-    b"br",
-    b"col",
-    b"embed",
-    b"frame",
-    b"hr",
-    b"image",
-    b"img",
-    b"input",
-    b"keygen",
-    b"link",
-    b"meta",
-    b"param",
-    b"source",
-    b"track",
-    b"wbr",
-];
+pub(super) fn is_void(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"area"
+            | b"base"
+            | b"basefont"
+            | b"bgsound"
+            | b"br"
+            | b"col"
+            | b"embed"
+            | b"frame"
+            | b"hr"
+            | b"image"
+            | b"img"
+            | b"input"
+            | b"keygen"
+            | b"link"
+            | b"meta"
+            | b"param"
+            | b"source"
+            | b"track"
+            | b"wbr"
+    )
+}
 /// The start tags which, as in browsers, close an open paragraph before inheriting presentation.
-pub(super) const ENDS_PARAGRAPH: &[&[u8]] = &[
-    b"address",
-    b"article",
-    b"aside",
-    b"blockquote",
-    b"center",
-    b"dd",
-    b"details",
-    b"dialog",
-    b"dir",
-    b"div",
-    b"dl",
-    b"dt",
-    b"fieldset",
-    b"figcaption",
-    b"figure",
-    b"footer",
-    b"form",
-    b"h1",
-    b"h2",
-    b"h3",
-    b"h4",
-    b"h5",
-    b"h6",
-    b"header",
-    b"hgroup",
-    b"hr",
-    b"li",
-    b"listing",
-    b"main",
-    b"menu",
-    b"nav",
-    b"ol",
-    b"p",
-    b"plaintext",
-    b"pre",
-    b"search",
-    b"section",
-    b"summary",
-    b"table",
-    b"ul",
-    b"xmp",
-];
+pub(super) fn ends_paragraph(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"address"
+            | b"article"
+            | b"aside"
+            | b"blockquote"
+            | b"center"
+            | b"dd"
+            | b"details"
+            | b"dialog"
+            | b"dir"
+            | b"div"
+            | b"dl"
+            | b"dt"
+            | b"fieldset"
+            | b"figcaption"
+            | b"figure"
+            | b"footer"
+            | b"form"
+            | b"h1"
+            | b"h2"
+            | b"h3"
+            | b"h4"
+            | b"h5"
+            | b"h6"
+            | b"header"
+            | b"hgroup"
+            | b"hr"
+            | b"li"
+            | b"listing"
+            | b"main"
+            | b"menu"
+            | b"nav"
+            | b"ol"
+            | b"p"
+            | b"plaintext"
+            | b"pre"
+            | b"search"
+            | b"section"
+            | b"summary"
+            | b"table"
+            | b"ul"
+            | b"xmp"
+    )
+}
 
 /// Open elements that stop the search for one to close, and the searches each one stops: an
 /// implied or stray end tag inside a cell, list, select or other scope boundary cannot close
@@ -88,71 +96,90 @@ pub(super) struct Barrier {
 /// past, the table parts a table bounds already, body and html, which a browser never opens
 /// twice, and caption, which it never opens outside a table. An end tag for an item, term or
 /// description still closes through them, as in browsers.
-pub(super) const ITEM_STOPS: &[&[u8]] = &[
-    b"applet",
-    b"article",
-    b"aside",
-    b"blockquote",
-    b"button",
-    b"center",
-    b"dd",
-    b"details",
-    b"dir",
-    b"dl",
-    b"dt",
-    b"fieldset",
-    b"figcaption",
-    b"figure",
-    b"footer",
-    b"form",
-    b"h1",
-    b"h2",
-    b"h3",
-    b"h4",
-    b"h5",
-    b"h6",
-    b"header",
-    b"hgroup",
-    b"iframe",
-    b"li",
-    b"listing",
-    b"main",
-    b"marquee",
-    b"menu",
-    b"nav",
-    b"noembed",
-    b"noframes",
-    b"object",
-    b"ol",
-    b"plaintext",
-    b"pre",
-    b"search",
-    b"section",
-    b"select",
-    b"summary",
-    b"textarea",
-    b"ul",
-    b"xmp",
-];
+pub(super) fn is_item_stop(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"applet"
+            | b"article"
+            | b"aside"
+            | b"blockquote"
+            | b"button"
+            | b"center"
+            | b"dd"
+            | b"details"
+            | b"dir"
+            | b"dl"
+            | b"dt"
+            | b"fieldset"
+            | b"figcaption"
+            | b"figure"
+            | b"footer"
+            | b"form"
+            | b"h1"
+            | b"h2"
+            | b"h3"
+            | b"h4"
+            | b"h5"
+            | b"h6"
+            | b"header"
+            | b"hgroup"
+            | b"iframe"
+            | b"li"
+            | b"listing"
+            | b"main"
+            | b"marquee"
+            | b"menu"
+            | b"nav"
+            | b"noembed"
+            | b"noframes"
+            | b"object"
+            | b"ol"
+            | b"plaintext"
+            | b"pre"
+            | b"search"
+            | b"section"
+            | b"select"
+            | b"summary"
+            | b"textarea"
+            | b"ul"
+            | b"xmp"
+    )
+}
 
 /// The formatting elements, which a browser keeps in its list of active formatting elements and
 /// whose end tag it runs through the adoption agency (`formatting`): it ends the element even
 /// past a special element left open, which stays open outside it, so no barrier but a scope's
 /// bound stops the search for one.
-pub(super) const FORMATTING: &[&[u8]] = &[
-    b"a", b"b", b"big", b"code", b"em", b"font", b"i", b"nobr", b"s", b"small", b"strike",
-    b"strong", b"tt", b"u",
-];
+pub(super) fn is_formatting(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"a" | b"b"
+            | b"big"
+            | b"code"
+            | b"em"
+            | b"font"
+            | b"i"
+            | b"nobr"
+            | b"s"
+            | b"small"
+            | b"strike"
+            | b"strong"
+            | b"tt"
+            | b"u"
+    )
+}
 
 /// The names neither special here nor formatting whose end tag has a rule of its own in the HTML
 /// standard, so a block left open does not stop it: a caption's and a column group's, which
 /// only their table bounds, and a dialog's, which closes like a block's.
-pub(super) const OWN_END_RULE: &[&[u8]] = &[b"caption", b"colgroup", b"dialog"];
+pub(super) fn has_own_end_rule(name: &[u8]) -> bool {
+    matches!(name, b"caption" | b"colgroup" | b"dialog")
+}
 
 /// Whether an element named `name` is one of the HTML special elements that can hold text
-/// here (see `ITEM_STOPS`).
+/// here (see `is_item_stop`).
 pub(super) fn is_special(name: &[u8]) -> bool {
-    ITEM_STOPS.contains(&name) || matches!(name, b"address" | b"div" | b"p") || is_table_part(name)
+    is_item_stop(name) || matches!(name, b"address" | b"div" | b"p") || is_table_part(name)
 }
 
 /// Whether `target` is part of a table's structure, which only the table bounds.
@@ -171,7 +198,7 @@ pub(super) const BARRIERS: [Barrier; 9] = [
         foreign: false,
     },
     // A `ul` or `ol` bounds the search for a list item to close. As in browsers, a `menu`
-    // bounds only the search a list item start tag makes (`ITEM_STOPS`), not an end tag's.
+    // bounds only the search a list item start tag makes (`is_item_stop`), not an end tag's.
     Barrier {
         holds: |name| matches!(name, b"ul" | b"ol"),
         stops: |target| target == b"li",
@@ -179,7 +206,7 @@ pub(super) const BARRIERS: [Barrier; 9] = [
         foreign: false,
     },
     Barrier {
-        holds: |name| ITEM_STOPS.contains(&name),
+        holds: is_item_stop,
         stops: |target| matches!(target, b"li" | b"dt" | b"dd"),
         ends: false,
         foreign: true,
@@ -221,9 +248,7 @@ pub(super) const BARRIERS: [Barrier; 9] = [
     // implied end's target is special or formatting.
     Barrier {
         holds: is_special,
-        stops: |target| {
-            !is_special(target) && !FORMATTING.contains(&target) && !OWN_END_RULE.contains(&target)
-        },
+        stops: |target| !is_special(target) && !is_formatting(target) && !has_own_end_rule(target),
         ends: true,
         foreign: true,
     },
@@ -254,6 +279,12 @@ pub(super) const ENDED_BY_OPTION: &[&[u8]] = &[
 /// tag ends the innermost of any level.
 pub(super) const HEADINGS: &[&[u8]] = &[b"h1", b"h2", b"h3", b"h4", b"h5", b"h6"];
 
+/// Whether `tag` is one of `HEADINGS`, a list for the searches that look for each of its names.
+/// Change the two together.
+pub(super) fn is_heading(tag: &[u8]) -> bool {
+    matches!(tag, [b'h', b'1'..=b'6'])
+}
+
 /// The searches a start tag `tag` makes for the elements it ends implicitly, an open paragraph
 /// and then an open sibling (a button ends an open button): the names each looks for, and the
 /// target barriers judge it by. In `quirks` mode a table does not end a paragraph.
@@ -261,9 +292,9 @@ pub(super) fn implied_ends(
     tag: &[u8],
     quirks: bool,
 ) -> impl Iterator<Item = (&'static [&'static [u8]], &[u8])> {
-    let ends_paragraph = ENDS_PARAGRAPH.contains(&tag) && !(quirks && tag == b"table");
+    let closes_paragraph = ends_paragraph(tag) && !(quirks && tag == b"table");
     let paragraph: Option<(&'static [&'static [u8]], &[u8])> =
-        ends_paragraph.then_some((&[b"p"], b"p"));
+        closes_paragraph.then_some((&[b"p"], b"p"));
     let siblings: &'static [&'static [u8]] = match tag {
         b"td" | b"th" => &[b"td", b"th"],
         b"tr" => &[b"tr"],
@@ -277,51 +308,54 @@ pub(super) fn implied_ends(
     paragraph.into_iter().chain(siblings)
 }
 
-/// The start tags besides a block's (`ENDS_PARAGRAPH`) before which a browser opens no
+/// The start tags besides a block's (`ends_paragraph`) before which a browser opens no
 /// formatting element again (`reopens_formatting`): those it reads by the head's rules or drops,
 /// a table part's, a text area's and other raw text elements', and those of ruby annotations,
 /// sources and tracks.
-const KEEPS_FORMATTING_CLOSED: &[&[u8]] = &[
-    b"base",
-    b"basefont",
-    b"bgsound",
-    b"body",
-    b"caption",
-    b"col",
-    b"colgroup",
-    b"frame",
-    b"frameset",
-    b"head",
-    b"html",
-    b"iframe",
-    b"link",
-    b"meta",
-    b"noembed",
-    b"noframes",
-    b"noscript",
-    b"param",
-    b"rb",
-    b"rp",
-    b"rt",
-    b"rtc",
-    b"script",
-    b"source",
-    b"style",
-    b"tbody",
-    b"td",
-    b"template",
-    b"textarea",
-    b"tfoot",
-    b"th",
-    b"thead",
-    b"title",
-    b"tr",
-    b"track",
-];
+fn keeps_formatting_closed(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"base"
+            | b"basefont"
+            | b"bgsound"
+            | b"body"
+            | b"caption"
+            | b"col"
+            | b"colgroup"
+            | b"frame"
+            | b"frameset"
+            | b"head"
+            | b"html"
+            | b"iframe"
+            | b"link"
+            | b"meta"
+            | b"noembed"
+            | b"noframes"
+            | b"noscript"
+            | b"param"
+            | b"rb"
+            | b"rp"
+            | b"rt"
+            | b"rtc"
+            | b"script"
+            | b"source"
+            | b"style"
+            | b"tbody"
+            | b"td"
+            | b"template"
+            | b"textarea"
+            | b"tfoot"
+            | b"th"
+            | b"thead"
+            | b"title"
+            | b"tr"
+            | b"track"
+    )
+}
 
 /// Whether, as in browsers, a start tag `tag` first opens again the formatting elements a block
-/// closed: any but a block's, a heading's, a list item's and those of `KEEPS_FORMATTING_CLOSED`.
+/// closed: any but a block's, a heading's, a list item's and those of `keeps_formatting_closed`.
 /// An `xmp` ends a paragraph and still reopens them.
 pub(super) fn reopens_formatting(tag: &[u8]) -> bool {
-    tag == b"xmp" || !(ENDS_PARAGRAPH.contains(&tag) || KEEPS_FORMATTING_CLOSED.contains(&tag))
+    tag == b"xmp" || !(ends_paragraph(tag) || keeps_formatting_closed(tag))
 }
