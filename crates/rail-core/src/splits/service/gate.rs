@@ -4,6 +4,8 @@
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
+#[cfg(test)]
+use super::Command;
 use super::{Actor, OpError, SplitService, SplitWrite, SplitWriteOutcome};
 
 /// Counts how often the gate has closed. No request of an older epoch starts, and the actor
@@ -67,6 +69,24 @@ impl Actor {
             tokio::select! {
                 biased;
                 result = &mut job => return result,
+                _ = self.closing.changed() => self.withdraw(),
+            }
+        }
+    }
+
+    /// The test latches. The actor waits there as it waits for a store job.
+    #[cfg(test)]
+    pub(super) async fn hold_before(&mut self, command: &Command) {
+        let latch = match command {
+            Command::Wake(_) => self.pass.clone(),
+            Command::Reconcile(_) => self.index.clone(),
+            _ => return,
+        };
+        let mut held = std::pin::pin!(latch.wait());
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut held => return,
                 _ = self.closing.changed() => self.withdraw(),
             }
         }

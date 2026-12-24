@@ -330,7 +330,14 @@ async fn readable_config(ctx: &DaemonContext) -> Result<(Config, ConfigRevision)
 async fn active_config(
     ctx: &DaemonContext,
 ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Config, ConfigRevision), OpError> {
-    ctx.splits.reconcile(ctx).await?;
+    let applied = ctx.splits.reconcile(ctx).await;
+    if applied.as_ref().is_err_and(snapshot_conflict) {
+        // A save has overtaken these settings. Apply the newest ones after it, once.
+        drop(ctx.splits.editing.lock().await);
+        ctx.splits.reconcile(ctx).await?;
+    } else {
+        applied?;
+    }
     let edit = ctx.splits.editing.lock().await;
     let (config, revision) = read_config(ctx).await?;
     if !config.split_inboxes.enabled || ctx.splits.inactive_reason(ctx, &config).await?.is_some() {
@@ -653,10 +660,11 @@ pub(crate) async fn mutation_state(ctx: &DaemonContext) -> SplitApplyState {
         let state = repository::dispatch_status(store.conn(), now)?;
         Ok(if state.runtime.revision == revision {
             apply_state(&state, pause)
-        } else if state.pause.is_some() || pause == Some(SplitPauseReason::CredentialUnavailable) {
-            // The change waits for its index, and no index brings back a key.
+        } else if state.pause.is_some() {
+            // Jev refused the key. The store keeps that, and no index takes it back.
             SplitApplyState::RepairRequired
         } else {
+            // A key that was missing can be there again: the index of this change looks for it.
             SplitApplyState::SavedPendingReconcile
         })
     })

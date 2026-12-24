@@ -112,6 +112,8 @@ impl BeginGate {
 #[cfg(any(test, feature = "test-gates"))]
 #[derive(Default)]
 pub struct SaveGate {
+    /// How many came to the gate, also while it is not armed.
+    pub arrivals: std::sync::atomic::AtomicUsize,
     pub armed: std::sync::atomic::AtomicBool,
     pub reached: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
@@ -120,6 +122,8 @@ pub struct SaveGate {
 #[cfg(any(test, feature = "test-gates"))]
 impl SaveGate {
     pub(crate) async fn pass(&self) {
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        self.arrivals.fetch_add(1, ordering);
         if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
             self.reached.notify_one();
             self.release.notified().await;

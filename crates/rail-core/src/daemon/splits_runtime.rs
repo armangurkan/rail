@@ -61,6 +61,8 @@ struct Prepared {
 }
 
 pub(crate) struct SplitRuntime {
+    /// Taken before `editing`, and only by `reconcile`.
+    reconciling: tokio::sync::Mutex<()>,
     pub(crate) editing: tokio::sync::Mutex<()>,
     teaching: tokio::sync::Mutex<()>,
     running: tokio::sync::Mutex<Option<Running>>,
@@ -84,11 +86,14 @@ pub(crate) struct SplitRuntime {
     pub(super) before_settings_lock: super::context::SaveGate,
     #[cfg(test)]
     pub(super) before_bulk_read_return: super::context::SaveGate,
+    #[cfg(test)]
+    pub(super) before_key_read: super::context::SaveGate,
 }
 
 impl SplitRuntime {
     pub(crate) fn new(evaluator: EvaluatorFactory, clock: Arc<dyn ServiceClock>) -> Self {
         Self {
+            reconciling: tokio::sync::Mutex::new(()),
             editing: tokio::sync::Mutex::new(()),
             teaching: tokio::sync::Mutex::new(()),
             running: tokio::sync::Mutex::new(None),
@@ -112,6 +117,8 @@ impl SplitRuntime {
             before_settings_lock: super::context::SaveGate::default(),
             #[cfg(test)]
             before_bulk_read_return: super::context::SaveGate::default(),
+            #[cfg(test)]
+            before_key_read: super::context::SaveGate::default(),
         }
     }
 
@@ -126,16 +133,10 @@ impl SplitRuntime {
         running.as_ref().expect("the actor runs").writer.clone()
     }
 
-    /// Keep the running actor busy with one pass until the returned sender drops.
     #[cfg(test)]
-    pub(super) async fn hold_the_worker(&self) -> tokio::sync::oneshot::Sender<()> {
+    pub(super) async fn actor(&self) -> SplitService {
         let running = self.running.lock().await;
-        let service = running.as_ref().expect("the actor runs").service.clone();
-        drop(running);
-        let (busy, go_on) = service.pause_before_pass();
-        service.notify();
-        busy.await.expect("the actor starts a pass");
-        go_on
+        running.as_ref().expect("the actor runs").service.clone()
     }
 
     pub(super) fn control_epoch(&self) -> u64 {
@@ -232,14 +233,6 @@ impl SplitRuntime {
         }));
     }
 
-    pub(crate) async fn reconcile(self: &Arc<Self>, ctx: &DaemonContext) -> Result<(), OpError> {
-        let Some(prepared) = self.prepare(ctx).await? else {
-            return Ok(());
-        };
-        let _edit = self.editing.lock().await;
-        self.begin(ctx, prepared).await
-    }
-
     /// Hold back a suspension of the actor until an admitted correction is written.
     pub(crate) async fn teach_permit(
         &self,
@@ -303,7 +296,12 @@ impl SplitRuntime {
             return Ok(None);
         }
         let snapshot = snapshot(&writer, &config, revision).await?;
-        let (key, pause) = load_key(ctx, &config).await;
+        let key = async {
+            #[cfg(test)]
+            self.before_key_read.pass().await;
+            load_key(ctx, &config).await
+        };
+        let (key, pause) = self.unless_superseded(epoch, key).await?;
         Ok(Some(Prepared {
             service,
             snapshot,
@@ -392,14 +390,16 @@ impl SplitRuntime {
             .collect();
         let epoch = self.next_epoch();
         prepared.service.close_gate().await?;
-        let work = prepared
+        let started = prepared
             .service
             .start_reconcile_paused(prepared.snapshot, prepared.key)
-            .await?;
+            .await;
+        // Checked before the answer of the actor, which refuses overtaken settings itself.
         if self.control_epoch() != epoch {
             prepared.service.close_gate().await?;
             return Err(superseded());
         }
+        let work = started?;
         *lock(&self.pause) = prepared.pause;
         *lock(&self.hosted_accounts) = accounts;
         let runtime = self.clone();

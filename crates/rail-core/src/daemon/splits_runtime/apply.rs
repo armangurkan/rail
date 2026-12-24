@@ -2,9 +2,34 @@
 
 use std::sync::Arc;
 
-use super::{ConfigRevision, DaemonContext, Ordering, SplitRuntime, lock};
+use super::{ConfigRevision, DaemonContext, OpError, Ordering, SplitRuntime, lock, superseded};
 
 impl SplitRuntime {
+    /// Apply the configuration file, one version at a time. A caller that waited here finds the
+    /// settings applied and reads no key: a keychain can ask the user at each read.
+    pub(crate) async fn reconcile(self: &Arc<Self>, ctx: &DaemonContext) -> Result<(), OpError> {
+        let _one_at_a_time = self.reconciling.lock().await;
+        let Some(prepared) = self.prepare(ctx).await? else {
+            return Ok(());
+        };
+        let _edit = self.editing.lock().await;
+        self.begin(ctx, prepared).await
+    }
+
+    /// Give up work for settings that newer ones have replaced. The newer ones wait for its
+    /// end, and a question of the keychain can stay open for minutes.
+    pub(super) async fn unless_superseded<T>(
+        &self,
+        epoch: u64,
+        work: impl Future<Output = T>,
+    ) -> Result<T, OpError> {
+        tokio::select! {
+            biased;
+            () = self.epoch_changed(epoch) => Err(superseded()),
+            done = work => Ok(done),
+        }
+    }
+
     /// Apply the configuration file in a task of its own. The store or the keychain can take
     /// long, and the settings are already in the file.
     pub(crate) fn apply_saved(ctx: &Arc<DaemonContext>) {

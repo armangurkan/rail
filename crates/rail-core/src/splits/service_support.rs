@@ -91,6 +91,8 @@ pub struct SplitService {
     pub(super) admission: Arc<AdmissionLatch>,
     #[cfg(test)]
     pub(super) pass: Arc<AdmissionLatch>,
+    #[cfg(test)]
+    pub(super) index: Arc<AdmissionLatch>,
 }
 
 impl SplitService {
@@ -110,6 +112,8 @@ impl SplitService {
             admission: Arc::default(),
             #[cfg(test)]
             pass: Arc::default(),
+            #[cfg(test)]
+            index: Arc::default(),
         }
     }
 
@@ -129,6 +133,12 @@ impl SplitService {
     #[cfg(test)]
     pub(crate) fn pause_before_pass(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         self.pass.arm(0)
+    }
+
+    /// Hold the actor before it begins its next index, as a busy store holds it.
+    #[cfg(test)]
+    pub(crate) fn pause_before_index(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.index.arm(0)
     }
 
     /// Test fixtures inject an evaluator and explicitly authorize their synthetic snapshot.

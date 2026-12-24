@@ -83,6 +83,8 @@ pub fn spawn_service(
         admission: service.admission.clone(),
         #[cfg(test)]
         pass: service.pass.clone(),
+        #[cfg(test)]
+        index: service.index.clone(),
     };
     let task = tokio::spawn(actor.run());
     (
@@ -180,6 +182,8 @@ struct Actor {
     admission: Arc<support::AdmissionLatch>,
     #[cfg(test)]
     pass: Arc<support::AdmissionLatch>,
+    #[cfg(test)]
+    index: Arc<support::AdmissionLatch>,
 }
 
 impl Actor {
@@ -239,6 +243,8 @@ impl Actor {
     }
 
     async fn command(&mut self, command: Command) -> bool {
+        #[cfg(test)]
+        self.hold_before(&command).await;
         match command {
             Command::Reconcile(start) => self.begin(*start).await,
             Command::Continue(epoch) => {
@@ -278,8 +284,6 @@ impl Actor {
     }
 
     async fn wake(&mut self, reply: Option<Reply<()>>) {
-        #[cfg(test)]
-        self.pass.wait().await;
         if self.rebuild.is_some() {
             self.refresh_undo_wake().await;
             if let Some(reply) = reply {

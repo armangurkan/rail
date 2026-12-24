@@ -9,6 +9,9 @@ use crate::ops::op::Operation;
 use crate::ops::{OpError, SavedSearchPutRequest};
 use crate::splits::{RuleDecision, SplitDefinition, SplitScope, ThreadRef, hosted_consent};
 
+#[path = "split_overtaken_settings_tests.rs"]
+mod overtaken_settings;
+
 /// The store or the read is held during the whole wait, so this limit only bounds a failing run.
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -77,6 +80,15 @@ impl Session {
     async fn hold_the_store(&self) -> std::sync::mpsc::Sender<()> {
         let writer = self.daemon.runtime.store_writer().await;
         writer.hold_the_store().await
+    }
+
+    /// Keep the split worker on one pass until the returned sender drops.
+    async fn hold_the_worker(&self) -> tokio::sync::oneshot::Sender<()> {
+        let worker = self.daemon.runtime.actor().await;
+        let (busy, go_on) = worker.pause_before_pass();
+        worker.notify();
+        busy.await.expect("the worker starts a pass");
+        go_on
     }
 
     /// File all mail of the sender of `arrival` in the split.
@@ -159,17 +171,26 @@ impl Session {
         gate.release.notify_one();
     }
 
-    fn remove_the_key(&self) {
+    fn key_store(&self) -> (FileJevKeyStore, CredentialRef) {
         let setup = self.file().split_inboxes.setup.unwrap();
-        FileJevKeyStore::new(&self.paths.data_dir)
-            .delete(&setup.credential_ref)
-            .unwrap();
+        let store = FileJevKeyStore::new(&self.paths.data_dir);
+        (store, setup.credential_ref)
     }
 
-    async fn wait_for_pause(&self, reason: SplitPauseReason) {
+    fn remove_the_key(&self) {
+        let (store, key) = self.key_store();
+        store.delete(&key).unwrap();
+    }
+
+    fn put_the_key_back(&self) {
+        let (store, key) = self.key_store();
+        let secret = JevApiKey::new("local-fixture-key").unwrap();
+        store.put(&key, &secret).unwrap();
+    }
+
+    async fn wait_for_pause(&self, paused: Option<SplitPauseReason>) {
         tokio::time::timeout(LIMIT, async {
             let request = SplitListRequest::default();
-            let paused = Some(reason);
             while self
                 .client
                 .call::<op::SplitList>(&request)
@@ -243,7 +264,7 @@ async fn a_saved_search_answers_while_the_store_is_busy() {
 #[tokio::test]
 async fn a_move_of_a_sender_answers_while_the_worker_is_busy() {
     let s = Session::start().await;
-    let busy = s.daemon.runtime.hold_the_worker().await;
+    let busy = s.hold_the_worker().await;
 
     let moved = answer::<op::SplitRoute>(&s.client, &s.sender_move(), "a move").await;
 
@@ -256,7 +277,7 @@ async fn a_move_of_a_sender_answers_while_the_worker_is_busy() {
 async fn a_reset_of_a_sender_answers_while_the_worker_is_busy() {
     let s = Session::start().await;
     let moved = answer::<op::SplitRoute>(&s.client, &s.sender_move(), "a move").await;
-    let busy = s.daemon.runtime.hold_the_worker().await;
+    let busy = s.hold_the_worker().await;
 
     let reset = SplitRulesResetRequest {
         thread: s.thread("arrival"),
@@ -275,7 +296,7 @@ async fn a_reset_of_a_sender_answers_while_the_worker_is_busy() {
 #[tokio::test]
 async fn a_retry_answers_while_the_worker_is_busy() {
     let s = Session::start().await;
-    let busy = s.daemon.runtime.hold_the_worker().await;
+    let busy = s.hold_the_worker().await;
 
     let retry = SplitRetryRequest { thread: None };
     answer::<op::SplitRetry>(&s.client, &retry, "a retry").await;
@@ -359,13 +380,16 @@ async fn a_split_edit_tells_at_once_that_a_refused_key_needs_a_repair() {
     s.daemon.stop().await;
 }
 
+/// Only the index of the saved settings reads the key again. Until then nobody knows if the key
+/// is still missing, for example after the user has unlocked the keychain.
 #[tokio::test]
-async fn a_split_edit_tells_at_once_that_the_key_is_missing() {
+async fn a_split_edit_asks_for_no_repair_before_rail_has_looked_for_the_key_again() {
     let s = Session::start().await;
     s.remove_the_key();
     let first = answer::<op::SplitPut>(&s.client, &s.new_split(), "a split edit").await;
-    s.wait_for_pause(SplitPauseReason::CredentialUnavailable)
+    s.wait_for_pause(Some(SplitPauseReason::CredentialUnavailable))
         .await;
+    s.put_the_key_back();
     let job = s.hold_the_store().await;
     let mut second = s.new_split();
     second.definition.name = "Receipts".into();
@@ -373,8 +397,9 @@ async fn a_split_edit_tells_at_once_that_the_key_is_missing() {
 
     let saved = answer::<op::SplitPut>(&s.client, &second, "a split edit").await;
 
-    assert_eq!(saved.state, SplitApplyState::RepairRequired);
+    assert_eq!(saved.state, SplitApplyState::SavedPendingReconcile);
     drop(job);
+    s.wait_for_pause(None).await;
     s.daemon.stop().await;
 }
 
