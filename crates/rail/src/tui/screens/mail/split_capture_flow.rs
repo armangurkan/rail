@@ -13,7 +13,7 @@ use crate::tui::data::{ReadError, ScopeChoice};
 use crate::tui::keys::Action;
 use crate::tui::screens::mail::Focus;
 use crate::tui::screens::mail::split_public_actions::{
-    PublicSplitAction, prepare_public_split_action, validate_readiness,
+    PublicSplitAction, REMOVE_NEEDS_A_SPLIT, prepare_public_split_action, validate_readiness,
 };
 use crate::tui::screens::mail::splits::selected_error;
 
@@ -199,17 +199,34 @@ impl MailScreen {
                     },
                 );
         };
-        validate_readiness(action, snapshot).is_ok()
-            && (action != PublicSplitAction::Remove
-                || matches!(self.scope, ScopeChoice::Split { .. }))
+        self.check_split_capture(action, snapshot).is_ok()
     }
 
-    /// Why the state of the split inboxes refuses an action on the mail in front of the user.
+    /// Why an action on the mail in front of the user cannot start now.
     fn split_capture_refusal(&self, action: PublicSplitAction) -> Option<&'static str> {
         if !self.mail_takes_split_actions() || !self.split.snapshot_current {
             return None;
         }
-        validate_readiness(action, self.split.snapshot.as_ref()?).err()
+        let snapshot = self.split.snapshot.as_ref()?;
+        self.check_split_capture(action, snapshot).err()
+    }
+
+    /// While sorting is on, the view comes first: no change of the state lets Remove start in a
+    /// view that is not a custom split. While sorting is off, no such split can be opened.
+    fn check_split_capture(
+        &self,
+        action: PublicSplitAction,
+        snapshot: &SplitListResponse,
+    ) -> Result<(), &'static str> {
+        let sorts = matches!(
+            snapshot.feature_state,
+            SplitFeatureState::Ready | SplitFeatureState::Paused
+        );
+        let in_a_split = matches!(self.scope, ScopeChoice::Split { .. });
+        if sorts && action == PublicSplitAction::Remove && !in_a_split {
+            return Err(REMOVE_NEEDS_A_SPLIT);
+        }
+        validate_readiness(action, snapshot)
     }
 
     pub(super) fn public_split_action(&mut self, action: PublicSplitAction) -> Vec<Effect> {

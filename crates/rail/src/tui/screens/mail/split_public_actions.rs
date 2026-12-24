@@ -10,6 +10,8 @@ use rail_core::splits::{SplitId, ThreadRef};
 
 use super::splits::{SplitUi, UiOutcome};
 
+pub(crate) const REMOVE_NEEDS_A_SPLIT: &str = "Remove is available only in a custom split.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicSplitAction {
     Move,
@@ -43,7 +45,7 @@ pub(crate) fn prepare_public_split_action(
             }
         }
         PublicSplitAction::Remove => {
-            let source = source.ok_or("Remove is available only in a custom split.")?;
+            let source = source.ok_or(REMOVE_NEEDS_A_SPLIT)?;
             if !ui.open_remove(threads, source, rules) {
                 return Err("Split choices changed. Refresh and try again.");
             }
@@ -93,7 +95,9 @@ pub(crate) fn validate_readiness(
         {
             Ok(())
         }
-        SplitFeatureState::Paused => Err("Split routing is paused. Review split inbox settings."),
+        SplitFeatureState::Paused => {
+            Err("Split routing is paused. Open Manage split inboxes for details.")
+        }
         SplitFeatureState::Disabled | SplitFeatureState::SetupRequired => {
             Err("Enable split inboxes before using this action.")
         }
@@ -139,7 +143,7 @@ fn validate_source(
         return Ok(());
     }
     if action == PublicSplitAction::Remove && source.is_none() {
-        return Err("Remove is available only in a custom split.");
+        return Err(REMOVE_NEEDS_A_SPLIT);
     }
     let enabled = |id| {
         snapshot

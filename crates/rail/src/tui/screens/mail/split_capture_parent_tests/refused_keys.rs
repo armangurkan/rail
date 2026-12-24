@@ -4,6 +4,7 @@ use super::super::super::super::Focus;
 use super::*;
 
 const INDEXING: &str = "Preparing the local split index. Try again when it is ready.";
+const OFF: &str = "Enable split inboxes before using this action.";
 
 fn list(state: SplitFeatureState, reason: Option<SplitPauseReason>) -> SplitListResponse {
     let mut snapshot = listing();
@@ -13,19 +14,27 @@ fn list(state: SplitFeatureState, reason: Option<SplitPauseReason>) -> SplitList
 }
 
 fn indexing() -> SplitListResponse {
-    let reason = SplitPauseReason::ReconcilePending;
+    paused(SplitPauseReason::ReconcilePending)
+}
+
+fn paused(reason: SplitPauseReason) -> SplitListResponse {
     list(SplitFeatureState::Paused, Some(reason))
 }
 
-/// The mail screen shows a custom split, and the daemon has sent this list.
-fn in_a_split(list: SplitListResponse) -> CaptureFixture {
+/// The mail screen shows this view, and the daemon has sent this list.
+fn in_the_view(scope: ScopeChoice, list: SplitListResponse) -> CaptureFixture {
     let mut f = CaptureFixture::new();
-    f.screen.scope = ScopeChoice::Split {
+    f.screen.scope = scope;
+    drop(f.screen.split_listed(list));
+    f
+}
+
+fn in_a_split(list: SplitListResponse) -> CaptureFixture {
+    let split = ScopeChoice::Split {
         id: list.definitions[0].id,
         name: "captured".into(),
     };
-    drop(f.screen.split_listed(list));
-    f
+    in_the_view(split, list)
 }
 
 fn assert_refused(f: &mut CaptureFixture, action: Action, text: &str) {
@@ -40,24 +49,44 @@ fn assert_refused(f: &mut CaptureFixture, action: Action, text: &str) {
 
 #[test]
 fn split_capture_keys_say_why_they_cannot_start() {
-    let off = "Enable split inboxes before using this action.";
-    let paused = "Split routing is paused. Review split inbox settings.";
-    let auth = Some(SplitPauseReason::AuthFailed);
+    let details = "Split routing is paused. Open Manage split inboxes for details.";
     let changes = [Action::SplitMove, Action::SplitRemove, Action::SplitReset];
     let all = [&changes[..], &[Action::SplitRetry, Action::SplitExplain]].concat();
+    let auth = paused(SplitPauseReason::AuthFailed);
+    let limit = paused(SplitPauseReason::BudgetPaused);
+    let wait = paused(SplitPauseReason::RateLimited);
     let states = [
         (indexing(), INDEXING, changes.to_vec()),
-        (
-            list(SplitFeatureState::Paused, auth),
-            paused,
-            changes.to_vec(),
-        ),
-        (list(SplitFeatureState::Disabled, None), off, all.clone()),
-        (list(SplitFeatureState::SetupRequired, None), off, all),
+        (auth, details, changes.to_vec()),
+        (limit, details, changes.to_vec()),
+        (wait, details, changes.to_vec()),
+        (list(SplitFeatureState::Disabled, None), OFF, all.clone()),
+        (list(SplitFeatureState::SetupRequired, None), OFF, all),
     ];
     for (list, text, actions) in states {
         for action in actions {
             assert_refused(&mut in_a_split(list.clone()), action, text);
+        }
+    }
+}
+
+/// A finished index does not let Remove start in these views, so the text names the view. While
+/// sorting is off there is no custom split to open, so that text comes first.
+#[test]
+fn split_capture_remove_names_the_view_that_it_needs() {
+    let view = "Remove is available only in a custom split.";
+    for scope in [ScopeChoice::Unified, ScopeChoice::Unsorted] {
+        let wait = paused(SplitPauseReason::RateLimited);
+        let off = list(SplitFeatureState::Disabled, None);
+        let lists = [
+            (listing(), view),
+            (indexing(), view),
+            (wait, view),
+            (off, OFF),
+        ];
+        for (list, text) in lists {
+            let mut f = in_the_view(scope.clone(), list);
+            assert_refused(&mut f, Action::SplitRemove, text);
         }
     }
 }
@@ -67,8 +96,7 @@ fn split_capture_keys_say_why_they_cannot_start() {
 fn split_capture_retry_waits_for_the_index_only() {
     assert_refused(&mut in_a_split(indexing()), Action::SplitRetry, INDEXING);
 
-    let reason = SplitPauseReason::AuthFailed;
-    let mut f = in_a_split(list(SplitFeatureState::Paused, Some(reason)));
+    let mut f = in_a_split(paused(SplitPauseReason::AuthFailed));
     assert!(f.screen.split_action_available(Action::SplitRetry));
     assert_eq!(f.screen.act(Action::SplitRetry).len(), 1);
 }
