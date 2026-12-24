@@ -9,7 +9,7 @@ use rail_core::daemon::SplitCredentialVerifier;
 use rail_core::splits::jev::{JevError, JevErrorKind};
 use rail_core::splits::service::{SplitEvaluator, SystemClock};
 use rail_core::splits::setup::{SetupBusy, SetupFailure};
-use rail_core::splits::{CredentialRef, EvaluationRequest, ValidatedBatch};
+use rail_core::splits::{CredentialRef, EvaluationRequest, SplitViewRevision, ValidatedBatch};
 
 use super::*;
 use crate::tui::screens::jev_setup::{Focus as SetupFocus, JevSetupScreen};
@@ -485,6 +485,68 @@ async fn split_setup_pending_save_unlocks_create_after_the_saved_revision_is_rea
     assert_eq!(boundary.verifications.load(Ordering::SeqCst), 1);
     assert_eq!(boundary.evaluations.load(Ordering::SeqCst), 0);
     f.stop().await;
+}
+
+/// Sorting advances while a list is read: the daemon names `state`, and a new view if `view_moves`.
+fn overtake(screen: &mut MailScreen, state: SplitFeatureState, view_moves: bool) {
+    let known = screen.split.known_revision;
+    drop(screen.split_changed(SplitChangedNotice {
+        view_revision: SplitViewRevision(known + i64::from(view_moves)),
+    }));
+    drop(screen.split_status_changed(SplitStatusNotice {
+        state,
+        pending_count: 1000,
+        error_count: 0,
+        next_retry_at: None,
+    }));
+}
+
+/// The saved page of a setup, and the list that was read after the save.
+async fn saved_page_and_list(f: &mut Fixture) -> Vec<TaskResult> {
+    let opening = f.opening().await;
+    settle(&mut f.screen, opening).await;
+    review(f).await;
+    let replies = pending_commit_reply_after_indexing(f).await;
+    let refresh = deliver(&mut f.screen, replies);
+    assert_eq!(setup(&f.screen).controls(), [SetupFocus::Read]);
+    execute(refresh).await
+}
+
+#[tokio::test]
+async fn split_setup_offers_the_first_split_although_sorting_overtakes_every_list() {
+    for view_moves in [true, false] {
+        let (mut f, _) = fixture().await;
+        let list = saved_page_and_list(&mut f).await;
+
+        overtake(&mut f.screen, SplitFeatureState::Ready, view_moves);
+        drop(deliver(&mut f.screen, list));
+
+        assert!(!f.screen.split.snapshot_current, "its counts are old");
+        assert_eq!(
+            setup(&f.screen).controls(),
+            [SetupFocus::Create, SetupFocus::Read],
+            "the view moves: {view_moves}"
+        );
+        f.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn split_setup_believes_a_newer_pause_more_than_an_older_list() {
+    for view_moves in [true, false] {
+        let (mut f, _) = fixture().await;
+        let list = saved_page_and_list(&mut f).await;
+
+        overtake(&mut f.screen, SplitFeatureState::Paused, view_moves);
+        drop(deliver(&mut f.screen, list));
+
+        assert_eq!(
+            setup(&f.screen).controls(),
+            [SetupFocus::Read],
+            "the view moves: {view_moves}"
+        );
+        f.stop().await;
+    }
 }
 
 /// One session through the real setters, from both startup flags false: setup completes,

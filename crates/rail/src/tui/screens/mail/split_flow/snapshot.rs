@@ -234,14 +234,10 @@ impl MailScreen {
         let inactive = snapshot.feature_state != SplitFeatureState::Ready
             && snapshot.view_revision.0 == 0
             && !self.split.snapshot_due;
+        self.observe_saved_setup(&snapshot);
         if !inactive && snapshot.view_revision.0 < self.split.known_revision {
             self.split.snapshot_due = true;
             return self.open_from_sorting_list(snapshot);
-        }
-        if !self.split.snapshot_due
-            && let Some(setup) = self.split.setup.as_mut()
-        {
-            setup.screen.observe_saved_status(&snapshot);
         }
         self.split.last_status = Some((
             snapshot.feature_state,
@@ -271,6 +267,20 @@ impl MailScreen {
             effects.extend(self.apply_split_intent(intent));
         }
         effects
+    }
+
+    /// Show in an open setup what the list says about its saved settings. While Rail sorts,
+    /// notices overtake most lists. Such a list is old here only if a notice named another state.
+    fn observe_saved_setup(&mut self, snapshot: &SplitListResponse) {
+        let same_state = self
+            .split
+            .last_status
+            .is_none_or(|(state, ..)| state == snapshot.feature_state);
+        if (!self.split.snapshot_due || same_state)
+            && let Some(setup) = self.split.setup.as_mut()
+        {
+            setup.screen.observe_saved_status(snapshot);
+        }
     }
 
     /// A Ready or Paused list proves that the setup record and its saved settings exist.
