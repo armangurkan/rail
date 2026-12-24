@@ -1,6 +1,7 @@
 //! Adding an account: everything that can be checked offline is checked before the browser
 //! opens, and the save writes tokens, then the store row, then config.toml last, so a failure
-//! never leaves an account in config that a retry would refuse as a duplicate.
+//! never leaves an account in config that a retry would refuse as a duplicate, nor tokens of
+//! an account that Rail does not list.
 
 use std::path::{Path, PathBuf};
 
@@ -259,7 +260,8 @@ pub async fn prepare_and_probe(
 
 /// Tokens, then the store row with `save_row`, then (if asked) the client secret into
 /// 1Password, then config.toml last. The config is read again first: another front end may
-/// have added an account since `prepare_add`. The caller holds the config lock.
+/// have added an account since `prepare_add`. A failure after the tokens puts back the ones
+/// that were there. The caller holds the config lock.
 pub fn persist_new(
     paths: &Paths,
     ids: &ItemIdCache,
@@ -269,12 +271,34 @@ pub fn persist_new(
 ) -> Result<SavedAccount, OpError> {
     let path = &prepared.config_path;
     let (text, config) = load_text_or_empty(path)?;
-    let mut account = prepared.account.clone();
-    appended(&text, path, &config, &account)?;
+    let address = &prepared.account.address;
+    appended(&text, path, &config, &prepared.account)?;
     let secrets = open_secret_store(&config, paths, ids);
+    // A keychain and a 1Password vault are shared: another Rail can be signed in to this address.
+    // An entry that nobody can read has nothing to put back, and the new tokens replace it.
+    let earlier = secrets.get_tokens(address).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the earlier tokens of a new account cannot be read");
+        None
+    });
     secrets
-        .set_tokens(&account.address, tokens)
+        .set_tokens(address, tokens)
         .map_err(|e| context("storing tokens", e))?;
+    let saved = save_with_tokens(paths, prepared, (&text, &config), save_row);
+    if saved.is_err() {
+        put_back(secrets.as_ref(), path, address, earlier.as_ref());
+    }
+    saved
+}
+
+/// The steps after the tokens, config.toml last.
+fn save_with_tokens(
+    paths: &Paths,
+    prepared: &PreparedAdd,
+    (text, config): (&str, &Config),
+    save_row: impl FnOnce(&AccountConfig) -> Result<(), OpError>,
+) -> Result<SavedAccount, OpError> {
+    let path = &prepared.config_path;
+    let mut account = prepared.account.clone();
     save_row(&account)?;
     if prepared.store_in_1password
         && let (Some(op), Some(secret)) = (&config.onepassword, &prepared.login_secret)
@@ -284,9 +308,27 @@ pub fn persist_new(
             .map_err(|e| context("storing the client secret in 1Password", e))?;
         account.client_secret = Some(reference);
     }
-    let new_text = appended(&text, path, &config, &account)?;
+    let new_text = appended(text, path, config, &account)?;
     write_config_text(path, &new_text)?;
-    Ok(saved_account(&config, paths, &account))
+    Ok(saved_account(config, paths, &account))
+}
+
+/// Leave the tokens of `address` as a failed add found them. An account that config.toml lists
+/// all the same keeps its new ones: the file is replaced before its folder is synced, so a write
+/// can report an error although the account is in the file.
+fn put_back(secrets: &dyn SecretStore, path: &Path, address: &str, earlier: Option<&TokenSet>) {
+    let listed = load_text_or_empty(path)
+        .is_ok_and(|(_, config)| refuse_taken(&config, path, address).is_err());
+    if listed {
+        return;
+    }
+    let done = match earlier {
+        Some(tokens) => secrets.set_tokens(address, tokens),
+        None => secrets.delete_tokens(address),
+    };
+    if let Err(error) = done {
+        tracing::warn!(%error, "the tokens of an account that was not saved are still stored");
+    }
 }
 
 #[cfg(test)]

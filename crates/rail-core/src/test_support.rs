@@ -357,6 +357,20 @@ impl FakeOp {
 
     /// The stored items, as the template text Rail sent.
     pub(crate) fn items(&self) -> Vec<String> {
+        let read = |path| std::fs::read_to_string(path).unwrap();
+        self.item_files().into_iter().map(read).collect()
+    }
+
+    /// Give the field `label` of every stored item another name, as an edit by hand can.
+    pub(crate) fn rename_field(&self, label: &str, name: &str) {
+        for path in self.item_files() {
+            let item = std::fs::read_to_string(&path).unwrap();
+            assert!(item.contains(label), "the item has a field {label}");
+            std::fs::write(path, item.replace(label, name)).unwrap();
+        }
+    }
+
+    fn item_files(&self) -> Vec<std::path::PathBuf> {
         let mut found = Vec::new();
         let mut stack = vec![self.state.join("items")];
         while let Some(dir) = stack.pop() {
@@ -365,7 +379,7 @@ impl FakeOp {
                 if path.is_dir() {
                     stack.push(path);
                 } else {
-                    found.push(std::fs::read_to_string(path).unwrap());
+                    found.push(path);
                 }
             }
         }

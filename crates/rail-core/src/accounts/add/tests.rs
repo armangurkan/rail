@@ -188,6 +188,132 @@ fn persist_leaves_config_untouched_when_the_store_fails() {
     );
 }
 
+fn kept_tokens(paths: &Paths) -> Option<TokenSet> {
+    let secrets = FileSecretStore::new(paths.secrets_file());
+    secrets.get_tokens("me@example.com").unwrap()
+}
+
+/// Rail lists no account that it could not save, so nothing would use or remove its tokens.
+#[test]
+fn a_new_account_without_its_store_row_leaves_no_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = paths_with(&tmp, "[general]\nsecrets = \"file\"\n");
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    std::fs::create_dir_all(paths.db_file()).unwrap();
+
+    let refused = persist_new(&paths, &ItemIdCache::default(), &prepared, &tokens());
+
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Store);
+    assert_eq!(kept_tokens(&paths), None);
+}
+
+#[test]
+fn a_new_account_without_its_client_secret_in_1password_leaves_no_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeOp::install(tmp.path());
+    let paths = paths_with(
+        &tmp,
+        &format!("[general]\nsecrets = \"file\"\n{}", fake.config_toml()),
+    );
+    let wants = AccountAddRequest {
+        store_secret_in_1password: true,
+        ..request("me@example.com")
+    };
+    let prepared = prepare_add(&paths, &wants, value("GOCSPX-to-vault")).unwrap();
+    fake.fail_on("GOCSPX-to-vault");
+
+    let refused = persist_new(&paths, &ItemIdCache::default(), &prepared, &tokens()).unwrap_err();
+
+    let step = "storing the client secret in 1Password: ";
+    assert!(refused.message.starts_with(step), "{refused}");
+    assert_eq!(kept_tokens(&paths), None);
+}
+
+#[test]
+fn a_new_account_without_its_lines_in_the_config_leaves_no_tokens() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = paths_with(&tmp, "[general]\nsecrets = \"file\"\n");
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    let ids = ItemIdCache::default();
+
+    // The step before the last one puts a folder where the file goes.
+    let refused = super::persist_new(&paths, &ids, &prepared, &tokens(), |_| {
+        std::fs::remove_file(paths.config_file()).unwrap();
+        std::fs::create_dir(paths.config_file()).unwrap();
+        Ok(())
+    });
+
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Config);
+    assert_eq!(kept_tokens(&paths), None);
+}
+
+/// The keychain and a 1Password vault are shared, so another Rail can be signed in to the same
+/// address. An add that fails here must not sign it out.
+#[test]
+fn a_failed_add_puts_back_the_tokens_it_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = paths_with(&tmp, "[general]\nsecrets = \"file\"\n");
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    let theirs = TokenSet {
+        access_token: "their-access".into(),
+        refresh_token: "their-refresh".into(),
+        expires_at: 7,
+    };
+    let secrets = FileSecretStore::new(paths.secrets_file());
+    secrets.set_tokens("me@example.com", &theirs).unwrap();
+    std::fs::create_dir_all(paths.db_file()).unwrap();
+
+    let refused = persist_new(&paths, &ItemIdCache::default(), &prepared, &tokens());
+
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Store);
+    assert_eq!(kept_tokens(&paths), Some(theirs));
+}
+
+/// The file is replaced before its folder is synced, so a write can report an error although
+/// the account is in the file. This account needs its tokens.
+#[test]
+fn an_account_in_the_config_keeps_its_tokens_although_its_save_reports_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = paths_with(&tmp, "[general]\nsecrets = \"file\"\n");
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    let (file, ids) = (paths.config_file(), ItemIdCache::default());
+
+    let failed = super::persist_new(&paths, &ids, &prepared, &tokens(), |account| {
+        let (text, config) = load_text_or_empty(&file)?;
+        std::fs::write(&file, appended(&text, &file, &config, account)?).unwrap();
+        Err(OpError::internal("the folder cannot be synced"))
+    });
+
+    assert_eq!(failed.unwrap_err().message, "the folder cannot be synced");
+    assert_eq!(kept_tokens(&paths), Some(tokens()));
+}
+
+/// A damaged entry has nothing to put back. It must not stop the add that replaces it.
+#[test]
+fn a_new_account_replaces_tokens_that_cannot_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeOp::install(tmp.path());
+    let text = format!("[general]\nsecrets = \"1password\"\n{}", fake.config_toml());
+    let paths = paths_with(&tmp, &text);
+    let ids = ItemIdCache::default();
+    let config = config::load(&paths.config_file()).unwrap();
+    let secrets = open_secret_store(&config, &paths, &ids);
+    let damaged = TokenSet {
+        expires_at: 7,
+        ..tokens()
+    };
+    secrets.set_tokens("me@example.com", &damaged).unwrap();
+    fake.rename_field("refresh_token", "note");
+    secrets.get_tokens("me@example.com").unwrap_err();
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+
+    persist_new(&paths, &ids, &prepared, &tokens()).unwrap();
+
+    let kept = secrets.get_tokens("me@example.com").unwrap();
+    assert_eq!(kept, Some(tokens()));
+    assert_eq!(fake.items().len(), 1, "the entry is replaced, not doubled");
+}
+
 #[test]
 fn persist_refuses_an_address_added_since_prepare() {
     let tmp = tempfile::tempdir().unwrap();
