@@ -76,6 +76,20 @@ impl Vault {
         self.s.edit_by_hand(from, to)
     }
 
+    /// Change the store through a connection of the test. Rail builds no index meanwhile.
+    fn sql(&self, text: &str) {
+        let store = crate::store::Store::open(&self.s.paths.db_file()).unwrap();
+        store.conn().execute_batch(text).unwrap();
+    }
+
+    /// Jev has refused the key, and the user saves the setup to repair that. The repair looks
+    /// for the key once more.
+    fn repair(&self) -> tokio::task::JoinHandle<Result<SplitApplyState, OpError>> {
+        self.sql("UPDATE split_runtime SET dispatch_pause='auth_failed',pause_epoch=pause_epoch+1");
+        let (ctx, revision) = (self.s.daemon.ctx.clone(), self.s.listed.revision.clone());
+        tokio::spawn(async move { ctx.splits.repair_current(&ctx, &revision).await })
+    }
+
     /// Rail sorts with these settings. It can still build their index when it answers.
     async fn sorts_with(&self, listed: &SplitListResponse) {
         let paused = listed.service_status.pause_reason;
@@ -104,6 +118,15 @@ impl Vault {
             tokio::spawn(async move { client.call::<op::SplitList>(&Default::default()).await });
         until(|| self.questions() == 1, "the settings need the key").await;
         listing
+    }
+}
+
+async fn repaired(
+    repair: tokio::task::JoinHandle<Result<SplitApplyState, OpError>>,
+) -> SplitApplyState {
+    match tokio::time::timeout(BY_HAND, repair).await {
+        Ok(repaired) => repaired.unwrap().unwrap(),
+        Err(_) => panic!("the repair still waits"),
     }
 }
 
@@ -260,9 +283,7 @@ async fn a_refusal_that_no_settings_wait_for_does_not_count_later() {
 async fn a_failure_of_the_store_opens_no_second_question() {
     let v = Vault::start().await;
     let listing = v.list_with_an_open_question().await;
-    let store = crate::store::Store::open(&v.s.paths.db_file()).unwrap();
-    let sql = |text: &str| store.conn().execute_batch(text).unwrap();
-    sql(
+    v.sql(
         "CREATE TRIGGER reject_split_reconcile BEFORE UPDATE OF config_revision ON split_runtime
          WHEN NEW.config_revision <> OLD.config_revision
          BEGIN SELECT RAISE(ABORT,'synthetic split reconciliation failure'); END;",
@@ -272,7 +293,7 @@ async fn a_failure_of_the_store_opens_no_second_question() {
     let refused = tokio::time::timeout(BY_HAND, listing).await.unwrap();
     assert_eq!(refused.unwrap().unwrap_err().code, ErrorCode::Store);
     tokio::time::sleep(ASKS_AGAIN).await;
-    sql("DROP TRIGGER reject_split_reconcile");
+    v.sql("DROP TRIGGER reject_split_reconcile");
 
     v.s.wait_for_pause(None).await;
     assert_eq!(v.questions(), 1);
@@ -326,5 +347,75 @@ async fn a_key_that_arrives_after_the_switch_off_is_not_kept() {
     tokio::time::sleep(ASKS_AGAIN).await;
     v.op.let_go();
     v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// The withdrawal of the consent fails again and again here. The key does not wait for it.
+#[tokio::test]
+async fn a_key_is_not_kept_while_rail_cannot_withdraw_the_consent() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+    v.sql(
+        "CREATE TRIGGER reject_withdrawal BEFORE DELETE ON split_accounts
+         BEGIN SELECT RAISE(ABORT,'synthetic withdrawal failure'); END;",
+    );
+
+    v.edit("enabled=true", "enabled=false");
+    let listed = listed(listing).await;
+    assert_eq!(listed.feature_state, SplitFeatureState::Disabled);
+    tokio::time::sleep(ASKS_AGAIN).await;
+    v.op.let_go();
+
+    v.forgets_the_question().await;
+    let store = crate::store::Store::open_reader(&v.s.paths.db_file()).unwrap();
+    let grants = "SELECT count(*) FROM split_accounts";
+    let grants: i64 = store
+        .conn()
+        .query_row(grants, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(grants, 1, "the withdrawal still fails");
+    v.s.daemon.stop().await;
+}
+
+/// A repair asks for the key too. Settings that change meanwhile wait for the same answer.
+#[tokio::test]
+async fn the_question_of_a_repair_serves_newer_settings_too() {
+    let v = Vault::start().await;
+    v.op.hold();
+    let repair = v.repair();
+    until(|| v.questions() == 1, "the repair needs the key").await;
+
+    let newest = v.edit("name='Incidents'", "name='Alarms'");
+    tokio::time::sleep(ASKS_AGAIN).await;
+    assert_eq!(v.questions(), 1);
+    v.op.let_go();
+
+    let state = repaired(repair).await;
+    assert_eq!(state, SplitApplyState::SavedPendingReconcile);
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    assert_eq!(v.questions(), 1);
+    v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// The user unlocks 1Password and saves the setup again. The refusal from before does not count.
+#[tokio::test]
+async fn a_repair_after_a_refusal_asks_again() {
+    let v = Vault::start().await;
+    v.op.lock();
+    assert_eq!(repaired(v.repair()).await, SplitApplyState::RepairRequired);
+    assert_eq!(v.questions(), 1);
+    v.op.unlock();
+
+    v.op.hold();
+    let repair = v.repair();
+    until(|| v.questions() == 2, "the second repair needs the key").await;
+    // With other settings the repair ends here and sends no request to Jev.
+    v.edit("name='Incidents'", "name='Alarms'");
+    v.op.let_go();
+
+    let state = repaired(repair).await;
+    assert_eq!(state, SplitApplyState::SavedPendingReconcile);
     v.s.daemon.stop().await;
 }

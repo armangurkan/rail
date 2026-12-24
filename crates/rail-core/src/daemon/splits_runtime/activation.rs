@@ -53,6 +53,8 @@ impl SplitRuntime {
         if config.split_inboxes.enabled && reason.is_none() {
             return Ok(false);
         }
+        // A step below can fail again and again. No key stays here meanwhile.
+        self.forget_answers();
         let needs_revocation = !self.disabled_checked.load(Ordering::Acquire);
         let stopped = self.deactivate(ctx, reason).await;
         if !config.split_inboxes.enabled

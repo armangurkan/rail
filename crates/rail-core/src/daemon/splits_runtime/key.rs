@@ -80,15 +80,6 @@ impl Questions {
     }
 }
 
-/// Read the key for a repair that the user has asked for. An earlier answer does not count there.
-pub(super) async fn read_now(ctx: &DaemonContext, config: &Config) -> Option<JevApiKey> {
-    let splits = &config.split_inboxes;
-    if !splits.enabled || splits.validate_setup_settings().is_err() {
-        return None;
-    }
-    Question::ask(ctx, config).answer.await
-}
-
 impl SplitRuntime {
     /// The key that these settings name, or `None` when it is refused or missing.
     pub(super) fn key_of(&self, ctx: &DaemonContext, config: &Config) -> Answer {

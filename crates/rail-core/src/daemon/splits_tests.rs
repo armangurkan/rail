@@ -22,6 +22,7 @@ const CONFIG: &str = "# preserved\n[general]\nsecrets = 'file'\n\n[[accounts]]\n
 /// A real daemon with separate client sockets and bounded shutdown.
 pub(super) struct TestDaemon {
     connector: Connector,
+    pub(super) ctx: Arc<DaemonContext>,
     pub(super) runtime: Arc<SplitRuntime>,
     stop: tokio::sync::oneshot::Sender<()>,
     task: tokio::task::JoinHandle<Result<(), crate::ops::OpError>>,
@@ -32,12 +33,14 @@ impl TestDaemon {
         let connector = Connector::new(ctx.paths.clone(), Arc::new(|| Ok(())));
         let runtime = ctx.splits.clone();
         let server = Server::bind(ctx, ServeConfig::default()).await.unwrap();
+        let ctx = server.context_for_tests();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(server.run_until(async {
             let _ = stopped.await;
         }));
         Self {
             connector,
+            ctx,
             runtime,
             stop,
             task,

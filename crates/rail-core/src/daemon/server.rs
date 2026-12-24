@@ -239,6 +239,11 @@ impl Server {
         self.state.clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn context_for_tests(&self) -> Arc<DaemonContext> {
+        self.ctx.clone()
+    }
+
     pub fn socket(&self) -> &Path {
         &self.state.socket
     }
