@@ -345,7 +345,7 @@ fn take_back(secrets: &dyn SecretStore, address: &str, tokens: &TokenSet, earlie
         Earlier::Tokens(found) => Some(found),
         // Another Rail can need an entry here, and nobody knows what it held.
         Earlier::Unreadable => {
-            tracing::warn!("the tokens of an account that was not saved stay stored");
+            tracing::warn!("the tokens of an account that was not saved can still be stored");
             return;
         }
     };
