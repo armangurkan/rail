@@ -2,10 +2,15 @@
 //! A window that asks in that moment gets the newest settings, not an error.
 
 use super::*;
+use crate::ops::ErrorCode;
 
 /// A second read of the key would start in this time. The test passes without it, so a slow
 /// computer can only hide a fault here, not report a false one.
 const SECOND_READ: Duration = Duration::from_millis(300);
+
+/// Rail is not told of an edit by hand; it looks at the file every two seconds. Only a failing
+/// test waits this long.
+const BY_HAND: Duration = Duration::from_secs(30);
 
 async fn in_time<T>(work: impl Future<Output = T>, what: &str) -> T {
     match tokio::time::timeout(LIMIT, work).await {
@@ -49,6 +54,58 @@ impl Session {
         gate.release.notify_one();
         in_time(saving, "the save").await.unwrap().unwrap();
         answer
+    }
+
+    /// Send a request that needs the key for new settings. One save overtakes it two times:
+    /// before the save waits for the lock of the edits, and when the save has this lock.
+    async fn overtaken_twice<O: Operation>(
+        &self,
+        settings: &ConfigRevision,
+        request: O::Request,
+    ) -> (Result<O::Response, OpError>, ConfigRevision) {
+        let key = &self.daemon.runtime.before_key_read;
+        key.armed.store(true, Ordering::SeqCst);
+        let client = self.other.clone();
+        let asking = tokio::spawn(async move { client.call::<O>(&request).await });
+        in_time(key.reached.notified(), "the request needs the key").await;
+
+        let edits = &self.daemon.runtime.before_settings_lock;
+        edits.armed.store(true, Ordering::SeqCst);
+        let (client, mut edit) = (self.client.clone(), self.new_split());
+        edit.expected_revision = settings.clone();
+        let saving = tokio::spawn(async move { client.call::<op::SplitPut>(&edit).await });
+        in_time(edits.reached.notified(), "the save overtakes the request").await;
+        in_time(key.reached.notified(), "the request needs the key again").await;
+        key.armed.store(false, Ordering::SeqCst);
+        edits.armed.store(false, Ordering::SeqCst);
+        edits.release.notify_one();
+
+        let saved = in_time(saving, "the save").await.unwrap().unwrap();
+        let answer = in_time(asking, "the answer").await.unwrap();
+        (answer, saved.revision)
+    }
+
+    /// Ask for the list, and change the file as an editor does while the question for the key
+    /// of its earlier settings stays open.
+    async fn listed_after_an_edit_by_hand(
+        &self,
+        edit: impl Fn(&str) -> String,
+    ) -> Result<SplitListResponse, OpError> {
+        let key = &self.daemon.runtime.before_key_read;
+        key.armed.store(true, Ordering::SeqCst);
+        self.rename_by_hand();
+        let client = self.other.clone();
+        let asking =
+            tokio::spawn(async move { client.call::<op::SplitList>(&Default::default()).await });
+        in_time(key.reached.notified(), "the earlier settings need the key").await;
+
+        let file = self.paths.config_file();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, edit(&text)).unwrap();
+        match tokio::time::timeout(BY_HAND, asking).await {
+            Ok(listed) => listed.unwrap(),
+            Err(_) => panic!("the list still waits for the key of the earlier settings"),
+        }
     }
 }
 
@@ -121,5 +178,60 @@ async fn a_preview_is_read_again_when_a_save_overtakes_its_index() {
         .await;
 
     assert_eq!(preview.unwrap().affected_conversations, 2);
+    s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_list_is_read_again_when_one_save_overtakes_it_twice() {
+    let s = Session::start().await;
+    let settings = s.rename_by_hand();
+
+    let (listed, saved) = s
+        .overtaken_twice::<op::SplitList>(&settings, Default::default())
+        .await;
+
+    assert_eq!(listed.unwrap().revision, saved);
+    s.daemon.stop().await;
+}
+
+/// "Why is this here?" reads through the same way as a preview, and names no settings itself.
+#[tokio::test]
+async fn the_rules_are_read_again_when_one_save_overtakes_them_twice() {
+    let s = Session::start().await;
+    let request = SplitRulesListRequest {
+        thread: s.thread("arrival"),
+        include_question_versions: false,
+    };
+    let settings = s.rename_by_hand();
+
+    let (rules, saved) = s
+        .overtaken_twice::<op::SplitRulesList>(&settings, request)
+        .await;
+
+    assert_eq!(rules.unwrap().revision, saved);
+    s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn split_inboxes_switched_off_by_hand_do_not_wait_for_the_key() {
+    let s = Session::start().await;
+
+    let listed = s
+        .listed_after_an_edit_by_hand(|text| text.replace("enabled=true", "enabled=false"))
+        .await;
+
+    assert_eq!(listed.unwrap().feature_state, SplitFeatureState::Disabled);
+    s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_file_that_is_no_longer_readable_does_not_wait_for_the_key() {
+    let s = Session::start().await;
+
+    let listed = s
+        .listed_after_an_edit_by_hand(|text| format!("{text}\n["))
+        .await;
+
+    assert_eq!(listed.unwrap_err().code, ErrorCode::Config);
     s.daemon.stop().await;
 }

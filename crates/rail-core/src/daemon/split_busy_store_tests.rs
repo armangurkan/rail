@@ -403,6 +403,30 @@ async fn a_split_edit_asks_for_no_repair_before_rail_has_looked_for_the_key_agai
     s.daemon.stop().await;
 }
 
+/// The answer of the save does not know it yet, but the list after it does.
+#[tokio::test]
+async fn a_split_edit_with_a_key_that_is_still_missing_is_saved_and_the_list_says_so() {
+    let s = Session::start().await;
+    s.remove_the_key();
+    let first = answer::<op::SplitPut>(&s.client, &s.new_split(), "a split edit").await;
+    s.wait_for_pause(Some(SplitPauseReason::CredentialUnavailable))
+        .await;
+    let mut second = s.new_split();
+    second.definition.name = "Receipts".into();
+    second.expected_revision = first.revision;
+
+    let saved = answer::<op::SplitPut>(&s.client, &second, "a split edit").await;
+    let listed = answer::<op::SplitList>(&s.client, &Default::default(), "the list").await;
+
+    assert_eq!(saved.state, SplitApplyState::SavedPendingReconcile);
+    assert_eq!(listed.revision, saved.revision);
+    assert_eq!(
+        listed.service_status.pause_reason,
+        Some(SplitPauseReason::CredentialUnavailable)
+    );
+    s.daemon.stop().await;
+}
+
 /// The file can say "disabled" before the actor has ended, for example after an edit by hand.
 #[tokio::test]
 async fn split_data_can_be_deleted_while_the_actor_still_runs() {

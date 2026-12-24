@@ -22,14 +22,27 @@ pub(super) async fn list(
     request: SplitListRequest,
 ) -> Result<SplitListResponse, OpError> {
     call.ctx.splits.subscribe(&call.caller);
-    let result = list_snapshot(&call.ctx, request.clone()).await;
     // A save can supersede this read between config loading and the SQLite snapshot.
-    // Refresh once. A second conflict remains visible, and edits never enter this retry.
-    if result.as_ref().is_err_and(snapshot_conflict) {
-        drop(call.ctx.splits.editing.lock().await);
-        return list_snapshot(&call.ctx, request).await;
+    after_saves(|| list_snapshot(&call.ctx, request.clone())).await
+}
+
+/// How often one save can overtake a request: before it waits for the lock of the edits, and
+/// when it has this lock.
+const OVERTAKEN_BY_ONE_SAVE: usize = 2;
+
+/// Do `work`, and again when a save overtook it. `reconcile` waits for the save that still
+/// writes, so the repeat reads the new file. The conflict of yet another save remains visible.
+async fn after_saves<T, F>(work: impl Fn() -> F) -> Result<T, OpError>
+where
+    F: Future<Output = Result<T, OpError>>,
+{
+    for _ in 0..OVERTAKEN_BY_ONE_SAVE {
+        let done = work().await;
+        if !done.as_ref().is_err_and(snapshot_conflict) {
+            return done;
+        }
     }
-    result
+    work().await
 }
 
 fn snapshot_conflict(error: &OpError) -> bool {
@@ -330,14 +343,7 @@ async fn readable_config(ctx: &DaemonContext) -> Result<(Config, ConfigRevision)
 async fn active_config(
     ctx: &DaemonContext,
 ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Config, ConfigRevision), OpError> {
-    let applied = ctx.splits.reconcile(ctx).await;
-    if applied.as_ref().is_err_and(snapshot_conflict) {
-        // A save has overtaken these settings. Apply the newest ones after it, once.
-        drop(ctx.splits.editing.lock().await);
-        ctx.splits.reconcile(ctx).await?;
-    } else {
-        applied?;
-    }
+    after_saves(|| ctx.splits.reconcile(ctx)).await?;
     let edit = ctx.splits.editing.lock().await;
     let (config, revision) = read_config(ctx).await?;
     if !config.split_inboxes.enabled || ctx.splits.inactive_reason(ctx, &config).await?.is_some() {

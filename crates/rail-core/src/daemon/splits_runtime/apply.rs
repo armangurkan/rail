@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use super::{ConfigRevision, DaemonContext, OpError, Ordering, SplitRuntime, lock, superseded};
+use super::{
+    ConfigRevision, DaemonContext, OpError, Ordering, SplitRuntime, lock, read_config, superseded,
+};
+use crate::sync::CONFIG_CHECK;
 
 impl SplitRuntime {
     /// Apply the configuration file, one version at a time. A caller that waited here finds the
@@ -20,12 +23,14 @@ impl SplitRuntime {
     /// end, and a question of the keychain can stay open for minutes.
     pub(super) async fn unless_superseded<T>(
         &self,
-        epoch: u64,
+        ctx: &DaemonContext,
+        (epoch, revision): (u64, &ConfigRevision),
         work: impl Future<Output = T>,
     ) -> Result<T, OpError> {
         tokio::select! {
             biased;
             () = self.epoch_changed(epoch) => Err(superseded()),
+            () = edited(ctx, revision) => Err(superseded()),
             done = work => Ok(done),
         }
     }
@@ -65,5 +70,19 @@ impl SplitRuntime {
             && self.running.lock().await.as_ref().is_some_and(|active| {
                 !active.writer.is_closed() && active.revision.as_ref() == Some(revision)
             })
+    }
+}
+
+/// Wait until the configuration file holds other settings than these. Nobody tells the daemon
+/// of an edit by hand, so it looks.
+async fn edited(ctx: &DaemonContext, revision: &ConfigRevision) {
+    loop {
+        tokio::time::sleep(CONFIG_CHECK).await;
+        if !read_config(ctx)
+            .await
+            .is_ok_and(|(_, now)| now == *revision)
+        {
+            return;
+        }
     }
 }

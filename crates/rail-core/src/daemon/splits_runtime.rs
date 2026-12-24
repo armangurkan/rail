@@ -301,7 +301,8 @@ impl SplitRuntime {
             self.before_key_read.pass().await;
             load_key(ctx, &config).await
         };
-        let (key, pause) = self.unless_superseded(epoch, key).await?;
+        let settings = (epoch, &snapshot.revision);
+        let (key, pause) = self.unless_superseded(ctx, settings, key).await?;
         Ok(Some(Prepared {
             service,
             snapshot,
