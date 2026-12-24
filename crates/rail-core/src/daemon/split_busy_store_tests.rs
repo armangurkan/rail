@@ -9,6 +9,8 @@ use crate::ops::op::Operation;
 use crate::ops::{OpError, SavedSearchPutRequest};
 use crate::splits::{RuleDecision, SplitDefinition, SplitScope, ThreadRef, hosted_consent};
 
+#[path = "split_key_question_tests.rs"]
+mod key_question;
 #[path = "split_overtaken_settings_tests.rs"]
 mod overtaken_settings;
 
@@ -60,7 +62,16 @@ impl Session {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
         let (split, provider) = fixture(&paths);
-        let daemon = start_held(&paths, &provider).await;
+        Self::start_in(dir, paths, split, &provider).await
+    }
+
+    async fn start_in(
+        dir: tempfile::TempDir,
+        paths: Paths,
+        split: SplitId,
+        provider: &crate::provider::mock::MockProvider,
+    ) -> Self {
+        let daemon = start_held(&paths, provider).await;
         let client = daemon.connect().await;
         let other = daemon.connect().await;
         let listed = super::super::teach::published(&client).await;

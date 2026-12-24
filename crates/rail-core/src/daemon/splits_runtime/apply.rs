@@ -12,11 +12,12 @@ impl SplitRuntime {
     /// settings applied and reads no key: a keychain can ask the user at each read.
     pub(crate) async fn reconcile(self: &Arc<Self>, ctx: &DaemonContext) -> Result<(), OpError> {
         let _one_at_a_time = self.reconciling.lock().await;
-        let Some(prepared) = self.prepare(ctx).await? else {
-            return Ok(());
-        };
-        let _edit = self.editing.lock().await;
-        self.begin(ctx, prepared).await
+        if let Some(prepared) = self.prepare(ctx).await? {
+            let _edit = self.editing.lock().await;
+            self.begin(ctx, prepared).await?;
+        }
+        self.forget_key();
+        Ok(())
     }
 
     /// Give up work for settings that newer ones have replaced. The newer ones wait for its

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{DaemonContext, SplitRuntime, apply_state, load_key, read_config, repair_state};
+use super::{DaemonContext, SplitRuntime, apply_state, key, read_config, repair_state};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::SplitApplyState;
@@ -79,7 +79,7 @@ impl SplitRuntime {
         if revision != proof.revision {
             return Ok(SplitApplyState::SavedPendingReconcile);
         }
-        let (Some(key), _) = load_key(ctx, &config).await else {
+        let Some(key) = key::read_now(ctx, &config).await else {
             return Ok(SplitApplyState::RepairRequired);
         };
         let Some(epoch) = self.repair_epoch(ctx, &proof.revision).await? else {

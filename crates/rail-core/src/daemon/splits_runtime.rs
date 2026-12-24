@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 use super::context::DaemonContext;
 use super::registry::Caller;
-use crate::auth::jev_key::{JevApiKey, open_jev_key_store};
+use crate::auth::jev_key::JevApiKey;
 use crate::config::{self, Config};
 use crate::ops::daemon::SplitTrainingStatus;
 use crate::ops::splits::{
@@ -31,6 +31,7 @@ pub(super) use revoke::revoke_locked;
 mod activation;
 mod apply;
 mod fence;
+mod key;
 mod outbound;
 #[cfg(test)]
 #[path = "split_storage_status_tests.rs"]
@@ -76,6 +77,7 @@ pub(crate) struct SplitRuntime {
     subscribers: Mutex<Vec<Caller>>,
     background: Mutex<Option<JoinHandle<()>>>,
     applying: Mutex<tokio::task::JoinSet<()>>,
+    key_question: Mutex<Option<key::Question>>,
     stopping: AtomicBool,
     control_epoch: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
@@ -107,6 +109,7 @@ impl SplitRuntime {
             subscribers: Mutex::new(Vec::new()),
             background: Mutex::new(None),
             applying: Mutex::default(),
+            key_question: Mutex::default(),
             stopping: AtomicBool::new(false),
             control_epoch: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
@@ -299,15 +302,17 @@ impl SplitRuntime {
         let key = async {
             #[cfg(test)]
             self.before_key_read.pass().await;
-            load_key(ctx, &config).await
+            self.key_of(ctx, &config).await
         };
         let settings = (epoch, &snapshot.revision);
-        let (key, pause) = self.unless_superseded(ctx, settings, key).await?;
+        let key = self.unless_superseded(ctx, settings, key).await?;
         Ok(Some(Prepared {
             service,
             snapshot,
+            pause: key
+                .is_none()
+                .then_some(SplitPauseReason::CredentialUnavailable),
             key,
-            pause,
             epoch,
         }))
     }
@@ -661,36 +666,6 @@ async fn snapshot(
         setup: config.split_inboxes.setup.clone(),
         definitions: config.split_inboxes.splits.clone(),
     })
-}
-
-async fn load_key(
-    ctx: &DaemonContext,
-    config: &Config,
-) -> (Option<JevApiKey>, Option<SplitPauseReason>) {
-    if !config.split_inboxes.enabled {
-        return (None, None);
-    }
-    if let Err(reason) = config.split_inboxes.validate_setup_settings() {
-        return (None, Some(reason));
-    }
-    let config = config.clone();
-    let paths = ctx.paths.clone();
-    let key = ctx
-        .blocking(move || {
-            let record = config
-                .split_inboxes
-                .setup
-                .as_ref()
-                .ok_or_else(|| OpError::internal("split setup missing"))?;
-            open_jev_key_store(record.credential_backend, &config, &paths)
-                .get(&record.credential_ref)
-                .map_err(|_| OpError::invalid_input("split credential unavailable"))
-        })
-        .await;
-    match key {
-        Ok(Some(key)) => (Some(key), None),
-        _ => (None, Some(SplitPauseReason::CredentialUnavailable)),
-    }
 }
 
 pub(crate) fn public_status(

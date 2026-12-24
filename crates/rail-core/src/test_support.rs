@@ -228,6 +228,7 @@ if [ -f "$state/locked" ]; then
   exit 1
 fi
 if [ -f "$state/hang" ]; then exec sleep 30; fi
+while [ -f "$state/held" ]; do sleep 0.02; done
 if [ "$1 $2" = "item list" ]; then
   n=$(( $(cat "$state/lists_$acct" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$state/lists_$acct"
   if [ -f "$state/fail_list_from_$acct" ] && [ "$n" -ge "$(cat "$state/fail_list_from_$acct")" ]; then
@@ -335,6 +336,21 @@ impl FakeOp {
 
     pub(crate) fn hang(&self) {
         std::fs::write(self.state.join("hang"), "").unwrap();
+    }
+
+    /// Let every command wait as if it asks the user, until `let_go`.
+    pub(crate) fn hold(&self) {
+        std::fs::write(self.state.join("held"), "").unwrap();
+    }
+
+    pub(crate) fn let_go(&self) {
+        std::fs::remove_file(self.state.join("held")).unwrap();
+    }
+
+    /// How often an item was looked up. Each read of a Jev key starts with this command.
+    pub(crate) fn lookups(&self) -> usize {
+        let argv = self.argv();
+        argv.lines().filter(|l| l.starts_with("item list")).count()
     }
 
     /// Fail any `item create` whose template contains `needle`, echoing the template.
