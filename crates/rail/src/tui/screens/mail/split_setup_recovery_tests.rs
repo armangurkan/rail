@@ -318,6 +318,8 @@ async fn recovery(escape: bool) {
         "close schedules a real authoritative list"
     );
     settle(&mut fixture.screen, refresh).await;
+    assert!(fixture.screen.ctx.split_setup_recorded);
+    finish_indexing(&mut fixture).await;
     disable_and_reopen(&mut fixture, &saved, instance).await;
     fixture.stop().await;
     assert_eq!(boundary.verifications.load(Ordering::SeqCst), 1);
@@ -385,6 +387,22 @@ async fn split_setup_create_shortcut_rechecks_availability_on_return_to_mail() {
     f.stop().await;
 }
 
+/// A save answers before Rail has built the index. Read the list until it says that it is done.
+async fn finish_indexing(f: &mut Fixture) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let refresh = f.screen.read_split_snapshot();
+            settle(&mut f.screen, refresh).await;
+            if feature_state(&f.screen) == SplitFeatureState::Ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 async fn pending_commit_reply_after_indexing(f: &mut Fixture) -> Vec<TaskResult> {
     let commit = activate(&mut f.screen, SetupFocus::Primary);
     let mut replies = execute(commit).await;
@@ -405,18 +423,7 @@ async fn pending_commit_reply_after_indexing(f: &mut Fixture) -> Vec<TaskResult>
     // Make the race deterministic: the daemon completes the index before the
     // delayed pending response reaches the setup screen.
     saved.state = SplitApplyState::SavedPendingReconcile;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let refresh = f.screen.read_split_snapshot();
-            settle(&mut f.screen, refresh).await;
-            if feature_state(&f.screen) == SplitFeatureState::Ready {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    finish_indexing(f).await;
     replies
 }
 
