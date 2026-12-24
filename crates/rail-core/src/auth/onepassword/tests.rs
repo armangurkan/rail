@@ -292,6 +292,57 @@ fn an_item_deleted_behind_rails_back_means_no_tokens() {
     assert_eq!(store.get_tokens("a@x.com").unwrap(), Some(tokens()));
 }
 
+/// Each look-up is one more start of the 1Password program.
+#[test]
+fn a_known_item_is_read_and_changed_without_a_look_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeOp::install(tmp.path());
+    let store = store(&fake);
+    store.set_tokens("a@x.com", &tokens()).unwrap();
+    let looked_up = fake.lookups();
+
+    assert_eq!(store.get_tokens("a@x.com").unwrap(), Some(tokens()));
+    store.set_tokens("a@x.com", &tokens()).unwrap();
+
+    assert_eq!(fake.lookups(), looked_up);
+}
+
+/// Another Rail that shares the vault removes the account and adds it again, so its item is new.
+/// The store of this Rail still remembers the first one.
+fn replaced_item(fake: &FakeOp) -> (OnePasswordSecretStore, TokenSet) {
+    let store = store(fake);
+    store.set_tokens("a@x.com", &tokens()).unwrap();
+    let other = self::store(fake);
+    other.delete_tokens("a@x.com").unwrap();
+    let theirs = TokenSet {
+        refresh_token: "their-refresh".into(),
+        ..tokens()
+    };
+    other.set_tokens("a@x.com", &theirs).unwrap();
+    (store, theirs)
+}
+
+#[test]
+fn an_item_replaced_behind_rails_back_is_read_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeOp::install(tmp.path());
+    let (store, theirs) = replaced_item(&fake);
+
+    assert_eq!(store.get_tokens("a@x.com").unwrap(), Some(theirs));
+}
+
+#[test]
+fn tokens_for_an_item_replaced_behind_rails_back_make_no_second_item() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = FakeOp::install(tmp.path());
+    let (store, _) = replaced_item(&fake);
+
+    store.set_tokens("a@x.com", &tokens()).unwrap();
+
+    assert_eq!(fake.items().len(), 1);
+    assert_eq!(store.get_tokens("a@x.com").unwrap(), Some(tokens()));
+}
+
 fn refusal(tmp: &tempfile::TempDir, op_path: &Path) -> SecretError {
     let config = OnePasswordConfig {
         vault: "Rail".into(),

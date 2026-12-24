@@ -349,10 +349,14 @@ fn a_failed_add_removes_no_entry_that_it_could_not_read_before() {
     secrets.get_tokens("me@example.com").unwrap_err();
     let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
     let ids = ItemIdCache::default();
+    let reads = || fake.argv().matches("item get ").count();
+    let before = reads();
 
     let failed = super::persist_new(&paths, &ids, &prepared, &tokens(), busy);
 
     assert_eq!(failed.unwrap_err().message, "the store is busy");
+    // The refused read and the check of the new tokens: 1Password can ask the user at each one.
+    assert_eq!(reads() - before, 2);
     let kept = secrets.get_tokens("me@example.com").unwrap();
     assert_eq!(kept, Some(tokens()));
 }

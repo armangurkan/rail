@@ -412,6 +412,26 @@ impl OnePasswordSecretStore {
         Ok(id)
     }
 
+    /// Do `work` with the item of `title`, or answer `None` when there is no such item. The
+    /// remembered id can be gone: another Rail can remove the account and add it again.
+    fn with_item<T>(
+        &self,
+        title: &str,
+        work: impl Fn(&str, &str) -> Result<T, SecretError>,
+    ) -> Result<Option<T>, SecretError> {
+        let vault = self.vault()?;
+        for find in [Self::find, Self::look_up] {
+            let Some(id) = find(self, title)? else {
+                break;
+            };
+            match work(&id, vault) {
+                Err(SecretError::OnePasswordNoItem(_)) => {}
+                done => return done.map(Some),
+            }
+        }
+        Ok(None)
+    }
+
     /// The item's tokens, revealed. `OnePasswordNoItem` when the id is gone.
     fn read_item(&self, id: &str, vault: &str) -> Result<TokenSet, SecretError> {
         let args = [
@@ -454,36 +474,21 @@ impl OnePasswordSecretStore {
 
 impl SecretStore for OnePasswordSecretStore {
     fn get_tokens(&self, address: &str) -> Result<Option<TokenSet>, SecretError> {
-        let title = item_title(address);
-        let Some(id) = self.find(&title)? else {
-            return Ok(None);
-        };
-        let vault = self.vault()?;
-        match self.read_item(&id, vault) {
-            Err(SecretError::OnePasswordNoItem(_)) => {
-                self.ids.forget(&self.scope(vault), &title);
-                Ok(None)
-            }
-            read => read.map(Some),
-        }
+        self.with_item(&item_title(address), |id, vault| self.read_item(id, vault))
     }
 
     fn set_tokens(&self, address: &str, tokens: &TokenSet) -> Result<(), SecretError> {
         let title = item_title(address);
         let json = template_json(&token_template(&title, tokens))?;
         let redact = [tokens.access_token.as_str(), tokens.refresh_token.as_str()];
-        let Some(id) = self.find(&title)? else {
-            return self.create(&title, &json, &redact);
-        };
-        let vault = self.vault()?;
-        let args = ["item", "edit", &id, "--vault", vault, "--format", "json"];
-        match self.op.run(&args, Some(&json), &redact) {
-            Ok(_) => self.verify_edit(&id, vault, tokens),
-            Err(SecretError::OnePasswordNoItem(_)) => {
-                self.ids.forget(&self.scope(vault), &title);
-                self.create(&title, &json, &redact)
-            }
-            Err(e) => Err(e),
+        let edited = self.with_item(&title, |id, vault| {
+            let args = ["item", "edit", id, "--vault", vault, "--format", "json"];
+            self.op.run(&args, Some(&json), &redact)?;
+            self.verify_edit(id, vault, tokens)
+        })?;
+        match edited {
+            Some(()) => Ok(()),
+            None => self.create(&title, &json, &redact),
         }
     }
 

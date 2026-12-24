@@ -340,15 +340,19 @@ fn is_listed(path: &Path, address: &str) -> bool {
 /// error all the same, and another Rail can store its own meanwhile, so the entry itself says
 /// whether it still holds the tokens of this add.
 fn take_back(secrets: &dyn SecretStore, address: &str, tokens: &TokenSet, earlier: &Earlier) {
-    let done = secrets.get_tokens(address).and_then(|now| match earlier {
-        _ if now.as_ref() != Some(tokens) => Ok(()),
-        Earlier::Tokens(earlier) => secrets.set_tokens(address, earlier),
-        Earlier::Nothing => secrets.delete_tokens(address),
+    let found = match earlier {
+        Earlier::Nothing => None,
+        Earlier::Tokens(found) => Some(found),
         // Another Rail can need an entry here, and nobody knows what it held.
         Earlier::Unreadable => {
             tracing::warn!("the tokens of an account that was not saved stay stored");
-            Ok(())
+            return;
         }
+    };
+    let done = secrets.get_tokens(address).and_then(|now| match found {
+        _ if now.as_ref() != Some(tokens) => Ok(()),
+        Some(found) => secrets.set_tokens(address, found),
+        None => secrets.delete_tokens(address),
     });
     if let Err(error) = done {
         tracing::warn!(%error, "the tokens of an account that was not saved can still be stored");
