@@ -81,6 +81,8 @@ pub fn spawn_service(
         settled_lessons: None,
         #[cfg(test)]
         admission: service.admission.clone(),
+        #[cfg(test)]
+        pass: service.pass.clone(),
     };
     let task = tokio::spawn(actor.run());
     (
@@ -176,6 +178,8 @@ struct Actor {
     settled_lessons: Option<i64>,
     #[cfg(test)]
     admission: Arc<support::AdmissionLatch>,
+    #[cfg(test)]
+    pass: Arc<support::AdmissionLatch>,
 }
 
 impl Actor {
@@ -274,6 +278,8 @@ impl Actor {
     }
 
     async fn wake(&mut self, reply: Option<Reply<()>>) {
+        #[cfg(test)]
+        self.pass.wait().await;
         if self.rebuild.is_some() {
             self.refresh_undo_wake().await;
             if let Some(reply) = reply {

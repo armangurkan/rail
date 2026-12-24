@@ -559,17 +559,10 @@ pub(super) async fn retry(
     })
 }
 
+/// Save one choice. The writer announces it, so the answer does not wait for the worker.
 async fn write(ctx: &DaemonContext, command: SplitWrite) -> Result<SplitWriteOutcome, OpError> {
     let writer = ctx.sync.writer(ctx).await?;
-    let notifies_on_commit = command.notifies_on_commit();
-    let result = writer.split_at(command, ctx.splits.now()).await?;
-    if !notifies_on_commit {
-        if let Err(error) = ctx.splits.wake().await {
-            tracing::warn!(code = ?error.code, "split edit committed but the scheduler could not wake");
-        }
-        ctx.splits.publish(ctx.paths.db_file()).await;
-    }
-    Ok(result)
+    writer.split_at(command, ctx.splits.now()).await
 }
 
 async fn validate_threads(

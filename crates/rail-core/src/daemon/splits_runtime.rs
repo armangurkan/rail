@@ -126,6 +126,18 @@ impl SplitRuntime {
         running.as_ref().expect("the actor runs").writer.clone()
     }
 
+    /// Keep the running actor busy with one pass until the returned sender drops.
+    #[cfg(test)]
+    pub(super) async fn hold_the_worker(&self) -> tokio::sync::oneshot::Sender<()> {
+        let running = self.running.lock().await;
+        let service = running.as_ref().expect("the actor runs").service.clone();
+        drop(running);
+        let (busy, go_on) = service.pause_before_pass();
+        service.notify();
+        busy.await.expect("the actor starts a pass");
+        go_on
+    }
+
     pub(super) fn control_epoch(&self) -> u64 {
         *self.control_epoch.borrow()
     }
@@ -497,20 +509,6 @@ impl SplitRuntime {
             ready: false,
             rebuild: None,
         })
-    }
-
-    pub(crate) async fn wake(&self) -> Result<(), OpError> {
-        let service = self
-            .running
-            .lock()
-            .await
-            .as_ref()
-            .filter(|active| active.ready)
-            .map(|active| active.service.clone());
-        if let Some(service) = service {
-            service.wake().await?;
-        }
-        Ok(())
     }
 
     pub(crate) async fn publish(&self, db: std::path::PathBuf) {

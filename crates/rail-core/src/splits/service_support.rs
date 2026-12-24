@@ -89,6 +89,8 @@ pub struct SplitService {
     pub(super) withdrawn: watch::Receiver<u64>,
     #[cfg(test)]
     pub(super) admission: Arc<AdmissionLatch>,
+    #[cfg(test)]
+    pub(super) pass: Arc<AdmissionLatch>,
 }
 
 impl SplitService {
@@ -106,6 +108,8 @@ impl SplitService {
             withdrawn,
             #[cfg(test)]
             admission: Arc::default(),
+            #[cfg(test)]
+            pass: Arc::default(),
         }
     }
 
@@ -119,6 +123,12 @@ impl SplitService {
         skip: usize,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         self.admission.arm(skip)
+    }
+
+    /// Hold the actor at the start of its next pass, as a pass over much mail holds it.
+    #[cfg(test)]
+    pub(crate) fn pause_before_pass(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.pass.arm(0)
     }
 
     /// Test fixtures inject an evaluator and explicitly authorize their synthetic snapshot.

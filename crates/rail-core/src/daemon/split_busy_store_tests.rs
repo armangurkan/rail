@@ -79,6 +79,18 @@ impl Session {
         writer.hold_the_store().await
     }
 
+    /// File all mail of the sender of `arrival` in the split.
+    fn sender_move(&self) -> SplitRouteRequest {
+        SplitRouteRequest {
+            threads: vec![self.thread("arrival")],
+            source_split_id: None,
+            destination_split_id: Some(self.split),
+            scope: SplitScope::Sender,
+            expected_rules_revision: self.listed.rules_revision,
+            expected_revision: self.listed.revision.clone(),
+        }
+    }
+
     fn thread(&self, name: &str) -> ThreadRef {
         let reader = Store::open_reader(&self.paths.db_file()).unwrap();
         selected(&reader, &self.listed.revision, name).thread
@@ -112,14 +124,7 @@ impl Session {
         let listed = answer::<op::SplitList>(client, &Default::default(), "the list").await;
         assert_eq!(listed.revision, self.listed.revision);
         let arrival = self.teach_request("arrival");
-        let preview = SplitRoutePreviewRequest {
-            threads: vec![arrival.thread.clone()],
-            source_split_id: None,
-            destination_split_id: Some(self.split),
-            scope: SplitScope::Sender,
-            expected_rules_revision: self.listed.rules_revision,
-            expected_revision: self.listed.revision.clone(),
-        };
+        let preview: SplitRoutePreviewRequest = self.sender_move();
         let preview = answer::<op::SplitRoutePreview>(client, &preview, "a preview").await;
         assert_eq!(preview.view_revision, listed.view_revision);
         let rules = SplitRulesListRequest {
@@ -231,6 +236,51 @@ async fn a_saved_search_answers_while_the_store_is_busy() {
     drop(job);
     let listed = super::super::teach::published(&s.client).await;
     assert_ne!(listed.revision, s.listed.revision);
+    s.daemon.stop().await;
+}
+
+/// A pass of the worker prepares and asks about several conversations.
+#[tokio::test]
+async fn a_move_of_a_sender_answers_while_the_worker_is_busy() {
+    let s = Session::start().await;
+    let busy = s.daemon.runtime.hold_the_worker().await;
+
+    let moved = answer::<op::SplitRoute>(&s.client, &s.sender_move(), "a move").await;
+
+    assert_eq!(moved.affected_conversations, 2);
+    drop(busy);
+    s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_reset_of_a_sender_answers_while_the_worker_is_busy() {
+    let s = Session::start().await;
+    let moved = answer::<op::SplitRoute>(&s.client, &s.sender_move(), "a move").await;
+    let busy = s.daemon.runtime.hold_the_worker().await;
+
+    let reset = SplitRulesResetRequest {
+        thread: s.thread("arrival"),
+        split_id: Some(s.split),
+        scope: SplitScope::Sender,
+        expected_rules_revision: moved.rules_revision,
+        expected_revision: s.listed.revision.clone(),
+    };
+    let reset = answer::<op::SplitRulesReset>(&s.client, &reset, "a reset").await;
+
+    assert_ne!(reset.rules_revision, moved.rules_revision);
+    drop(busy);
+    s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_retry_answers_while_the_worker_is_busy() {
+    let s = Session::start().await;
+    let busy = s.daemon.runtime.hold_the_worker().await;
+
+    let retry = SplitRetryRequest { thread: None };
+    answer::<op::SplitRetry>(&s.client, &retry, "a retry").await;
+
+    drop(busy);
     s.daemon.stop().await;
 }
 

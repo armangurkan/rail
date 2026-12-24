@@ -597,6 +597,38 @@ fn split_conversation_correction_explanation_uses_indexed_rule_lookups() {
     );
 }
 
+/// The observer wakes the worker and tells the windows, so no request has to wait for them.
+#[tokio::test]
+async fn split_moves_resets_and_retries_notify_the_observer_after_commit() {
+    let (dir, conn, snapshot) = persisted_fixture();
+    let (writer, task) = crate::sync::writer::spawn_writer(&dir.path().join("db")).unwrap();
+    let mut notices = writer.subscribe_changes();
+    let route = SplitWrite::Route {
+        request: request(&conn, &snapshot, &[1]),
+    };
+    writer.split_at(route.clone(), 10).await.unwrap();
+    assert_eq!(*notices.borrow_and_update(), 1, "a move between two splits");
+    assert!(writer.split_at(route, 11).await.is_err());
+    assert!(!notices.has_changed().unwrap(), "a refused move");
+
+    let reset = SplitRulesResetRequest {
+        thread: thread_ref(&conn, 1).unwrap().unwrap(),
+        split_id: None,
+        scope: SplitScope::Conversation,
+        expected_rules_revision: runtime(&conn).unwrap().rules_revision,
+        expected_revision: snapshot.revision.clone(),
+    };
+    let reset = SplitWrite::Reset { request: reset };
+    writer.split_at(reset, 12).await.unwrap();
+    assert_eq!(*notices.borrow_and_update(), 2, "a reset");
+
+    let retry = SplitWrite::Retry { thread: None };
+    writer.split_at(retry, 13).await.unwrap();
+    assert_eq!(*notices.borrow_and_update(), 3, "a retry");
+    drop(writer);
+    assert!(task.finish(std::time::Duration::from_secs(5)).await);
+}
+
 #[tokio::test]
 async fn split_conversation_correction_and_undo_notify_the_observer_after_commit() {
     let (dir, conn, snapshot) = persisted_fixture();

@@ -14,7 +14,7 @@ use crate::ops::splits::{
     SplitTeachFeedbackRequest, SplitTeachUndoRequest, SplitUndoResponse,
 };
 use crate::splits::{
-    ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, RuntimeGeneration, SplitScope,
+    ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, RuntimeGeneration,
     SplitSnapshot, ThreadRef, UndoToken, ValidatedBatch,
 };
 
@@ -142,24 +142,24 @@ pub enum SplitWriteOutcome {
 }
 
 impl SplitWrite {
-    /// The writer announces these committed choices to the existing split observer.
+    /// The writer announces every committed choice of the user, and every result of a training
+    /// run. The split observer then wakes the worker and tells the windows: no request waits
+    /// for a pass of the worker.
     pub(crate) fn notifies_on_commit(&self) -> bool {
-        match self {
-            Self::Undo { .. }
-            | Self::TeachApply { .. }
-            | Self::TeachFeedback { .. }
-            | Self::TeachUndo { .. }
-            | Self::TeachBulkApply { .. }
-            | Self::TeachBulkUndo { .. }
-            | Self::PublishRewardModel { .. }
-            | Self::ApplyRewardPoint { .. } => true,
-            Self::Route { request } => {
-                request.scope == SplitScope::Conversation
-                    && request.threads.len() == 1
-                    && request.source_split_id.is_some() != request.destination_split_id.is_some()
-            }
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::Route { .. }
+                | Self::Reset { .. }
+                | Self::Retry { .. }
+                | Self::Undo { .. }
+                | Self::TeachApply { .. }
+                | Self::TeachFeedback { .. }
+                | Self::TeachUndo { .. }
+                | Self::TeachBulkApply { .. }
+                | Self::TeachBulkUndo { .. }
+                | Self::PublishRewardModel { .. }
+                | Self::ApplyRewardPoint { .. }
+        )
     }
 }
 
