@@ -260,8 +260,8 @@ pub async fn prepare_and_probe(
 
 /// Tokens, then the store row with `save_row`, then (if asked) the client secret into
 /// 1Password, then config.toml last. The config is read again first: another front end may
-/// have added an account since `prepare_add`. A failure after the tokens puts back the ones
-/// that were there. The caller holds the config lock.
+/// have added an account since `prepare_add`. A failure takes the tokens back. The caller holds
+/// the config lock.
 pub fn persist_new(
     paths: &Paths,
     ids: &ItemIdCache,
@@ -274,20 +274,37 @@ pub fn persist_new(
     let address = &prepared.account.address;
     appended(&text, path, &config, &prepared.account)?;
     let secrets = open_secret_store(&config, paths, ids);
-    // A keychain and a 1Password vault are shared: another Rail can be signed in to this address.
-    // An entry that nobody can read has nothing to put back, and the new tokens replace it.
-    let earlier = secrets.get_tokens(address).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the earlier tokens of a new account cannot be read");
-        None
-    });
-    secrets
+    let earlier = Earlier::read(secrets.as_ref(), address);
+    let saved = secrets
         .set_tokens(address, tokens)
-        .map_err(|e| context("storing tokens", e))?;
-    let saved = save_with_tokens(paths, prepared, (&text, &config), save_row);
-    if saved.is_err() {
-        put_back(secrets.as_ref(), path, address, earlier.as_ref());
+        .map_err(|e| context("storing tokens", e))
+        .and_then(|()| save_with_tokens(paths, prepared, (&text, &config), save_row));
+    if saved.is_err() && !is_listed(path, address) {
+        take_back(secrets.as_ref(), address, tokens, &earlier);
     }
     saved
+}
+
+/// What the secret store held for an address before an add. A keychain and a 1Password vault are
+/// shared: another Rail can be signed in to this address.
+enum Earlier {
+    Nothing,
+    Tokens(TokenSet),
+    Unreadable,
+}
+
+impl Earlier {
+    /// An entry that cannot be read does not stop the add: the new tokens replace it.
+    fn read(secrets: &dyn SecretStore, address: &str) -> Self {
+        match secrets.get_tokens(address) {
+            Ok(Some(tokens)) => Self::Tokens(tokens),
+            Ok(None) => Self::Nothing,
+            Err(error) => {
+                tracing::warn!(%error, "the earlier tokens of a new account cannot be read");
+                Self::Unreadable
+            }
+        }
+    }
 }
 
 /// The steps after the tokens, config.toml last.
@@ -313,21 +330,28 @@ fn save_with_tokens(
     Ok(saved_account(config, paths, &account))
 }
 
-/// Leave the tokens of `address` as a failed add found them. An account that config.toml lists
-/// all the same keeps its new ones: the file is replaced before its folder is synced, so a write
-/// can report an error although the account is in the file.
-fn put_back(secrets: &dyn SecretStore, path: &Path, address: &str, earlier: Option<&TokenSet>) {
-    let listed = load_text_or_empty(path)
-        .is_ok_and(|(_, config)| refuse_taken(&config, path, address).is_err());
-    if listed {
-        return;
-    }
-    let done = match earlier {
-        Some(tokens) => secrets.set_tokens(address, tokens),
-        None => secrets.delete_tokens(address),
-    };
+/// True when config.toml has the account, although its save failed: the file is replaced before
+/// its folder is synced, so a write can report an error with the account in the file.
+fn is_listed(path: &Path, address: &str) -> bool {
+    load_text_or_empty(path).is_ok_and(|(_, config)| refuse_taken(&config, path, address).is_err())
+}
+
+/// Leave the entry of `address` as a failed add found it. A store can keep tokens and report an
+/// error all the same, and another Rail can store its own meanwhile, so the entry itself says
+/// whether it still holds the tokens of this add.
+fn take_back(secrets: &dyn SecretStore, address: &str, tokens: &TokenSet, earlier: &Earlier) {
+    let done = secrets.get_tokens(address).and_then(|now| match earlier {
+        _ if now.as_ref() != Some(tokens) => Ok(()),
+        Earlier::Tokens(earlier) => secrets.set_tokens(address, earlier),
+        Earlier::Nothing => secrets.delete_tokens(address),
+        // Another Rail can need an entry here, and nobody knows what it held.
+        Earlier::Unreadable => {
+            tracing::warn!("the tokens of an account that was not saved stay stored");
+            Ok(())
+        }
+    });
     if let Err(error) = done {
-        tracing::warn!(%error, "the tokens of an account that was not saved are still stored");
+        tracing::warn!(%error, "the tokens of an account that was not saved can still be stored");
     }
 }
 

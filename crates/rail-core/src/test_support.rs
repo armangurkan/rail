@@ -265,9 +265,13 @@ case "$1 $2" in
   "item edit")
     [ -f "$dir/$3.json" ] || { echo "[ERROR] 2026/10/10 08:00:00 \"$3\" isn't an item." >&2; exit 1; }
     if [ -f "$state/edit_ignores_stdin" ]; then cat > /dev/null; else cat > "$dir/$3.json"; fi
+    if [ -f "$state/unanswered" ]; then mv "$state/unanswered" "$state/fail_get"; fi
     printf '{"id":"%s"}\n' "$3" ;;
   "item get")
     [ -f "$dir/$3.json" ] || { echo "[ERROR] 2026/10/10 08:00:00 \"$3\" isn't an item." >&2; exit 1; }
+    if [ -f "$state/fail_get" ]; then
+      rm "$state/fail_get"; echo '[ERROR] 2026/10/10 08:00:00 could not get the item' >&2; exit 1
+    fi
     sed 's/.*"fields":\(\[.*\]\)}$/\1/' "$dir/$3.json"; echo ;;
   "item delete")
     rm -f "$dir/$3.json" ;;
@@ -351,6 +355,11 @@ impl FakeOp {
     pub(crate) fn lookups(&self) -> usize {
         let argv = self.argv();
         argv.lines().filter(|l| l.starts_with("item list")).count()
+    }
+
+    /// Keep what the next `item edit` writes, and fail the `item get` that checks it.
+    pub(crate) fn fail_the_check_of_the_next_edit(&self) {
+        std::fs::write(self.state.join("unanswered"), "").unwrap();
     }
 
     /// Fail any `item create` whose template contains `needle`, echoing the template.

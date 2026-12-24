@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::auth::{FileSecretStore, MemorySecretStore};
 use crate::config::SecretsBackend;
@@ -312,6 +314,90 @@ fn a_new_account_replaces_tokens_that_cannot_be_read() {
     let kept = secrets.get_tokens("me@example.com").unwrap();
     assert_eq!(kept, Some(tokens()));
     assert_eq!(fake.items().len(), 1, "the entry is replaced, not doubled");
+}
+
+/// The tokens of another Rail that is signed in to the same address.
+fn theirs() -> TokenSet {
+    TokenSet {
+        access_token: "their-access".into(),
+        refresh_token: "their-refresh".into(),
+        expires_at: 7,
+    }
+}
+
+/// A 1Password vault that another Rail uses too. It holds `theirs()`.
+fn shared_vault(tmp: &tempfile::TempDir) -> (FakeOp, Paths, Arc<dyn SecretStore>) {
+    let fake = FakeOp::install(tmp.path());
+    let text = format!("[general]\nsecrets = \"1password\"\n{}", fake.config_toml());
+    let paths = paths_with(tmp, &text);
+    let config = config::load(&paths.config_file()).unwrap();
+    let secrets = open_secret_store(&config, &paths, &ItemIdCache::default());
+    secrets.set_tokens("me@example.com", &theirs()).unwrap();
+    (fake, paths, secrets)
+}
+
+fn busy(_: &AccountConfig) -> Result<(), OpError> {
+    Err(OpError::internal("the store is busy"))
+}
+
+/// A locked vault or a refused keychain says nothing about the entry: another Rail can use it.
+#[test]
+fn a_failed_add_removes_no_entry_that_it_could_not_read_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, paths, secrets) = shared_vault(&tmp);
+    fake.rename_field("refresh_token", "note");
+    secrets.get_tokens("me@example.com").unwrap_err();
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    let ids = ItemIdCache::default();
+
+    let failed = super::persist_new(&paths, &ids, &prepared, &tokens(), busy);
+
+    assert_eq!(failed.unwrap_err().message, "the store is busy");
+    let kept = secrets.get_tokens("me@example.com").unwrap();
+    assert_eq!(kept, Some(tokens()));
+}
+
+/// 1Password can store the tokens and then not answer when Rail checks them.
+#[test]
+fn tokens_that_are_stored_although_their_save_reports_an_error_are_taken_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (fake, paths, secrets) = shared_vault(&tmp);
+    let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+    fake.fail_the_check_of_the_next_edit();
+
+    let refused = persist_new(&paths, &ItemIdCache::default(), &prepared, &tokens()).unwrap_err();
+
+    assert!(refused.message.starts_with("storing tokens: "), "{refused}");
+    let kept = secrets.get_tokens("me@example.com").unwrap();
+    assert_eq!(kept, Some(theirs()));
+}
+
+/// Another Rail can sign in to the same address while this add runs.
+#[test]
+fn a_failed_add_leaves_the_tokens_that_another_rail_has_stored_since() {
+    for earlier in [None, Some(theirs())] {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths_with(&tmp, "[general]\nsecrets = \"file\"\n");
+        let prepared = prepare_add(&paths, &request("me@example.com"), value("sec")).unwrap();
+        let secrets = FileSecretStore::new(paths.secrets_file());
+        if let Some(earlier) = &earlier {
+            secrets.set_tokens("me@example.com", earlier).unwrap();
+        }
+        let newest = TokenSet {
+            expires_at: 9,
+            ..theirs()
+        };
+        let ids = ItemIdCache::default();
+
+        let failed = super::persist_new(&paths, &ids, &prepared, &tokens(), |account| {
+            secrets.set_tokens("me@example.com", &newest).unwrap();
+            busy(account)
+        });
+
+        assert_eq!(failed.unwrap_err().message, "the store is busy");
+        let found = earlier.map(|_| "found tokens");
+        assert_eq!(kept_tokens(&paths), Some(newest), "the add {found:?}");
+    }
 }
 
 #[test]
