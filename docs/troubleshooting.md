@@ -63,6 +63,8 @@ See [Sync settings](configuration.md#sync-settings).
 | Rail reaches the daily request limit | **Manage split inboxes** shows the reset time in your local time zone. To resume sooner, raise the limit above today's usage or enter `Unlimited` in **Jev setup settings**. |
 | Jev requested a pause | **Manage split inboxes** shows the provider's retry time when available. This pause also applies when the daily request limit is `Unlimited`. |
 | The sidebar says **Jev unavailable** after a timeout | Open **Manage split inboxes** for the retry time. Rail tests recovery by sending one queued conversation from an approved account to TypeSafe for classification. Rail remembers the wait across restarts. |
+| **Manage split inboxes** says that no account is selected | The account that you selected for sorting was removed, or `accounts` in the settings is empty. Choose an account in **Jev setup settings**. |
+| **Manage split inboxes** says that this version of Rail cannot use the saved Jev setup | The configuration file holds the setup of a newer Rail. Update Rail on this computer. |
 | One conversation needs another evaluation | Select it and choose **Retry split evaluation** when available. The daily limit and account consent still apply. |
 
 For the setup steps and the data a request can include, see [Reading split inboxes](reading.md#split-inboxes) and [Jev privacy](security.md#jev-split-inboxes).

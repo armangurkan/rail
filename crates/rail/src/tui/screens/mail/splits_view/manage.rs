@@ -208,7 +208,17 @@ impl SplitUi {
             Some(SplitPauseReason::StorageFailed) => {
                 "Rail could not access its local split index.".into()
             }
-            _ => "Sorting is paused. Your mail is still available.".into(),
+            Some(SplitPauseReason::InvalidConfig) => {
+                "No account is selected. Choose one in Jev setup settings.".into()
+            }
+            Some(SplitPauseReason::UnsupportedSetup) => {
+                "This version of Rail cannot use the saved Jev setup. Update Rail.".into()
+            }
+            // The list has a state of its own for a missing setup, and nothing pauses for one
+            // invalid answer. Other notices send the user here, so a new reason needs its text.
+            Some(SplitPauseReason::SetupRequired | SplitPauseReason::InvalidResponse) | None => {
+                "Sorting is paused. Your mail is still available.".into()
+            }
         }
     }
 

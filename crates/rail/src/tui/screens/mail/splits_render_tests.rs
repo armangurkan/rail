@@ -71,6 +71,64 @@ fn split_manager_shows_provider_pause_and_available_retry_time() {
     }
 }
 
+/// The keys of the split actions and the split preview send the user to this page for the reason.
+#[test]
+fn split_manager_names_the_reason_of_each_pause() {
+    use crate::tui::test_util::{NOW, snapshot};
+    use rail_core::ops::splits::{SplitFeatureState, SplitPauseReason as Pause};
+
+    let clock = crate::tui::clock::Clock::fixed(NOW, jiff::tz::TimeZone::UTC);
+    for (reason, text) in [
+        (Pause::AuthFailed, "Reconnect Jev to continue sorting."),
+        (
+            Pause::CredentialUnavailable,
+            "Reconnect Jev to continue sorting.",
+        ),
+        (Pause::RateLimited, "Jev requested a pause."),
+        (
+            Pause::ProviderUnavailable,
+            "Checking whether Jev is available.",
+        ),
+        (Pause::BudgetPaused, "0/100 daily requests used."),
+        (
+            Pause::StorageFailed,
+            "Rail could not access its local split index.",
+        ),
+        (Pause::ReconcilePending, "Preparing the local split index."),
+        (
+            Pause::InvalidConfig,
+            "No account is selected. Choose one in Jev setup settings.",
+        ),
+        (
+            Pause::UnsupportedSetup,
+            "This version of Rail cannot use the saved Jev setup. Update Rail.",
+        ),
+    ] {
+        let mut paused = super::listing();
+        paused.feature_state = SplitFeatureState::Paused;
+        paused.service_status.pause_reason = Some(reason);
+        paused.service_status.requests_started_today = 0;
+        paused.service_status.daily_request_limit = 100;
+        let manager = SplitUi::new(paused, rail_core::config::FieldKeys::Basic);
+        for (width, height) in [(90, 24), (150, 40)] {
+            let drawn = snapshot(width, height, |frame| {
+                manager.view_at(
+                    frame,
+                    frame.area(),
+                    &Theme::default(),
+                    Icons::Ascii,
+                    &clock,
+                    crate::tui::screens::mail::splits::TeachUndo::Unavailable,
+                )
+            });
+            assert!(
+                drawn.contains(text),
+                "{reason:?} at {width}x{height}: {drawn}"
+            );
+        }
+    }
+}
+
 pub(super) fn assert_styled(ui: &SplitUi, theme: &Theme, icons: Icons, width: u16, height: u16) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
