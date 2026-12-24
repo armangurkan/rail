@@ -221,6 +221,7 @@ impl Hand for () {
 pub struct Hands<'a, X, E, F> {
     pub suspend: &'a mut X,
     pub input: &'a mut Input<E, F>,
+    pub ownership: &'a interrupts::Run,
 }
 
 impl<X, E, F> Hand for Hands<'_, X, E, F>
@@ -230,6 +231,11 @@ where
     F: FnMut() -> E,
 {
     fn run_editor(&mut self, command: &[String], path: &Path) -> Result<i32, String> {
+        // The terminal may be gone when Rail is told to end, and the library's search for keys
+        // on such a terminal has no end. The loop ends at its next look.
+        if self.ownership.told_to_end() {
+            return Err("Rail was told to end, so it opens no editor".to_string());
+        }
         // Nothing reads the tty but the editor while it runs.
         self.input.close();
         let result = run_editor_blocking(self.suspend, command, path);
@@ -385,6 +391,22 @@ pub(super) mod interrupts {
                 || (state.quiet == 0 && state.pending.swap(false, Ordering::SeqCst))
         }
 
+        /// Whether SIGHUP or SIGTERM has come. A pending Ctrl-C stays for `should_quit`.
+        pub fn told_to_end(&self) -> bool {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.pending_termination.load(Ordering::SeqCst)
+        }
+
+        /// A run apart from the signals of this process, told to end by `told`.
+        #[cfg(test)]
+        pub fn told_by(told: Arc<AtomicBool>) -> Self {
+            let state = State {
+                pending_termination: told,
+                ..State::unregistered()
+            };
+            Self::acquire(Arc::new(Mutex::new(state)))
+        }
+
         #[cfg(test)]
         pub fn isolated() -> (Self, Arc<AtomicBool>) {
             let state = Arc::new(Mutex::new(State::unregistered()));
@@ -490,6 +512,18 @@ pub(super) mod interrupts {
             state.lock().unwrap().pending.store(true, Ordering::SeqCst);
             let run = Run::acquire(state);
             assert!(run.should_quit());
+        }
+
+        #[test]
+        fn a_look_for_the_end_leaves_a_pending_interrupt_for_the_loop() {
+            let state = state();
+            let run = Run::acquire(state.clone());
+            state.lock().unwrap().pending.store(true, Ordering::SeqCst);
+            assert!(
+                !run.told_to_end(),
+                "an interrupt does not close the terminal"
+            );
+            assert!(run.should_quit(), "the interrupt is still owed");
         }
 
         #[test]
@@ -641,6 +675,10 @@ pub(super) mod interrupts {
         }
 
         pub fn should_quit(&self) -> bool {
+            false
+        }
+
+        pub fn told_to_end(&self) -> bool {
             false
         }
     }

@@ -24,6 +24,19 @@ done
 exit 130
 "#;
 
+/// An editor that leaves a draft with a faulty header, and ends well when its terminal closes.
+/// Rail opens the editor again for such a draft.
+const FAULTY_EDITOR: &str = r#"trap 'exit 0' HUP TERM
+printf 'no header\n' > "$1"
+printf '\nQA_EDITOR_PARENT=%s\nQA_EDITOR_PID=%s\nQA_EDITOR_READY\n' "$PPID" "$$"
+looks=0
+while [ "$looks" -lt 600 ]; do
+    looks=$((looks + 1))
+    sleep 0.05
+done
+exit 91
+"#;
+
 const BOX: &str = "Keep what you wrote?";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -129,6 +142,21 @@ async fn split_pty_rail_ends_when_its_terminal_closes_while_the_editor_runs() {
     http.finish().await;
 }
 
+/// The draft asks for the editor again, but Rail has been told to end: it opens no second one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_pty_rail_ends_when_its_terminal_closes_over_a_draft_with_a_faulty_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = StopsDaemon(&dir);
+    let paths = super::seed(&dir);
+    install_editor(&dir, &paths, FAULTY_EDITOR);
+    let http = Http::start().await;
+    let mut terminal = Terminal::start(&dir, &http.endpoint).await;
+
+    signals::open_editor_for_a_new_message(&mut terminal).await;
+    terminal.close_under_rail().await;
+    http.finish().await;
+}
+
 /// The box is answered with yes: the message holds the editor's `text`.
 async fn keeps(terminal: &mut Terminal, text: &str) {
     terminal
@@ -139,8 +167,12 @@ async fn keeps(terminal: &mut Terminal, text: &str) {
 }
 
 fn install_held_editor(dir: &tempfile::TempDir, paths: &Paths) {
-    let script = dir.path().join("held-editor.sh");
-    let text = format!("QA_DIR={}\n{HELD_EDITOR}", quoted(dir.path()));
+    install_editor(dir, paths, HELD_EDITOR);
+}
+
+fn install_editor(dir: &tempfile::TempDir, paths: &Paths, editor: &str) {
+    let script = dir.path().join("test-editor.sh");
+    let text = format!("QA_DIR={}\n{editor}", quoted(dir.path()));
     std::fs::write(&script, text).unwrap();
     signals::use_editor(paths, &format!("/bin/sh {}", quoted(&script)));
 }

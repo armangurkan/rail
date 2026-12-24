@@ -105,6 +105,7 @@ async fn drive_loop<E: Stream<Item = io::Result<TermEvent>> + Unpin>(
     let mut hands = Hands {
         suspend,
         input: &mut input,
+        ownership,
     };
     start_screen(app, &mut tasks, &mut hands);
     redraw(terminal, app, hands.suspend)?;
@@ -371,6 +372,10 @@ async fn supervise(mut work: AbortOnDrop, sink: TaskSink) {
 #[cfg(test)]
 #[path = "paste_tests.rs"]
 mod paste_tests;
+
+#[cfg(all(test, unix))]
+#[path = "run_end_tests.rs"]
+mod end_tests;
 
 #[cfg(test)]
 mod tests {
