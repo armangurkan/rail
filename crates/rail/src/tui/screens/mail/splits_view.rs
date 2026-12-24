@@ -469,9 +469,19 @@ impl SplitUi {
         self.route_status_rows(rows, width, theme);
         plain(
             rows,
-            "Tab: scope/actions   Enter: choose   Esc: back",
+            &self.last_line("Tab: scope/actions   Enter: choose"),
             theme.muted,
         );
+    }
+
+    /// The keys of a page, and where Esc leads now.
+    fn last_line(&self, keys: &str) -> String {
+        let escape = if self.escape_closes() {
+            "close"
+        } else {
+            "back"
+        };
+        format!("{keys}   Esc: {escape}")
     }
 
     fn rules_rows(&self, rows: &mut Vec<Row>, width: usize, theme: &Theme, icons: Icons) {
@@ -516,7 +526,7 @@ impl SplitUi {
         self.reset_rows(rows, width, theme, icons);
         plain(
             rows,
-            "Tab: choices   Enter: clear named scope   Esc: back",
+            &self.last_line("Tab: choices   Enter: clear named scope"),
             theme.muted,
         );
     }

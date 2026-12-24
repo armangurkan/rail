@@ -127,6 +127,25 @@ async fn route_submit_waits_through_explicit_refresh_without_keys() {
     assert_eq!(terminal.observed_keys, [0, 0, 1, 1, 2, 2]);
 }
 
+/// While a request of the user runs, the last line says that Esc closes the window.
+#[tokio::test]
+async fn route_submit_waits_while_the_last_line_says_that_escape_closes() {
+    let counting = refresh_frame()
+        .replace("Refreshing split choices", "Saving or loading")
+        .replace("Esc: back ", "Esc: close");
+    let (result, keys, _) = scripted_route(vec![
+        route_frame("Cancel", true),
+        route_frame("Preview", true),
+        route_frame("Preview", true),
+        counting,
+        route_frame("Move", false),
+        route_frame("Move", false),
+    ])
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(keys, [b"\t".to_vec(), b"\r".to_vec(), b"\r".to_vec()]);
+}
+
 #[tokio::test]
 async fn route_submit_rejects_negative_states_during_refresh() {
     let pending = refresh_frame();

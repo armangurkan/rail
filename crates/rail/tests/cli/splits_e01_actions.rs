@@ -466,6 +466,7 @@ fn route_pending(values: &[&str]) -> Result<bool, &'static str> {
         "Move (unavailable)",
         "Preview (unavailable)",
         "Tab: scope/actions   Enter: choose   Esc: back",
+        "Tab: scope/actions   Enter: choose   Esc: close",
         "A conversation choice takes priority.",
         "A sender choice takes priority.",
         "Review routing rules for the current result.",

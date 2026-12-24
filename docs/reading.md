@@ -260,9 +260,10 @@ Before applying a sender or domain rule, review the affected conversation count.
 When new mail or a sorting answer changes the split view, Rail asks for the
 preview again by itself, at most once every 2 seconds. Until the new count
 arrives, the old count stays in its place with **Updating...** after it. Between
-two updates the main control is **Preview**: `Enter` there asks for the new count
-at once and applies no rule. A delayed notification for a routing revision you
-already previewed keeps the count.
+two updates, when you have not pressed `Enter` yet, the main control is
+**Preview**: `Enter` there asks for the new count at once and applies no rule. A
+delayed notification for a routing revision you already previewed keeps the
+count.
 
 If you press `Enter` on **Move**, **Add** or **Remove** while the count updates,
 Rail keeps that key and shows **Kept:**. Rail applies the rule only if the new

@@ -173,6 +173,50 @@ fn split_renewal_escape_returns_to_mail_while_a_move_is_saved() {
     assert!(ui.key(key(KeyCode::Esc)).close, "as the window says");
 }
 
+/// The last line of the window names what Esc does in this state, and Esc does it.
+fn last_line_names_esc(state: &str, mut ui: SplitUi, closes: bool) {
+    let (named, other) = if closes {
+        ("Esc: close", "Esc: back")
+    } else {
+        ("Esc: back", "Esc: close")
+    };
+    let frame = drawn(&ui);
+    assert!(
+        frame.contains(named) && !frame.contains(other),
+        "{state}: {frame}"
+    );
+    assert_eq!(ui.key(key(KeyCode::Esc)).close, closes, "{state}");
+}
+
+#[test]
+fn split_last_line_says_whether_escape_closes_the_window_or_goes_back() {
+    let mut counting = sender_route();
+    preview_ticket(enter(&mut counting));
+    last_line_names_esc("the first number is counted", counting, true);
+
+    let mut counted = sender_route();
+    shown(&mut counted, 1, 4);
+    last_line_names_esc("the number is shown", counted, false);
+
+    let (renewing, _) = renewing();
+    last_line_names_esc("Rail renews the number", renewing, false);
+
+    let mut moving = sender_route();
+    shown(&mut moving, 1, 4);
+    route_request(enter(&mut moving));
+    last_line_names_esc("a Move is saved", moving, true);
+
+    let mut reasons = ui();
+    reasons.open_rules(thread(1), rules());
+    last_line_names_esc("the reasons are shown", reasons, false);
+
+    let mut resetting = ui();
+    resetting.open_rules(thread(1), rules());
+    let reset = enter(&mut resetting).expect("a reset is sent");
+    assert!(matches!(reset.command, SplitCommand::Reset(_)));
+    last_line_names_esc("a reset is saved", resetting, true);
+}
+
 #[test]
 fn split_renewal_a_kept_enter_does_not_rename_the_control_between_two_renewals() {
     let mut ui = sender_route();
