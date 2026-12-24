@@ -297,7 +297,11 @@ async fn finish_add(
         Ok(tokens) => tokens,
         Err(error) => return Some(failed(error)),
     };
-    let writer = ctx.sync.writer(&ctx).await;
+    // Without a writer the row cannot be saved, and the tokens would belong to no account.
+    let writer = match ctx.sync.writer(&ctx).await {
+        Ok(writer) => writer,
+        Err(error) => return Some(failed(error)),
+    };
     if !ctx.pending.start_saving(&id) {
         tracing::warn!(id = %id, "result discarded: the operation was cancelled");
         return None;
@@ -311,7 +315,7 @@ async fn finish_add(
                 &ctx.op_ids,
                 &prepared,
                 &tokens,
-                save_row(writer),
+                save_row(Ok(writer)),
             )
         })
         .await;

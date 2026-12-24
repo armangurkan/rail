@@ -135,3 +135,28 @@ async fn a_login_whose_store_cannot_open_fails_and_keeps_its_tokens() {
     let tokens = secrets.get_tokens("me@example.com").unwrap().unwrap();
     assert_eq!(tokens.access_token, ACCESS);
 }
+
+/// Without a writer no account can be added. Its tokens must not stay: no account would use them,
+/// and nothing would remove them.
+#[tokio::test]
+async fn an_account_add_whose_store_cannot_open_fails_and_keeps_no_tokens() {
+    let mut h = harness_with(FILE_BACKEND, |paths, ctx| {
+        std::fs::create_dir_all(paths.db_file()).unwrap();
+        ctx
+    })
+    .await;
+    let request = add_request("me@example.com");
+    let begun = h.client.call::<AccountAddBegin>(&request).await.unwrap();
+
+    browser(&mut h.urls, &format!("code={CODE}")).await;
+
+    let state = wait(&h.client, &begun.id, 10).await.state;
+    let PendingState::Failed { error } = state else {
+        panic!("an account add without a store must fail: {state:?}")
+    };
+    assert_eq!(error.code, ErrorCode::Store, "{error:?}");
+    let secrets = FileSecretStore::new(h.paths.secrets_file());
+    assert!(secrets.get_tokens("me@example.com").unwrap().is_none());
+    let config = std::fs::read_to_string(h.paths.config_file()).unwrap();
+    assert_eq!(config, FILE_BACKEND, "the file names no new account");
+}
