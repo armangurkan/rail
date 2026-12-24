@@ -20,13 +20,8 @@ async fn in_time<T>(work: impl Future<Output = T>, what: &str) -> T {
 }
 
 impl Session {
-    /// Change the name of the split in the file, as an editor does. The daemon does not know it.
     fn rename_by_hand(&self) -> ConfigRevision {
-        let file = self.paths.config_file();
-        let text = std::fs::read_to_string(&file).unwrap();
-        let text = text.replace("name='Incidents'", "name='Outages'");
-        std::fs::write(&file, &text).unwrap();
-        ConfigRevision::from_bytes(text.as_bytes())
+        self.edit_by_hand("name='Incidents'", "name='Outages'")
     }
 
     /// Send a request that needs a new index. A save of another window overtakes this index,
@@ -166,11 +161,12 @@ async fn a_list_is_read_again_when_a_save_overtakes_its_index() {
     s.daemon.stop().await;
 }
 
+/// `:time` changes no split, so the index stays, and the preview does not wait for another one.
 #[tokio::test]
 async fn a_preview_is_read_again_when_a_save_overtakes_its_index() {
     let s = Session::start().await;
     let mut preview = s.sender_move();
-    let settings = s.rename_by_hand();
+    let settings = s.edit_by_hand("[general]\n", "[general]\ntime='12h'\n");
     preview.expected_revision = settings.clone();
 
     let preview = s
@@ -178,6 +174,29 @@ async fn a_preview_is_read_again_when_a_save_overtakes_its_index() {
         .await;
 
     assert_eq!(preview.unwrap().affected_conversations, 2);
+    s.daemon.stop().await;
+}
+
+/// The setup is still there, so the answer must not send the user to it.
+#[tokio::test]
+async fn a_move_reviewed_before_a_change_hears_of_the_change_while_rail_indexes() {
+    let s = Session::start().await;
+    let reviewed = s.sender_move();
+    let index = &s.daemon.runtime.before_rebuild_scan;
+    index.armed.store(true, Ordering::SeqCst);
+    s.rename_by_hand();
+
+    let preview = s.client.call::<op::SplitRoutePreview>(&reviewed);
+    let preview = in_time(preview, "the preview of the move").await;
+    in_time(index.reached.notified(), "the index is held").await;
+    let moved = s.client.call::<op::SplitRoute>(&reviewed);
+    let moved = in_time(moved, "the move").await;
+
+    for refused in [preview.map(drop), moved.map(drop)] {
+        assert_eq!(refused.unwrap_err().detail.unwrap().get(), "conflict");
+    }
+    index.armed.store(false, Ordering::SeqCst);
+    index.release.notify_one();
     s.daemon.stop().await;
 }
 

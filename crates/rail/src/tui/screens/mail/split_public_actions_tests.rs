@@ -250,6 +250,50 @@ fn split_public_paused_snapshot_rejects_routing_writes() {
     }
 }
 
+fn indexing() -> SplitListResponse {
+    let mut snapshot = listing();
+    snapshot.feature_state = SplitFeatureState::Paused;
+    snapshot.service_status.pause_reason = Some(SplitPauseReason::ReconcilePending);
+    snapshot
+}
+
+#[test]
+fn split_public_teach_me_opens_while_rail_prepares_the_index() {
+    let ui = dialog(prepare_public_split_action(
+        PublicSplitAction::Explain,
+        indexing(),
+        vec![thread(1)],
+        None,
+        Some(rules()),
+        FieldKeys::Basic,
+    ));
+    assert_eq!(ui.page(), Page::Teach);
+}
+
+#[test]
+fn split_public_actions_say_that_rail_prepares_the_index() {
+    for action in [
+        PublicSplitAction::Move,
+        PublicSplitAction::Remove,
+        PublicSplitAction::Reset,
+        PublicSplitAction::Retry,
+    ] {
+        let refused = prepare_public_split_action(
+            action,
+            indexing(),
+            vec![thread(1)],
+            Some(id(1)),
+            Some(rules()),
+            FieldKeys::Basic,
+        );
+        assert_eq!(
+            refused.err(),
+            Some("Preparing the local split index. Try again when it is ready."),
+            "{action:?}"
+        );
+    }
+}
+
 #[test]
 fn split_public_paused_explain_is_read_only_and_focuses_a_safe_action() {
     let mut snapshot = listing();

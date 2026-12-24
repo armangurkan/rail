@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use rail_core::config::FieldKeys;
-use rail_core::ops::splits::{SplitFeatureState, SplitListResponse, SplitRulesListResponse};
+use rail_core::ops::splits::{
+    SplitFeatureState, SplitListResponse, SplitPauseReason, SplitRulesListResponse,
+};
 use rail_core::splits::{SplitId, ThreadRef};
 
 use super::splits::{SplitUi, UiOutcome};
@@ -74,8 +76,12 @@ fn validate_readiness(
     action: PublicSplitAction,
     snapshot: &SplitListResponse,
 ) -> Result<(), &'static str> {
+    let indexing = snapshot.service_status.pause_reason == Some(SplitPauseReason::ReconcilePending);
     match snapshot.feature_state {
         SplitFeatureState::Ready => Ok(()),
+        SplitFeatureState::Paused if indexing && action != PublicSplitAction::Explain => {
+            Err("Preparing the local split index. Try again when it is ready.")
+        }
         SplitFeatureState::Paused
             if snapshot.local_routing_ready()
                 || matches!(

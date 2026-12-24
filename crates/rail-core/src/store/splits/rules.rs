@@ -156,11 +156,16 @@ fn check_revisions(
     rules: RulesRevision,
 ) -> StoreResult<RuntimeState> {
     let state = runtime(conn)?;
-    if !state.enabled || !state.ready {
+    if !state.enabled {
         return Err(SplitStoreError::NotReady);
     }
+    // What was reviewed under other settings is out of date, also while Rail still builds the
+    // index of the new ones.
     if &state.revision != revision || state.rules_revision != rules {
         return Err(SplitStoreError::Conflict);
+    }
+    if !state.ready {
+        return Err(SplitStoreError::NotReady);
     }
     Ok(state)
 }
