@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::auth::jev_key::open_jev_key_store;
-use crate::config::Config;
+use crate::config::{Config, SecretsBackend};
+use crate::ops::ErrorCode;
 use crate::sync::CONFIG_CHECK;
 use crate::test_support::FakeOp;
 
@@ -71,14 +72,27 @@ impl Vault {
         until(|| !kept(), "the question for the key is dropped").await;
     }
 
-    /// Change the file as an editor or `:time` does. The daemon does not know it.
     fn edit(&self, from: &str, to: &str) -> ConfigRevision {
-        let file = self.s.paths.config_file();
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.contains(from), "the file has {from}");
-        let text = text.replace(from, to);
-        std::fs::write(&file, &text).unwrap();
-        ConfigRevision::from_bytes(text.as_bytes())
+        self.s.edit_by_hand(from, to)
+    }
+
+    /// Rail sorts with these settings. It can still build their index when it answers.
+    async fn sorts_with(&self, listed: &SplitListResponse) {
+        let paused = listed.service_status.pause_reason;
+        let sorts = matches!(paused, None | Some(SplitPauseReason::ReconcilePending));
+        assert!(sorts, "{paused:?}");
+        self.s.wait_for_pause(None).await;
+    }
+
+    /// Read the key from another store. Both stores have it. A setup records its consent first,
+    /// and it stops the worker for that: do not call this while Rail builds an index.
+    fn read_the_key_from(&self, backend: SecretsBackend) -> ConfigRevision {
+        let mut moved: Config = self.s.file();
+        let setup = moved.split_inboxes.setup.as_mut().unwrap();
+        let earlier = std::mem::replace(&mut setup.credential_backend, backend);
+        hosted_consent::record_fixture_consent(&self.s.paths, &moved.split_inboxes).unwrap();
+        let named = |store: SecretsBackend| format!("credential_backend='{}'", store.as_str());
+        self.edit(&named(earlier), &named(backend))
     }
 
     /// Ask for the list of changed settings. 1Password asks the user, who does not answer yet.
@@ -116,7 +130,28 @@ async fn changes_of_other_settings_open_no_second_question() {
 
     let listed = listed(listing).await;
     assert_eq!(listed.revision, newest);
-    assert_eq!(listed.service_status.pause_reason, None);
+    v.sorts_with(&listed).await;
+    assert_eq!(v.questions(), 1);
+    v.s.daemon.stop().await;
+}
+
+/// Rail serves the earlier settings again without a key. The question is still on the screen.
+#[tokio::test]
+async fn an_undone_change_opens_no_second_question_later() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+
+    let undone = v.edit("name='Outages'", "name='Incidents'");
+    assert_eq!(listed(listing).await.revision, undone);
+    tokio::time::sleep(ASKS_AGAIN).await;
+    let newest = v.edit("name='Incidents'", "name='Alarms'");
+    tokio::time::sleep(ASKS_AGAIN).await;
+    assert_eq!(v.questions(), 1);
+    v.op.let_go();
+
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    v.sorts_with(&listed).await;
     assert_eq!(v.questions(), 1);
     v.s.daemon.stop().await;
 }
@@ -132,7 +167,7 @@ async fn an_answer_for_earlier_settings_serves_the_newer_ones() {
 
     let listed = listed(listing).await;
     assert_eq!(listed.revision, newest);
-    assert_eq!(listed.service_status.pause_reason, None);
+    v.sorts_with(&listed).await;
     assert_eq!(v.questions(), 1);
     v.forgets_the_question().await;
     v.s.daemon.stop().await;
@@ -153,7 +188,7 @@ async fn a_save_opens_no_second_question() {
 
     let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
     assert_eq!(listed.revision, newer.revision);
-    assert_eq!(listed.service_status.pause_reason, None);
+    v.sorts_with(&listed).await;
     assert_eq!(v.questions(), 1);
     v.s.daemon.stop().await;
 }
@@ -176,26 +211,83 @@ async fn a_refused_key_is_refused_for_the_newer_settings_too() {
     v.s.daemon.stop().await;
 }
 
+/// The user can unlock 1Password while the file has an error. Later settings ask again.
+#[tokio::test]
+async fn a_refusal_does_not_outlive_an_error_in_the_file() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+
+    v.edit("enabled=true", "enabled=yes");
+    let refused = tokio::time::timeout(BY_HAND, listing).await.unwrap();
+    refused.unwrap().unwrap_err();
+    v.op.lock();
+    v.op.let_go();
+    v.forgets_the_question().await;
+    v.op.unlock();
+    let newest = v.edit("enabled=yes", "enabled=true");
+
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    v.sorts_with(&listed).await;
+    v.s.daemon.stop().await;
+}
+
+/// Rail tries the same settings again every two seconds until the store takes them.
+#[tokio::test]
+async fn a_failure_of_the_store_opens_no_second_question() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+    let store = crate::store::Store::open(&v.s.paths.db_file()).unwrap();
+    let sql = |text: &str| store.conn().execute_batch(text).unwrap();
+    sql(
+        "CREATE TRIGGER reject_split_reconcile BEFORE UPDATE OF config_revision ON split_runtime
+         WHEN NEW.config_revision <> OLD.config_revision
+         BEGIN SELECT RAISE(ABORT,'synthetic split reconciliation failure'); END;",
+    );
+
+    v.op.let_go();
+    let refused = tokio::time::timeout(BY_HAND, listing).await.unwrap();
+    assert_eq!(refused.unwrap().unwrap_err().code, ErrorCode::Store);
+    tokio::time::sleep(ASKS_AGAIN).await;
+    sql("DROP TRIGGER reject_split_reconcile");
+
+    v.s.wait_for_pause(None).await;
+    assert_eq!(v.questions(), 1);
+    v.s.daemon.stop().await;
+}
+
 /// The question of the earlier settings stays open here until the end.
 #[tokio::test]
 async fn settings_with_another_key_do_not_wait_for_the_open_question() {
     let v = Vault::start().await;
     let listing = v.list_with_an_open_question().await;
 
-    // The file store still has the key of the fixture. A setup records its consent first.
-    let mut moved: Config = v.s.file();
-    let setup = moved.split_inboxes.setup.as_mut().unwrap();
-    setup.credential_backend = config::SecretsBackend::File;
-    hosted_consent::record_fixture_consent(&v.s.paths, &moved.split_inboxes).unwrap();
-    let newest = v.edit(
-        "credential_backend='1password'",
-        "credential_backend='file'",
-    );
+    let newest = v.read_the_key_from(SecretsBackend::File);
 
     let listed = listed(listing).await;
     assert_eq!(listed.revision, newest);
-    assert_eq!(listed.service_status.pause_reason, None);
+    v.sorts_with(&listed).await;
     v.op.let_go();
+    v.s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_way_back_to_an_earlier_key_waits_for_its_open_question() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+    v.read_the_key_from(SecretsBackend::File);
+    let listed = listed(listing).await;
+    v.sorts_with(&listed).await;
+
+    let newest = v.read_the_key_from(SecretsBackend::OnePassword);
+    tokio::time::sleep(ASKS_AGAIN).await;
+    assert_eq!(v.questions(), 1);
+    v.op.let_go();
+
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    v.sorts_with(&listed).await;
+    assert_eq!(v.questions(), 1);
     v.s.daemon.stop().await;
 }
 
@@ -208,7 +300,8 @@ async fn a_key_that_arrives_after_the_switch_off_is_not_kept() {
 
     let listed = listed(listing).await;
     assert_eq!(listed.feature_state, SplitFeatureState::Disabled);
-    v.forgets_the_question().await;
+    tokio::time::sleep(ASKS_AGAIN).await;
     v.op.let_go();
+    v.forgets_the_question().await;
     v.s.daemon.stop().await;
 }

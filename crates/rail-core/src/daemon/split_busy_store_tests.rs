@@ -199,6 +199,16 @@ impl Session {
         store.put(&key, &secret).unwrap();
     }
 
+    /// Change the file as an editor or `:time` does. The daemon does not know it.
+    fn edit_by_hand(&self, from: &str, to: &str) -> ConfigRevision {
+        let file = self.paths.config_file();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "the file has {from}");
+        let text = text.replace(from, to);
+        std::fs::write(&file, &text).unwrap();
+        ConfigRevision::from_bytes(text.as_bytes())
+    }
+
     async fn wait_for_pause(&self, paused: Option<SplitPauseReason>) {
         tokio::time::timeout(LIMIT, async {
             let request = SplitListRequest::default();

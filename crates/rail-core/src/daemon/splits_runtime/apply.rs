@@ -16,7 +16,7 @@ impl SplitRuntime {
             let _edit = self.editing.lock().await;
             self.begin(ctx, prepared).await?;
         }
-        self.forget_key();
+        self.forget_answers();
         Ok(())
     }
 

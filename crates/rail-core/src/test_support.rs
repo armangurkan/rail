@@ -334,6 +334,10 @@ impl FakeOp {
 
     /// Make `item edit` read its template and keep the old item, answering as if it worked:
     /// what a CLI that took its edits from arguments, not stdin, would do.
+    pub(crate) fn unlock(&self) {
+        std::fs::remove_file(self.state.join("locked")).unwrap();
+    }
+
     pub(crate) fn edit_ignores_stdin(&self) {
         std::fs::write(self.state.join("edit_ignores_stdin"), "").unwrap();
     }

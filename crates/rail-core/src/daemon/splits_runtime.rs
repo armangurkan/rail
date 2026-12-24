@@ -77,7 +77,7 @@ pub(crate) struct SplitRuntime {
     subscribers: Mutex<Vec<Caller>>,
     background: Mutex<Option<JoinHandle<()>>>,
     applying: Mutex<tokio::task::JoinSet<()>>,
-    key_question: Mutex<Option<key::Question>>,
+    key_questions: Mutex<Vec<key::Question>>,
     stopping: AtomicBool,
     control_epoch: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
@@ -109,7 +109,7 @@ impl SplitRuntime {
             subscribers: Mutex::new(Vec::new()),
             background: Mutex::new(None),
             applying: Mutex::default(),
-            key_question: Mutex::default(),
+            key_questions: Mutex::default(),
             stopping: AtomicBool::new(false),
             control_epoch: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
@@ -213,9 +213,13 @@ impl SplitRuntime {
 
     /// Called by the existing config tick, with one owned task at a time.
     pub(crate) fn tick(ctx: &Arc<DaemonContext>) {
+        let sorts = ctx.splits.check_on_tick.load(Ordering::Acquire);
+        if !sorts {
+            // The user can answer a question after sorting is switched off.
+            ctx.splits.forget_answers();
+        }
         if ctx.splits.stopping.load(Ordering::SeqCst)
-            || (!ctx.splits.check_on_tick.load(Ordering::Acquire)
-                && !ctx.split_sessions.has_sessions())
+            || (!sorts && !ctx.split_sessions.has_sessions())
         {
             return;
         }
@@ -283,6 +287,7 @@ impl SplitRuntime {
         let (config, revision) = match read_config(ctx).await {
             Ok(config) => config,
             Err(error) => {
+                self.forget_answers();
                 self.deactivate(ctx, Some(SplitPauseReason::InvalidConfig))
                     .await?;
                 return Err(error);
