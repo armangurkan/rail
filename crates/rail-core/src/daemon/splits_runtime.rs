@@ -77,7 +77,7 @@ pub(crate) struct SplitRuntime {
     subscribers: Mutex<Vec<Caller>>,
     background: Mutex<Option<JoinHandle<()>>>,
     applying: Mutex<tokio::task::JoinSet<()>>,
-    key_questions: Mutex<Vec<key::Question>>,
+    key_questions: Mutex<key::Questions>,
     stopping: AtomicBool,
     control_epoch: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]

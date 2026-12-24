@@ -232,6 +232,29 @@ async fn a_refusal_does_not_outlive_an_error_in_the_file() {
     v.s.daemon.stop().await;
 }
 
+/// The user takes the change back and refuses the question that is still on the screen. Rail
+/// needs no key then. A change that comes later, maybe hours later, must not get that refusal.
+#[tokio::test]
+async fn a_refusal_that_no_settings_wait_for_does_not_count_later() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+    let undone = v.edit("name='Outages'", "name='Incidents'");
+    assert_eq!(listed(listing).await.revision, undone);
+
+    v.op.lock();
+    v.op.let_go();
+    let open = || v.s.daemon.runtime.has_an_open_key_question();
+    until(|| !open(), "the refusal arrives").await;
+    v.op.unlock();
+    let newest = v.edit("name='Incidents'", "name='Alarms'");
+
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    v.sorts_with(&listed).await;
+    assert_eq!(v.questions(), 2);
+    v.s.daemon.stop().await;
+}
+
 /// Rail tries the same settings again every two seconds until the store takes them.
 #[tokio::test]
 async fn a_failure_of_the_store_opens_no_second_question() {

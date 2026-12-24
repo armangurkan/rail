@@ -47,6 +47,39 @@ impl Question {
     }
 }
 
+/// The questions for a key that Rail has asked.
+#[derive(Default)]
+pub(super) struct Questions {
+    /// The question that the newest settings wait for. Its answer counts for the settings that
+    /// replace them too, when these name the same key.
+    awaited: Option<Question>,
+    /// Questions that no settings wait for any more. An open one is still on the screen, so the
+    /// next settings with the same key wait for it. An answer does not count here: the user can
+    /// allow or replace the key before the next settings come.
+    left: Vec<Question>,
+}
+
+impl Questions {
+    fn leave(&mut self) {
+        self.left.extend(self.awaited.take());
+        self.left.retain(Question::is_open);
+    }
+
+    fn wait_for(&mut self, place: Place, ask: impl FnOnce() -> Question) -> Answer {
+        if let Some(awaited) = self.awaited.as_ref().filter(|asked| asked.place == place) {
+            return awaited.answer.clone();
+        }
+        self.leave();
+        let question = match self.left.iter().position(|asked| asked.place == place) {
+            Some(open) => self.left.remove(open),
+            None => ask(),
+        };
+        let answer = question.answer.clone();
+        self.awaited = Some(question);
+        answer
+    }
+}
+
 /// Read the key for a repair that the user has asked for. An earlier answer does not count there.
 pub(super) async fn read_now(ctx: &DaemonContext, config: &Config) -> Option<JevApiKey> {
     let splits = &config.split_inboxes;
@@ -57,36 +90,36 @@ pub(super) async fn read_now(ctx: &DaemonContext, config: &Config) -> Option<Jev
 }
 
 impl SplitRuntime {
-    /// The key that these settings name, or `None` when it is refused or missing. An earlier
-    /// question for the same key counts, open or answered.
+    /// The key that these settings name, or `None` when it is refused or missing.
     pub(super) fn key_of(&self, ctx: &DaemonContext, config: &Config) -> Answer {
-        let place = place(config);
-        let mut questions = lock(&self.key_questions);
-        if let Some(asked) = questions.iter().find(|question| question.place == place) {
-            return asked.answer.clone();
-        }
-        let question = Question::ask(ctx, config);
-        let answer = question.answer.clone();
-        questions.push(question);
-        answer
+        let ask = || Question::ask(ctx, config);
+        lock(&self.key_questions).wait_for(place(config), ask)
     }
 
-    /// No settings wait for an answer now. The next ones ask anew: the user can allow or replace
-    /// the key until then, and no key stays here while sorting is off. An open question stays,
-    /// because it is still on the screen: the next settings with the same key wait for it.
+    /// No settings wait for an answer now, and no key stays here while sorting is off.
     pub(super) fn forget_answers(&self) {
-        lock(&self.key_questions).retain(Question::is_open);
+        lock(&self.key_questions).leave();
     }
 
     #[cfg(test)]
     pub(in crate::daemon) fn keeps_a_key_question(&self) -> bool {
-        !lock(&self.key_questions).is_empty()
+        let questions = lock(&self.key_questions);
+        questions.awaited.is_some() || !questions.left.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(in crate::daemon) fn has_an_open_key_question(&self) -> bool {
+        let questions = lock(&self.key_questions);
+        let mut asked = questions.left.iter().chain(&questions.awaited);
+        asked.any(Question::is_open)
     }
 }
 
 /// The whole wait is tested in `split_key_question_tests.rs`.
 #[cfg(test)]
 mod tests {
+    use tokio::sync::oneshot;
+
     use super::*;
     use crate::splits::CredentialRef;
 
@@ -106,6 +139,38 @@ mod tests {
             });
             place(&config)
         })
+    }
+
+    /// A question for the key in `place`, and the user who can answer it.
+    fn question(place: &Place) -> (Question, oneshot::Sender<Option<JevApiKey>>) {
+        let (user, answer) = oneshot::channel();
+        let answer = async move { answer.await.ok().flatten() }.boxed().shared();
+        let place = place.clone();
+        (Question { place, answer }, user)
+    }
+
+    /// The user changes the vault, refuses the question for the first one, and takes the change
+    /// back while the question for the second one is open.
+    #[test]
+    fn a_refusal_that_comes_while_another_key_is_awaited_does_not_count() {
+        let settings = [("Rail", "/usr/bin/op"), ("Work", "/usr/bin/op")];
+        let [first, second] = places(SecretsBackend::OnePassword, settings);
+        let mut questions = Questions::default();
+        let (asked, user) = question(&first);
+        drop(questions.wait_for(first.clone(), || asked));
+        let (other, _open) = question(&second);
+        drop(questions.wait_for(second, || other));
+        user.send(None).unwrap();
+
+        let (anew, _open_too) = question(&first);
+        let mut asks = 0;
+        let answer = questions.wait_for(first, || {
+            asks += 1;
+            anew
+        });
+
+        assert_eq!(asks, 1);
+        assert!(answer.now_or_never().is_none());
     }
 
     #[test]
