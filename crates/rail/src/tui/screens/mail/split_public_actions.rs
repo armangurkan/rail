@@ -72,7 +72,9 @@ pub(crate) fn prepare_public_split_action(
     Ok((Some(ui), UiOutcome::default()))
 }
 
-fn validate_readiness(
+/// Whether the split inboxes can serve this action now, or what the user hears instead. The
+/// palette offers what passes here, and the key of a refused action shows the text.
+pub(crate) fn validate_readiness(
     action: PublicSplitAction,
     snapshot: &SplitListResponse,
 ) -> Result<(), &'static str> {

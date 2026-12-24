@@ -185,6 +185,8 @@ While Rail indexes the Inbox, Teach me checks the highlighted conversation
 directly. You can correct it as soon as its choices appear, even while the
 sidebar totals are pending. On first setup, a conversation may still need a
 local identity. Once it has one, select it again and reopen Teach me.
+The other split actions need the finished index. The palette leaves them out
+until then, and a key that you gave to one of them says why it does not start.
 You can press `Esc` at any point.
 Use `↑` or `↓` to select a split and read its explanation. Press `i` to include
 the conversation in that split or `e` to exclude it. Each answer applies to

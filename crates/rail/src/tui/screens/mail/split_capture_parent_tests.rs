@@ -14,6 +14,8 @@ use crate::tui::test_util::inbox_threads;
 mod bulk_teach;
 #[path = "split_capture_parent_tests/palette.rs"]
 mod palette;
+#[path = "split_capture_parent_tests/refused_keys.rs"]
+mod refused_keys;
 #[path = "split_capture_parent_tests/teach.rs"]
 mod teach;
 

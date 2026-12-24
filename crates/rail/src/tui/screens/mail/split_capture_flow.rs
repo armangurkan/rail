@@ -13,7 +13,7 @@ use crate::tui::data::{ReadError, ScopeChoice};
 use crate::tui::keys::Action;
 use crate::tui::screens::mail::Focus;
 use crate::tui::screens::mail::split_public_actions::{
-    PublicSplitAction, prepare_public_split_action,
+    PublicSplitAction, prepare_public_split_action, validate_readiness,
 };
 use crate::tui::screens::mail::splits::selected_error;
 
@@ -175,8 +175,7 @@ impl MailScreen {
     }
 
     fn split_capture_ready(&self, action: PublicSplitAction) -> bool {
-        if self.competing_split_editor()
-            || !matches!(self.focus, Focus::List | Focus::Reader)
+        if !self.mail_takes_split_actions()
             || (!self.split.snapshot_current && action != PublicSplitAction::Explain)
         {
             return false;
@@ -200,25 +199,29 @@ impl MailScreen {
                     },
                 );
         };
-        let ready = match snapshot.feature_state {
-            SplitFeatureState::Ready => true,
-            SplitFeatureState::Paused => {
-                snapshot.local_routing_ready()
-                    || matches!(
-                        action,
-                        PublicSplitAction::Explain | PublicSplitAction::Retry
-                    )
-            }
-            _ => false,
-        };
-        ready
+        validate_readiness(action, snapshot).is_ok()
             && (action != PublicSplitAction::Remove
                 || matches!(self.scope, ScopeChoice::Split { .. }))
     }
 
+    /// Why the state of the split inboxes refuses an action on the mail in front of the user.
+    fn split_capture_refusal(&self, action: PublicSplitAction) -> Option<&'static str> {
+        if !self.mail_takes_split_actions() || !self.split.snapshot_current {
+            return None;
+        }
+        validate_readiness(action, self.split.snapshot.as_ref()?).err()
+    }
+
     pub(super) fn public_split_action(&mut self, action: PublicSplitAction) -> Vec<Effect> {
         // A new invocation may replace an unfinished capture, but never another dialog.
-        if !self.public_split_available(action) || self.split_control_busy() {
+        if self.modal.is_some() || self.split_control_busy() {
+            return Vec::new();
+        }
+        if !self.split_capture_ready(action) {
+            // The palette leaves the action out. A key of its own says why nothing starts.
+            if let Some(reason) = self.split_capture_refusal(action) {
+                self.status.notify(reason, self.tick);
+            }
             return Vec::new();
         }
         self.split.capture = None;
@@ -424,6 +427,10 @@ impl MailScreen {
 
     fn competing_split_ui(&self) -> bool {
         self.modal.is_some() || self.competing_split_editor()
+    }
+
+    fn mail_takes_split_actions(&self) -> bool {
+        !self.competing_split_editor() && matches!(self.focus, Focus::List | Focus::Reader)
     }
 
     fn competing_split_editor(&self) -> bool {
