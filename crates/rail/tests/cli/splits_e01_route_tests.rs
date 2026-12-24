@@ -220,3 +220,47 @@ async fn route_submit_revalidates_refresh_after_nonmutation_checks() {
     assert_eq!(terminal.script.keys, [b"\r".to_vec(), b"\r".to_vec()]);
     assert_eq!(terminal.observed_keys, [0, 0, 0, 0, 1, 1]);
 }
+
+/// Rail renews a retired preview by itself and marks its number meanwhile. Between two renewals
+/// the control is Preview beside the marked number. The driver waits for the current number, and
+/// a wrong one stays wrong while it is marked.
+#[tokio::test]
+async fn route_submit_waits_while_rail_renews_the_preview() {
+    let updating = |count: usize| {
+        route_frame("Move", false).replace(
+            "Preview: 3 conversations affected.",
+            &format!("Preview: {count} conversations affected. Updating..."),
+        )
+    };
+    let between = |count| updating(count).replace("> Move", "> Preview");
+    let refreshing = refresh_frame().replace("Esc returns to mail.", "Esc goes back.");
+    let (result, keys, _) = scripted_route(vec![
+        refreshing,
+        between(3),
+        updating(3),
+        route_frame("Move", false),
+        route_frame("Move", false),
+    ])
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(keys, [b"\r".to_vec()], "one Enter, for the current number");
+
+    for wrong in [updating(2), between(2)] {
+        let (result, keys, _) = scripted_route(vec![updating(3), wrong]).await;
+        assert_eq!(
+            result,
+            Err("mixed, stale or wrong-count Move readiness"),
+            "the marked number is checked too"
+        );
+        assert!(keys.is_empty());
+    }
+}
+
+/// Preview beside a number without the mark is no state of Rail.
+#[tokio::test]
+async fn route_submit_rejects_preview_beside_a_current_number() {
+    let mixed = route_frame("Move", false).replace("> Move", "> Preview");
+    let (result, keys, _) = scripted_route(vec![mixed]).await;
+    assert_eq!(result, Err("mixed, stale or wrong-count Move readiness"));
+    assert!(keys.is_empty());
+}

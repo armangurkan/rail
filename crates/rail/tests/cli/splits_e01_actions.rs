@@ -470,6 +470,7 @@ fn route_pending(values: &[&str]) -> Result<bool, &'static str> {
         "A sender choice takes priority.",
         "Review routing rules for the current result.",
         "Refreshing split choices... Esc returns to mail.",
+        "Refreshing split choices... Esc goes back.",
         "Saving or loading... Esc returns to mail.",
     ];
     if values
@@ -478,32 +479,32 @@ fn route_pending(values: &[&str]) -> Result<bool, &'static str> {
     {
         return Err("unexpected or error row in Move dialog");
     }
-    Ok(
-        values.contains(&"Refreshing split choices... Esc returns to mail.")
-            || values.contains(&"Saving or loading... Esc returns to mail."),
-    )
+    Ok(values.iter().any(|value| {
+        value.starts_with("Refreshing split choices...")
+            || value.starts_with("Saving or loading...")
+            || value.ends_with(" Updating...")
+    }))
 }
 
 fn validate_route_readiness(values: &[&str], affected: usize) -> Result<(), &'static str> {
-    let preview = format!("Preview: {affected} conversations affected.");
-    let fresh: Vec<_> = values
+    let current = format!("Preview: {affected} conversations affected.");
+    let updating = format!("{current} Updating...");
+    let count = |wanted: &str| values.iter().filter(|value| **value == wanted).count();
+    let required = count("Preview required before applying this rule.");
+    let numbers: Vec<_> = values
         .iter()
-        .copied()
         .filter(|value| value.starts_with("Preview:"))
         .collect();
-    let required = values
-        .iter()
-        .filter(|value| **value == "Preview required before applying this rule.")
-        .count();
-    let moves = values.iter().filter(|value| **value == "Move").count();
-    let previews = values.iter().filter(|value| **value == "Preview").count();
-    if (moves == 1 && previews == 0 && required == 0 && fresh == [preview.as_str()])
-        || (moves == 0 && previews == 1 && required == 1 && fresh.is_empty())
-    {
-        Ok(())
-    } else {
-        Err("mixed, stale or wrong-count Move readiness")
-    }
+    let ready = match (count("Move"), count("Preview"), required) {
+        (1, 0, 0) => numbers == [&current] || numbers == [&updating],
+        // Between two renewals the control asks for the marked number again.
+        (0, 1, 0) => numbers == [&updating],
+        (0, 1, 1) => numbers.is_empty(),
+        _ => false,
+    };
+    ready
+        .then_some(())
+        .ok_or("mixed, stale or wrong-count Move readiness")
 }
 
 fn route_time(deadline: tokio::time::Instant) -> Result<(), &'static str> {

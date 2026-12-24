@@ -1,6 +1,6 @@
 //! The route window renews its preview when new mail arrives, through the built binary: a fake
 //! Gmail whose history adds a conversation from the same domain while the window is open, and the
-//! fake Jev. The test waits only for what the program draws or stores, never for a fixed time.
+//! fake Jev. The tests wait only for what the program draws or stores, never for a fixed time.
 
 use std::process::Stdio;
 
@@ -16,16 +16,23 @@ use super::{
     BILLING, GuardedBinary, Http, NEEDS, Paths, StopsDaemon, Terminal, actions, members,
     stop_daemon, ui,
 };
+use crate::daemon::relay::Relay;
 use crate::sync::{API, access_token, store_tokens_for};
 
 const READER: &str = "reader@example.test";
 const DOMAIN_SCOPE: &str = "Apply to: Always for example.org";
-/// Three people of one domain; the third one writes while the window is open.
-const SENDERS: [&str; 3] = [
+const PREVIEW: &str = "split.route.preview";
+const UPDATING: &str = "Preview: 2 conversations affected. Updating...";
+const KEPT: &str = "Kept: Rail applies this when the update shows the same number.";
+/// Three people of one domain and one of another; the last two write while the window is open.
+const SENDERS: [&str; 4] = [
     "Ada <ada@example.org>",
     "Bo <bo@example.org>",
     "Cy <cy@example.org>",
+    "Di <di@example.net>",
 ];
+const SAME_DOMAIN: usize = 2;
+const OTHER_DOMAIN: usize = 3;
 const CONFIG: &str = r#"
 [general]
 secrets = "file"
@@ -82,7 +89,7 @@ fn ok(body: Value) -> ResponseTemplate {
 }
 
 /// Fake Gmail for the reader: two conversations of the domain, a history without changes, and
-/// the third conversation served once its history names it.
+/// each later conversation served once its history names it.
 async fn gmail() -> MockServer {
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
@@ -108,7 +115,7 @@ async fn gmail() -> MockServer {
         .respond_with(ok(listed))
         .mount(&server)
         .await;
-    for index in 0..3 {
+    for index in 0..SENDERS.len() {
         Mock::given(path(format!("{API}/messages/g{index}")))
             .respond_with(ok(mail(index)))
             .mount(&server)
@@ -117,10 +124,11 @@ async fn gmail() -> MockServer {
     server
 }
 
-/// The history after the window opened: Cy's new conversation, then nothing more.
-async fn new_mail(server: &MockServer) {
+/// The history after the window opened: one new conversation, then nothing more.
+async fn new_mail(server: &MockServer, index: usize) {
+    let (id, thread) = (format!("g{index}"), format!("t-g{index}"));
     let added = json!([{"id": "11", "messagesAdded": [
-        {"message": {"id": "g2", "threadId": "t-g2", "labelIds": ["INBOX", "UNREAD"]}},
+        {"message": {"id": id, "threadId": thread, "labelIds": ["INBOX", "UNREAD"]}},
     ]}]);
     for (start, records, next) in [("10", added, "11"), ("11", json!([]), "11")] {
         Mock::given(method("GET"))
@@ -286,6 +294,14 @@ async fn open_domain_move(terminal: &mut Terminal) {
         .await;
 }
 
+async fn sync_now(client: &DaemonClient) {
+    let request = SyncNowRequest {
+        account: None,
+        watch: false,
+    };
+    client.call::<op::SyncNow>(&request).await.unwrap();
+}
+
 fn domain_rules(paths: &Paths) -> Vec<(String, String)> {
     let store = Store::open_reader(&paths.db_file()).unwrap();
     store
@@ -301,6 +317,12 @@ fn domain_rules(paths: &Paths) -> Vec<(String, String)> {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
+}
+
+/// The rules that the move of the whole domain leaves.
+fn moved_rules() -> [(String, String); 2] {
+    [("Billing", "exclude"), ("Needs reply", "include")]
+        .map(|(split, decision)| (split.to_owned(), decision.to_owned()))
 }
 
 /// New mail of the same domain arrives while the Move window shows its preview. Rail renews the
@@ -322,12 +344,8 @@ async fn split_route_preview_renews_by_itself_when_new_mail_arrives() {
     open_domain_move(&mut terminal).await;
     terminal.capture("route-preview-before-new-mail");
 
-    new_mail(&gmail).await;
-    let request = SyncNowRequest {
-        account: None,
-        watch: false,
-    };
-    client.call::<op::SyncNow>(&request).await.unwrap();
+    new_mail(&gmail, SAME_DOMAIN).await;
+    sync_now(&client).await;
     terminal
         .wait("Rail renewed the preview without a key press", |frame| {
             current(frame, 3)
@@ -342,13 +360,7 @@ async fn split_route_preview_renews_by_itself_when_new_mail_arrives() {
             members(&paths, "Billing").is_empty() && members(&paths, "Needs reply").len() == 3
         })
         .await;
-    assert_eq!(
-        domain_rules(&paths),
-        [
-            ("Billing".to_owned(), "exclude".to_owned()),
-            ("Needs reply".to_owned(), "include".to_owned())
-        ]
-    );
+    assert_eq!(domain_rules(&paths), moved_rules());
     actions::close_manager(&mut terminal).await;
     terminal.capture("route-preview-renewed-move-applied");
     terminal.assert_secret_absent(SECRET);
@@ -356,4 +368,136 @@ async fn split_route_preview_renews_by_itself_when_new_mail_arrives() {
     drop(client);
     stop_daemon(&dir);
     http.finish().await;
+}
+
+/// The program and its daemon, with a relay between them that can hold the daemon's lines. At
+/// the end the fields go down in this order.
+struct Scene {
+    terminal: Terminal,
+    relay: Relay,
+    client: DaemonClient,
+    _daemon: crate::KillsChild,
+    gmail: MockServer,
+    http: Http,
+    paths: Paths,
+    _binary: GuardedBinary,
+}
+
+impl Scene {
+    async fn start(dir: &tempfile::TempDir) -> Self {
+        let binary = GuardedBinary::qualify().await;
+        let paths = seed(dir);
+        let http = Http::start().await;
+        let gmail = gmail().await;
+        let (daemon, client) = daemon(&binary, dir, &paths, &http, &gmail).await;
+        let relay = Relay::start_in_run(dir, &[]);
+        let mut terminal = binary.start(dir, &http.endpoint).await;
+        terminal.protect_secret(SECRET);
+        terminal.protect_secret(&access_token(READER));
+        sorted(&mut terminal, &paths).await;
+        Self {
+            terminal,
+            relay,
+            client,
+            _daemon: daemon,
+            gmail,
+            http,
+            paths,
+            _binary: binary,
+        }
+    }
+
+    /// The Move window while Rail renews its preview after a new mail from sender `index`. The
+    /// relay holds the answer. The notices wait until that mail is sorted, so that no later one
+    /// retires the renewal.
+    async fn renewing(&mut self, index: usize) {
+        open_domain_move(&mut self.terminal).await;
+        let asked = self.relay.requests(PREVIEW);
+        self.relay.hold(PREVIEW);
+        self.relay.hold_notifications();
+        new_mail(&self.gmail, index).await;
+        sync_now(&self.client).await;
+        let paths = &self.paths;
+        self.terminal
+            .wait("the new conversation is sorted", |_| {
+                members(paths, "Billing").len() == 3 && members(paths, "Needs reply").len() == 3
+            })
+            .await;
+        self.relay.pass_notifications();
+        self.relay.wait_answered(PREVIEW, asked);
+        self.terminal
+            .wait_for_draw("the last number, marked as updating", updating)
+            .await;
+    }
+
+    async fn finish(self, dir: &tempfile::TempDir) {
+        self.terminal.assert_secret_absent(SECRET);
+        self.terminal.finish().await;
+        drop(self.client);
+        stop_daemon(dir);
+        self.http.finish().await;
+    }
+}
+
+/// The two conversations of the last preview, and a Move that takes an Enter.
+fn updating(frame: &str) -> bool {
+    frame.contains(DOMAIN_SCOPE)
+        && frame.contains(UPDATING)
+        && !frame.contains("(unavailable)")
+        && frame.lines().any(|line| line.contains("> Move "))
+}
+
+/// The renewal is a read of Rail, so it does not change what Esc does: back to Manage splits,
+/// then to the mail. The answer that comes after it moves nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_route_preview_lets_escape_go_back_while_rail_renews() {
+    let dir = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(&dir);
+    let mut scene = Scene::start(&dir).await;
+    scene.renewing(SAME_DOMAIN).await;
+
+    scene.terminal.keys(b"\x1b");
+    scene
+        .terminal
+        .wait_for_draw("Manage splits, one page back", |frame| {
+            frame.contains("Manage splits") && !frame.contains(DOMAIN_SCOPE)
+        })
+        .await;
+    scene.relay.pass(PREVIEW);
+    actions::close_manager(&mut scene.terminal).await;
+    assert!(domain_rules(&scene.paths).is_empty(), "nothing moved");
+    scene.finish(&dir).await;
+}
+
+/// An Enter pressed while the number is updated is kept, and Rail applies it by itself when the
+/// update shows the same number: here the new mail is of another domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_route_preview_applies_the_enter_it_kept_while_it_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let _stops = StopsDaemon(&dir);
+    let mut scene = Scene::start(&dir).await;
+    scene.renewing(OTHER_DOMAIN).await;
+
+    scene.terminal.keys(b"\r");
+    scene
+        .terminal
+        .wait_for_draw("the Enter that Rail keeps", |frame| {
+            updating(frame) && frame.contains(KEPT)
+        })
+        .await;
+    assert!(
+        domain_rules(&scene.paths).is_empty(),
+        "nothing moves before the number is known"
+    );
+    scene.relay.pass(PREVIEW);
+    let paths = &scene.paths;
+    scene
+        .terminal
+        .wait("the move without another key", |_| {
+            members(paths, "Billing").len() == 1 && members(paths, "Needs reply").len() == 3
+        })
+        .await;
+    assert_eq!(domain_rules(&scene.paths), moved_rules());
+    actions::close_manager(&mut scene.terminal).await;
+    scene.finish(&dir).await;
 }

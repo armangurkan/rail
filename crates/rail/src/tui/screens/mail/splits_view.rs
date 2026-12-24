@@ -28,7 +28,8 @@ const MODAL_WIDTH: u16 = 92;
 const MODAL_HEIGHT: u16 = 36;
 const COMPACT_COLUMNS: u16 = 60;
 const COMPACT_ROWS: u16 = 18;
-const REFRESHING: &str = "Refreshing split choices... Esc returns to mail.";
+const REFRESHING_TO_MAIL: &str = "Refreshing split choices... Esc returns to mail.";
+const REFRESHING_BACK: &str = "Refreshing split choices... Esc goes back.";
 
 pub(in crate::tui::screens::mail) fn draw_opening_bulk(
     frame: &mut Frame,
@@ -131,7 +132,15 @@ impl SplitUi {
             plain(rows, "Return to mail, then open", theme.muted);
             plain(rows, "Manage splits to try again.", theme.muted);
         } else if self.refresh.blocks(self.page == Page::Editor) {
-            plain(rows, REFRESHING, theme.muted);
+            plain(rows, self.refreshing_hint(), theme.muted);
+        }
+    }
+
+    fn refreshing_hint(&self) -> &'static str {
+        if self.escape_closes() {
+            REFRESHING_TO_MAIL
+        } else {
+            REFRESHING_BACK
         }
     }
 

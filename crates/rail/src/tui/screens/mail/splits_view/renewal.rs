@@ -2,9 +2,7 @@
 //! slot of one row, the main control's label, and the status row beside that control.
 
 use super::super::routing::{LastPreview, NO_SPLIT};
-use super::{
-    REFRESHING, Refresh, RouteFocus, Row, SplitScope, SplitUi, Theme, plain, text, wrapped,
-};
+use super::{Refresh, RouteFocus, Row, SplitScope, SplitUi, Theme, plain, text, wrapped};
 
 const KEPT: &str = "Kept: Rail applies this when the update shows the same number.";
 const CHANGED: &str = "The number changed. Enter applies the new number.";
@@ -69,7 +67,7 @@ impl SplitUi {
         let start = rows.len();
         if self.route_takes_wish() {
             if self.refresh.blocks(false) {
-                plain(rows, REFRESHING, theme.muted);
+                plain(rows, self.refreshing_hint(), theme.muted);
             }
         } else {
             self.readiness_rows(rows, theme);

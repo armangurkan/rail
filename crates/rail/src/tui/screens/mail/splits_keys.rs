@@ -52,13 +52,11 @@ impl SplitUi {
             return UiOutcome::default();
         }
         if key.code == KeyCode::Esc {
-            if self.page == Page::Teach && self.close_example_prompt() {
-                return UiOutcome::default();
-            }
-            if self.pending.is_none() && self.field_escape(key) {
-                return UiOutcome::default();
-            }
-            return self.escape();
+            return if self.renewal_runs() {
+                self.beside_renewal(|ui| ui.escape_key(key))
+            } else {
+                self.escape_key(key)
+            };
         }
         // Rail renews the preview by itself; an Enter meanwhile waits for the renewed number.
         if self.page == Page::Route && key.code == KeyCode::Enter && self.keep_route_wish() {
@@ -128,8 +126,28 @@ impl SplitUi {
         }
     }
 
+    fn escape_key(&mut self, key: KeyEvent) -> UiOutcome {
+        if self.page == Page::Teach && self.close_example_prompt() {
+            return UiOutcome::default();
+        }
+        if self.pending.is_none() && self.field_escape(key) {
+            return UiOutcome::default();
+        }
+        self.escape()
+    }
+
+    /// Esc closes the window from its first pages, and while a request of the user runs. Rail's
+    /// own renewal is no such request: there Esc goes back one page, as Cancel does.
+    pub(super) fn escape_closes(&self) -> bool {
+        (self.pending.is_some() && !self.renewal_runs())
+            || matches!(
+                self.page,
+                Page::Manage | Page::ChooseCriterion | Page::Teach | Page::TeachBulk
+            )
+    }
+
     fn escape(&mut self) -> UiOutcome {
-        if self.pending.is_some() {
+        if self.escape_closes() {
             return self.close();
         }
         match self.page {
@@ -137,9 +155,6 @@ impl SplitUi {
                 self.page = Page::Discard { discard: false }
             }
             Page::Discard { .. } => self.page = Page::Editor,
-            Page::Manage | Page::ChooseCriterion | Page::Teach | Page::TeachBulk => {
-                return self.close();
-            }
             Page::Rules if self.teach.is_some() => {
                 self.page = Page::Teach;
                 return UiOutcome {

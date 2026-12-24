@@ -11,6 +11,17 @@ fn renewing() -> (SplitUi, u64) {
     (ui, ticket)
 }
 
+/// The same choice with vi keys in the fields.
+fn vi_route() -> SplitUi {
+    let mut ui = SplitUi::new(listing(), FieldKeys::Vi);
+    assert!(ui.open_route(vec![thread(1)], Some(id(1)), Some(rules())));
+    let route = ui.route_mut().unwrap();
+    route.destination = Some(id(2));
+    assert!(route.set_scope(SplitScope::Sender));
+    route.focus = RouteFocus::Submit;
+    ui
+}
+
 fn focus(ui: &SplitUi) -> RouteFocus {
     ui.route().unwrap().focus
 }
@@ -93,26 +104,91 @@ fn split_renewal_field_keys_work_while_rail_renews() {
 }
 
 #[test]
-fn split_renewal_escape_in_find_destination_cannot_apply_a_kept_enter() {
-    let mut ui = SplitUi::new(listing(), FieldKeys::Vi);
-    assert!(ui.open_route(vec![thread(1)], Some(id(1)), Some(rules())));
-    let route = ui.route_mut().unwrap();
-    route.destination = Some(id(2));
-    assert!(route.set_scope(SplitScope::Sender));
-    route.focus = RouteFocus::Submit;
+fn split_renewal_tab_to_find_destination_takes_a_kept_enter_back() {
+    let mut ui = vi_route();
     shown(&mut ui, 1, 4);
     retire(&mut ui, 2);
     assert!(enter(&mut ui).is_none());
     assert!(wished(&ui), "kept while the list is read");
     ui.key(key(KeyCode::Tab));
     assert_eq!(focus(&ui), RouteFocus::Destination);
+    assert!(!wished(&ui), "the Enter belonged to the main control");
     assert!(ui.route().unwrap().query.takes_esc(), "the field takes Esc");
     assert!(!ui.key(key(KeyCode::Esc)).close);
     assert_eq!(ui.page(), Page::Route, "Esc changed the field mode");
     fresh(&mut ui, 2);
     let ticket = preview_ticket(ui.renew_preview(0));
     let answered = ui.finish(ticket, Ok(answer(2, 4)));
-    assert!(answered.effect.is_none(), "the Esc took the Enter back");
+    assert!(answered.effect.is_none(), "the Tab took the Enter back");
+}
+
+#[test]
+fn split_renewal_escape_goes_back_one_page_while_rail_renews() {
+    let (mut ui, ticket) = renewing();
+    ui.refresh_view();
+    assert!(
+        drawn(&ui).contains("Refreshing split choices... Esc goes back."),
+        "{}",
+        drawn(&ui)
+    );
+    let left = ui.key(key(KeyCode::Esc));
+    assert!(!left.close, "a read of Rail does not change what Esc does");
+    assert!(left.effect.is_none());
+    assert_eq!(ui.page(), Page::Manage, "Esc does what Cancel does");
+    assert!(ui.route().is_none());
+    let late = ui.finish(ticket, Ok(answer(2, 4)));
+    assert!(late.effect.is_none(), "the late answer applies nothing");
+    assert_eq!(ui.page(), Page::Manage);
+    assert!(ui.key(key(KeyCode::Esc)).close, "the next Esc closes");
+}
+
+#[test]
+fn split_renewal_escape_leaves_insert_mode_first_while_rail_renews() {
+    let mut ui = vi_route();
+    due(&mut ui);
+    let ticket = preview_ticket(ui.renew_preview(100));
+    ui.key(key(KeyCode::Tab));
+    assert!(ui.route().unwrap().query.takes_esc(), "the field takes Esc");
+    assert!(!ui.key(key(KeyCode::Esc)).close);
+    assert_eq!(ui.page(), Page::Route, "Esc changed the field mode only");
+    assert!(!ui.route().unwrap().query.takes_esc());
+    assert!(ui.finish(ticket, Ok(answer(2, 4))).effect.is_none());
+    let frame = drawn(&ui);
+    assert!(
+        frame.contains("Preview: 4 conversations affected.") && !frame.contains("Updating..."),
+        "the renewal still lands: {frame}"
+    );
+    assert!(!ui.key(key(KeyCode::Esc)).close);
+    assert_eq!(ui.page(), Page::Manage, "the next Esc goes back");
+}
+
+#[test]
+fn split_renewal_escape_returns_to_mail_while_a_move_is_saved() {
+    let mut ui = sender_route();
+    shown(&mut ui, 1, 4);
+    let saving = enter(&mut ui).expect("Move");
+    assert!(matches!(saving.command, SplitCommand::Route(_)));
+    retire(&mut ui, 2);
+    assert!(drawn(&ui).contains("Saving or loading... Esc returns to mail."));
+    assert!(ui.key(key(KeyCode::Esc)).close, "as the window says");
+}
+
+#[test]
+fn split_renewal_a_kept_enter_does_not_rename_the_control_between_two_renewals() {
+    let mut ui = sender_route();
+    due(&mut ui);
+    let ticket = preview_ticket(ui.renew_preview(0));
+    retire(&mut ui, 3);
+    ui.finish(ticket, Ok(answer(2, 4)));
+    assert!(enter(&mut ui).is_none(), "the list is still read");
+    fresh(&mut ui, 3);
+    assert!(ui.renew_preview(1).is_none(), "the interval is not over");
+    let frame = drawn(&ui);
+    assert!(frame.contains(KEPT) && frame.contains("> Move"), "{frame}");
+    assert!(enter(&mut ui).is_none(), "it is kept already");
+    let ticket = preview_ticket(ui.renew_preview(PREVIEW_RENEWAL_TICKS));
+    let request = route_request(ui.finish(ticket, Ok(answer(3, 4))).effect);
+    assert_eq!(request.destination_split_id, Some(id(2)));
 }
 
 #[test]

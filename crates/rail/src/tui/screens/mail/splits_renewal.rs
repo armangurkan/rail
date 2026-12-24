@@ -49,14 +49,21 @@ impl SplitUi {
         (route.renewal.wanted && route.request(&self.snapshot).is_some()).then_some(last)
     }
 
-    /// While the list is read or Rail's renewal runs, Enter on the main control is kept. While
-    /// a Move or another write is saved, nothing is kept: its answer decides what comes next.
+    /// While the list is read or Rail's renewal runs, Enter on the main control is kept, and it
+    /// stays kept until the renewed number arrives. While a Move or another write is saved,
+    /// nothing is kept: its answer decides what comes next.
     pub(super) fn route_takes_wish(&self) -> bool {
         let renewing = match &self.pending {
             Some(work) => matches!(work.command, SplitCommand::Preview(_)),
-            None => self.refresh != Refresh::Current,
+            None => self.refresh != Refresh::Current || self.route_wish_waits(),
         };
         !self.closed && renewing && self.route_updating().is_some()
+    }
+
+    /// An Enter is kept, and the number it waits for has not arrived.
+    fn route_wish_waits(&self) -> bool {
+        let route = self.route.as_ref();
+        self.route_needs_preview() && route.is_some_and(|route| route.renewal.wish.is_some())
     }
 
     /// A preview of a remembered number runs, so the window draws its main control as usable:

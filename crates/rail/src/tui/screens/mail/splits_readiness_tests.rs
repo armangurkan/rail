@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tui::data::splits_link::SplitEffect;
-use crate::tui::screens::mail::splits::RouteFocus;
+use crate::tui::screens::mail::splits::{CreationTarget, RouteFocus};
 
 fn route_ui() -> SplitUi {
     let mut ui = ui();
@@ -289,4 +289,72 @@ fn split_create_during_sorting_keeps_conflict_and_connection_fences() {
     ui.snapshot_failed();
     ui.snapshot_refreshing();
     assert!(ui.key(key(KeyCode::Enter)).effect.is_none());
+}
+
+const TO_MAIL: &str = "Refreshing split choices... Esc returns to mail.";
+const BACK: &str = "Refreshing split choices... Esc goes back.";
+
+/// Every page that draws the refresh hint, opened as the user opens it, with the place that Esc
+/// leads to.
+fn pages() -> Vec<(&'static str, &'static str, SplitUi)> {
+    let managed = |action| {
+        let mut ui = ui();
+        assert!(ui.manage(action).is_none());
+        ui
+    };
+    let mut criterion = ui();
+    assert!(criterion.open_creation_context(CreationTarget {
+        thread_id: 1,
+        account_id: 1,
+        message: None,
+        split_ref: Some(thread(1)),
+    }));
+    let mut reasons = ui();
+    reasons.open_rules(thread(1), rules());
+    let mut discard = save_ui();
+    assert!(!discard.key(key(KeyCode::Esc)).close);
+    vec![
+        ("Manage splits", TO_MAIL, ui()),
+        ("New split inbox", TO_MAIL, criterion),
+        ("Create split", BACK, managed(ManageAction::New)),
+        ("Edit split", BACK, save_ui()),
+        ("Move to split", BACK, route_ui()),
+        ("Why is this here?", BACK, reasons),
+        ("Delete split", BACK, managed(ManageAction::Delete)),
+        ("Discard changes?", BACK, discard),
+    ]
+}
+
+/// The hint and the key agree on every page, also while a request of the user runs.
+#[test]
+fn split_readiness_refresh_hint_names_the_place_escape_leads_to() {
+    let assert_leads = |name: &str, place: &str, mut ui: SplitUi| {
+        let drawn = rendered(&ui, 90, 24, Icons::Ascii);
+        let other = if place == BACK { TO_MAIL } else { BACK };
+        assert!(
+            drawn.contains(place) && !drawn.contains(other),
+            "{name}: {drawn}"
+        );
+        assert_eq!(
+            ui.key(key(KeyCode::Esc)).close,
+            place == TO_MAIL,
+            "{name}: Esc goes where the hint says"
+        );
+    };
+    for (name, place, mut ui) in pages() {
+        ui.require_snapshot();
+        let drawn = rendered(&ui, 90, 24, Icons::Ascii);
+        assert!(drawn.contains(name), "the page is open: {drawn}");
+        assert_leads(name, place, ui);
+    }
+    let mut asked = route_ui();
+    assert_preview(asked.preview_route().unwrap());
+    asked.refresh_view();
+    assert_leads("Move to split, first preview", TO_MAIL, asked);
+    let mut updating = route_ui();
+    let ticket = assert_preview(updating.preview_route().unwrap());
+    updating.finish(ticket, Ok(preview_reply()));
+    assert!(updating.observe_changed(SplitViewRevision(2)).refresh);
+    updating.refresh_view();
+    assert_leads("Move to split, updating", BACK, updating);
 }

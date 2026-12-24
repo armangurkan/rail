@@ -59,6 +59,15 @@ fn mixed_rows() -> Vec<SplitTeachBulkRow> {
     ]
 }
 
+/// The mail list opens this form for the marked mail, so Esc goes back there.
+#[test]
+fn split_bulk_teach_escape_returns_to_mail() {
+    let mut choosing = ui();
+    choosing.open_bulk_teach(vec![thread(3)], Some(id(2)));
+    assert!(choosing.key(key(KeyCode::Esc)).close);
+    assert!(reviewing(mixed_rows()).key(key(KeyCode::Esc)).close);
+}
+
 #[test]
 fn split_bulk_teach_reads_the_marked_threads_and_chosen_split_once() {
     let selection = vec![thread(3), thread(5)];

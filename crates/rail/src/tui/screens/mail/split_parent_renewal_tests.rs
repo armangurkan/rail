@@ -278,7 +278,10 @@ async fn split_renewal_closing_the_window_ends_the_renewal() {
     fresh_list(screen, 2);
     let seq = renewal_starts(screen);
     assert!(screen.update(Msg::Key(key(KeyCode::Esc))).is_empty());
-    assert!(screen.split.manager.is_none(), "Esc closes the busy window");
+    let ui = &screen.split.manager.as_ref().expect("still open").1;
+    assert_eq!(ui.page(), crate::tui::screens::mail::splits::Page::Manage);
+    assert!(screen.update(Msg::Key(key(KeyCode::Esc))).is_empty());
+    assert!(screen.split.manager.is_none(), "the next Esc closes it");
     assert!(ticks(screen, INTERVAL_TICKS * 2).is_empty());
     assert!(reply(screen, seq, Ok(answer(SplitScope::Sender, 2, 2))).is_empty());
     assert!(ticks(screen, INTERVAL_TICKS * 2).is_empty());

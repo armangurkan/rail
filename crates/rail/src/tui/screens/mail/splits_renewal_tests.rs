@@ -562,7 +562,8 @@ fn split_renewal_closed_window_sends_nothing() {
     let mut ui = sender_route();
     due(&mut ui);
     let ticket = preview_ticket(ui.renew_preview(0));
-    assert!(ui.key(key(KeyCode::Esc)).close, "Esc closes a busy window");
+    assert!(!ui.key(key(KeyCode::Esc)).close, "back to Manage splits");
+    assert!(ui.key(key(KeyCode::Esc)).close, "then back to the mail");
     for tick in 1..PREVIEW_RENEWAL_TICKS * 2 {
         assert!(ui.renew_preview(tick).is_none());
     }
@@ -579,7 +580,7 @@ const REASONS: [&str; 6] = [
 ];
 
 const READINESS: [&str; 3] = [
-    "Refreshing split choices... Esc returns to mail.",
+    "Refreshing split choices... Esc goes back.",
     "Saving or loading... Esc returns to mail.",
     "Manage splits to try again.",
 ];
