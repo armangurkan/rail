@@ -66,6 +66,14 @@ fn fixture(paths: &Paths) -> (SplitId, crate::provider::mock::MockProvider) {
 async fn start_held(paths: &Paths, provider: &crate::provider::mock::MockProvider) -> TestDaemon {
     let (ctx, _) = daemon_context(paths);
     let verifier = ctx.split_verifier().unwrap();
+    start_held_with(ctx, provider, verifier).await
+}
+
+async fn start_held_with(
+    ctx: crate::daemon::DaemonContext,
+    provider: &crate::provider::mock::MockProvider,
+    verifier: Arc<dyn crate::daemon::splits_verifier::SplitCredentialVerifier>,
+) -> TestDaemon {
     let ctx = ctx
         .with_provider_factory(mock_factory(provider))
         .with_split_dependencies(Arc::new(HeldEvaluator), Arc::new(SystemClock), verifier);

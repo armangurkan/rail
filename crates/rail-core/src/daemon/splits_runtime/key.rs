@@ -54,15 +54,23 @@ pub(super) struct Questions {
     /// replace them too, when these name the same key.
     awaited: Option<Question>,
     /// Questions that no settings wait for any more. An open one is still on the screen, so the
-    /// next settings with the same key wait for it. An answer does not count here: the user can
-    /// allow or replace the key before the next settings come.
+    /// next settings with the same key wait for it. An answer does not count here, unless a
+    /// repair runs: the user can allow or replace the key before the next settings come.
     left: Vec<Question>,
+    /// How many repairs run now.
+    repairs: usize,
 }
 
 impl Questions {
     fn leave(&mut self) {
         self.left.extend(self.awaited.take());
-        self.left.retain(Question::is_open);
+        self.drop_answers();
+    }
+
+    fn drop_answers(&mut self) {
+        if self.repairs == 0 {
+            self.left.retain(Question::is_open);
+        }
     }
 
     fn wait_for(&mut self, place: Place, ask: impl FnOnce() -> Question) -> Answer {
@@ -80,7 +88,25 @@ impl Questions {
     }
 }
 
+/// A repair needs the key in several steps, and Rail looks at its settings between them. While
+/// this value lives, no such look drops an answer.
+pub(super) struct OneAnswer<'a>(&'a SplitRuntime);
+
+impl Drop for OneAnswer<'_> {
+    /// The next repair asks again: the user can unlock the key store before it.
+    fn drop(&mut self) {
+        let mut questions = lock(&self.0.key_questions);
+        questions.repairs -= 1;
+        questions.drop_answers();
+    }
+}
+
 impl SplitRuntime {
+    pub(super) fn one_answer(&self) -> OneAnswer<'_> {
+        lock(&self.key_questions).repairs += 1;
+        OneAnswer(self)
+    }
+
     /// The key that these settings name, or `None` when it is refused or missing.
     pub(super) fn key_of(&self, ctx: &DaemonContext, config: &Config) -> Answer {
         let ask = || Question::ask(ctx, config);

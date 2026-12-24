@@ -29,6 +29,7 @@ impl SplitRuntime {
         ctx: &DaemonContext,
         expected: &ConfigRevision,
     ) -> Result<SplitApplyState, OpError> {
+        let _one_answer = self.one_answer();
         if let Err(error) = self.reconcile(ctx).await {
             self.report_reconcile_error(&error);
             return Ok(SplitApplyState::SavedPendingReconcile);
@@ -75,13 +76,19 @@ impl SplitRuntime {
         ctx: &DaemonContext,
         proof: RepairContext,
     ) -> Result<SplitApplyState, OpError> {
+        let epoch = self.control_epoch();
         let (config, revision) = read_config(ctx).await?;
         if revision != proof.revision {
             return Ok(SplitApplyState::SavedPendingReconcile);
         }
-        // The settings are applied, so no earlier answer is left here. Settings that change while
-        // this question is open wait for its answer too.
-        let Some(key) = self.key_of(ctx, &config).await else {
+        // An answer from an earlier step of this repair counts here. Settings that change while
+        // this question is open wait for its answer too, and end this repair.
+        let key = self.key_of(ctx, &config);
+        let Ok(key) = self.unless_superseded(ctx, (epoch, &revision), key).await else {
+            return Ok(SplitApplyState::SavedPendingReconcile);
+        };
+        let Some(key) = key else {
+            self.forget_answers();
             return Ok(SplitApplyState::RepairRequired);
         };
         let Some(epoch) = self.repair_epoch(ctx, &proof.revision).await? else {

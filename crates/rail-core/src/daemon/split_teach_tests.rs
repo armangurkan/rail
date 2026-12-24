@@ -346,7 +346,7 @@ async fn split_daemon_teaches_selected_conversation_before_any_scan_page() {
 }
 
 /// A credential probe with a fixed answer: `true` accepts the key.
-struct FixedVerifier(bool);
+pub(super) struct FixedVerifier(pub(super) bool);
 
 #[async_trait]
 impl SplitCredentialVerifier for FixedVerifier {

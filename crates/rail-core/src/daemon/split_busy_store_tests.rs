@@ -72,6 +72,16 @@ impl Session {
         provider: &crate::provider::mock::MockProvider,
     ) -> Self {
         let daemon = start_held(&paths, provider).await;
+        Self::with(dir, paths, split, daemon).await
+    }
+
+    /// A session with a daemon that serves the settings in `dir`.
+    async fn with(
+        dir: tempfile::TempDir,
+        paths: Paths,
+        split: SplitId,
+        daemon: TestDaemon,
+    ) -> Self {
         let client = daemon.connect().await;
         let other = daemon.connect().await;
         let listed = super::super::teach::published(&client).await;

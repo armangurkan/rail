@@ -38,6 +38,11 @@ struct Vault {
 
 impl Vault {
     async fn start() -> Self {
+        Self::with_jev(true).await
+    }
+
+    /// A repair shows the key to Jev, which accepts it or not. No request leaves the test.
+    async fn with_jev(accepts: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
         let (split, provider) = fixture(&paths);
@@ -56,7 +61,9 @@ impl Vault {
             .put(&setup.credential_ref, &key)
             .unwrap();
         hosted_consent::record_fixture_consent(&paths, &config.split_inboxes).unwrap();
-        let s = Session::start_in(dir, paths, split, &provider).await;
+        let jev = Arc::new(super::super::super::teach::FixedVerifier(accepts));
+        let daemon = start_held_with(daemon_context(&paths).0, &provider, jev).await;
+        let s = Session::with(dir, paths, split, daemon).await;
         let asked = op.lookups();
         Self { op, s, asked }
     }
@@ -85,9 +92,17 @@ impl Vault {
     /// Jev has refused the key, and the user saves the setup to repair that. The repair looks
     /// for the key once more.
     fn repair(&self) -> tokio::task::JoinHandle<Result<SplitApplyState, OpError>> {
+        self.repair_with(self.s.listed.revision.clone())
+    }
+
+    /// The same for a setup that was saved with these settings.
+    fn repair_with(
+        &self,
+        saved: ConfigRevision,
+    ) -> tokio::task::JoinHandle<Result<SplitApplyState, OpError>> {
         self.sql("UPDATE split_runtime SET dispatch_pause='auth_failed',pause_epoch=pause_epoch+1");
-        let (ctx, revision) = (self.s.daemon.ctx.clone(), self.s.listed.revision.clone());
-        tokio::spawn(async move { ctx.splits.repair_current(&ctx, &revision).await })
+        let ctx = self.s.daemon.ctx.clone();
+        tokio::spawn(async move { ctx.splits.repair_current(&ctx, &saved).await })
     }
 
     /// Rail sorts with these settings. It can still build their index when it answers.
@@ -417,5 +432,111 @@ async fn a_repair_after_a_refusal_asks_again() {
 
     let state = repaired(repair).await;
     assert_eq!(state, SplitApplyState::SavedPendingReconcile);
+    v.s.daemon.stop().await;
+}
+
+/// Rail looks at its settings while the question is open, and applies them again at the end of
+/// the repair. The whole repair needs one answer.
+#[tokio::test]
+async fn a_repair_with_a_late_answer_opens_no_second_question() {
+    let v = Vault::start().await;
+    v.op.hold();
+    let repair = v.repair();
+    until(|| v.questions() == 1, "the repair needs the key").await;
+    tokio::time::sleep(ASKS_AGAIN).await;
+    v.op.let_go();
+
+    repaired(repair).await;
+    v.s.wait_for_pause(None).await;
+    assert_eq!(v.questions(), 1);
+    v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// Rail opens the local work again after a repair that Jev has refused.
+#[tokio::test]
+async fn a_repair_that_jev_refuses_opens_no_second_question() {
+    let v = Vault::with_jev(false).await;
+    v.op.hold();
+    let repair = v.repair();
+    until(|| v.questions() == 1, "the repair needs the key").await;
+    tokio::time::sleep(ASKS_AGAIN).await;
+    v.op.let_go();
+
+    assert_eq!(repaired(repair).await, SplitApplyState::RepairRequired);
+    let refused = Some(SplitPauseReason::AuthFailed);
+    v.s.wait_for_pause(refused).await;
+    assert_eq!(v.questions(), 1);
+    v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// Two windows can save the setup at the same time. Only one of the repairs goes on to the end.
+#[tokio::test]
+async fn two_repairs_at_once_open_one_question() {
+    let v = Vault::start().await;
+    v.op.hold();
+    let repairs = [v.repair(), v.repair()];
+    until(|| v.questions() == 1, "the repairs need the key").await;
+    tokio::time::sleep(ASKS_AGAIN).await;
+    v.op.let_go();
+
+    for repair in repairs {
+        repaired(repair).await;
+    }
+    v.s.wait_for_pause(None).await;
+    assert_eq!(v.questions(), 1);
+    v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// Nobody answers the question. The saved setup is out of date, so its save does not wait.
+#[tokio::test]
+async fn a_repair_ends_when_other_settings_replace_the_saved_ones() {
+    let v = Vault::start().await;
+    v.op.hold();
+    let repair = v.repair();
+    until(|| v.questions() == 1, "the repair needs the key").await;
+
+    let newest = v.read_the_key_from(SecretsBackend::File);
+
+    let state = repaired(repair).await;
+    assert_eq!(state, SplitApplyState::SavedPendingReconcile);
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+    assert_eq!(listed.revision, newest);
+    v.op.let_go();
+    v.s.daemon.stop().await;
+}
+
+/// Rail applies the saved settings first, and then shows the key to Jev.
+#[tokio::test]
+async fn a_repair_with_new_settings_opens_no_second_question() {
+    let v = Vault::start().await;
+    v.op.hold();
+    let repair = v.repair_with(v.edit("name='Incidents'", "name='Alarms'"));
+    until(|| v.questions() == 1, "the new settings need the key").await;
+    v.op.let_go();
+
+    repaired(repair).await;
+    v.s.wait_for_pause(None).await;
+    assert_eq!(v.questions(), 1);
+    v.forgets_the_question().await;
+    v.s.daemon.stop().await;
+}
+
+/// The user unlocks 1Password right after the refusal, and other settings are saved at once.
+#[tokio::test]
+async fn a_refusal_in_a_repair_does_not_count_for_the_next_settings() {
+    let v = Vault::start().await;
+    v.op.lock();
+    assert_eq!(repaired(v.repair()).await, SplitApplyState::RepairRequired);
+    assert_eq!(v.questions(), 1);
+    v.op.unlock();
+
+    let newest = v.edit("name='Incidents'", "name='Alarms'");
+    let listed = answer::<op::SplitList>(&v.s.other, &Default::default(), "the list").await;
+
+    assert_eq!(listed.revision, newest);
+    assert_eq!(v.questions(), 2);
     v.s.daemon.stop().await;
 }
