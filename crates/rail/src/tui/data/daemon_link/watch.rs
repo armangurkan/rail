@@ -5,7 +5,9 @@ use std::time::Duration;
 use rail_core::daemon::wire::Notification;
 use rail_core::daemon::{Connector, DaemonClient};
 use rail_core::ops::op::{SyncNow, SyncStatus};
-use rail_core::ops::splits::{SplitChangedNotice, SplitStatusNotice, SplitTrainingNotice};
+use rail_core::ops::splits::{
+    SplitChangedNotice, SplitLearnedNotice, SplitStatusNotice, SplitTrainingNotice,
+};
 use rail_core::ops::{
     AccountSyncStatus, ActionFailed, OpError, SyncNowRequest, SyncStatusRequest, names,
 };
@@ -73,7 +75,10 @@ fn notification(note: Notification, sink: &TaskSink) {
         names::SNOOZE_WOKE => snooze::woke(note, sink),
         names::SPLIT_CHANGED => split_changed(note, sink),
         names::SPLIT_STATUS => split_status(note, sink),
-        names::SPLIT_LEARNED => send(sink, MailEvent::Daemon(DaemonEvent::SplitLearned)),
+        names::SPLIT_LEARNED => match serde_json::from_value::<SplitLearnedNotice>(note.params) {
+            Ok(notice) => send(sink, MailEvent::Daemon(DaemonEvent::SplitLearned(notice))),
+            Err(_) => tracing::warn!("a split.learned notification did not parse"),
+        },
         names::SPLIT_TRAINING => match serde_json::from_value::<SplitTrainingNotice>(note.params) {
             Ok(notice) => send(
                 sink,
@@ -118,6 +123,7 @@ fn split_status(note: Notification, sink: &TaskSink) {
 
 #[cfg(test)]
 mod tests {
+    use rail_core::splits::RulesRevision;
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
 
@@ -141,9 +147,15 @@ mod tests {
     #[test]
     fn split_learned_reaches_the_window() {
         let report = json!({"since": 4, "through": 9, "effect": null, "teaches_similar": true});
-        assert!(matches!(
-            received("split.learned", report),
-            Some(MailEvent::Daemon(DaemonEvent::SplitLearned))
-        ));
+        let Some(MailEvent::Daemon(DaemonEvent::SplitLearned(notice))) =
+            received("split.learned", report)
+        else {
+            panic!("the window did not get the report")
+        };
+        assert_eq!(
+            (notice.since, notice.through, notice.teaches_similar),
+            (RulesRevision(4), RulesRevision(9), true)
+        );
+        assert!(received("split.learned", json!({"since": 4})).is_none());
     }
 }

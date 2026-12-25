@@ -8,6 +8,7 @@ use rail_core::splits::setup::SetupWizard;
 use rail_core::splits::{ConfigRevision, SplitId, ThreadRef};
 
 use super::MailScreen;
+use super::split_learned::{self, CHOICE_SAVED, Learned};
 use super::split_setup_flow::{SetupFlow, setup_mode};
 use super::splits::{CreationTarget, ManageAction, OpeningTeach, SplitUi, TeachUndo, UiOutcome};
 use crate::tui::app::Effect;
@@ -97,6 +98,7 @@ pub(super) struct SplitState {
     definitions_current: bool,
     capture: Option<capture::Capture>,
     public_invocation: u64,
+    pub learned: Learned,
 }
 
 impl SplitState {
@@ -350,12 +352,7 @@ impl MailScreen {
         self.read_teach_again(SplitUi::refresh_teach)
     }
 
-    /// Rail has learned from choices, so an open Teach me page can say more about its own.
-    pub(super) fn split_learned(&mut self) -> Vec<Effect> {
-        self.read_teach_again(SplitUi::learned)
-    }
-
-    fn read_teach_again(
+    pub(super) fn read_teach_again(
         &mut self,
         read: impl FnOnce(&mut SplitUi) -> Option<SplitEffect>,
     ) -> Vec<Effect> {
@@ -618,7 +615,8 @@ impl MailScreen {
         let (notice_current, mut effects) = action_seq.map_or((true, Vec::new()), |seq| {
             self.split_commit_answer(seq, &result)
         });
-        let mut outcome = self
+        let saved = split_learned::saved_choice(&result);
+        let outcome = self
             .split
             .manager
             .as_mut()
@@ -627,13 +625,20 @@ impl MailScreen {
                 Ok(reply) => ui.finish(ticket, Ok(reply)),
                 Err(error) => ui.command_failed(ticket, split_error_code(&error), &error.message),
             });
-        if !notice_current && let Some(outcome) = outcome.as_mut() {
-            outcome.notice = None;
-        }
-        if let Some(outcome) = outcome {
+        let newest_saved = action_seq.is_some() && notice_current;
+        let mut said = None;
+        if let Some(mut outcome) = outcome {
+            if !notice_current {
+                outcome.notice = None;
+            }
+            said = outcome.notice.as_ref().map(|notice| notice.text.clone());
             effects.extend(self.split_manager_outcome(instance, outcome));
-        } else if action_seq.is_some() && notice_current && !self.split_overlay_open() {
-            self.status.notify("Split choices saved. Undo", self.tick);
+        } else if newest_saved && !self.split_overlay_open() {
+            said = Some(CHOICE_SAVED.to_string());
+            self.status.notify(CHOICE_SAVED, self.tick);
+        }
+        if newest_saved {
+            self.choice_saved(saved, said);
         }
         if refresh_after_success {
             effects.extend(self.read_split_snapshot());

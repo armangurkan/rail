@@ -50,6 +50,7 @@ mod snooze_flow;
 #[cfg(test)]
 mod snooze_tests;
 mod split_flow;
+mod split_learned;
 mod split_public_actions;
 mod split_setup_flow;
 mod split_sidebar;

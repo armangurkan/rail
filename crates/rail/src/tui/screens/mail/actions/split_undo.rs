@@ -168,6 +168,14 @@ impl MailScreen {
         seq
     }
 
+    /// The answer to the newest split action is still on its way.
+    pub(in crate::tui::screens::mail) fn split_choice_sent(&self) -> bool {
+        self.actions
+            .last
+            .as_ref()
+            .is_some_and(|record| record.kind == Record::Split && record.pending > 0)
+    }
+
     pub(in crate::tui::screens::mail) fn split_undo_available(&self) -> bool {
         self.actions.last.as_ref().is_some_and(|record| {
             record.kind == Record::Split
@@ -266,6 +274,7 @@ impl MailScreen {
         let Some(request) = record.split.as_ref().and_then(|split| split.undo.clone()) else {
             return Vec::new();
         };
+        self.choice_withdrawn();
         let effects = self.send_split_undo(record.seq, request);
         if effects.is_empty() {
             record.undo_wanted = false;

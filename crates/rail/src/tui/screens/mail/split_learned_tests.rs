@@ -1,0 +1,283 @@
+//! The sentence that the status line adds to a choice when Rail has learned from it.
+
+use rail_core::ops::splits::{SplitLearnedNotice, SplitTeaching, SplitTeachingState as State};
+
+use super::*;
+use crate::tui::screens::mail::split_learned::sentence;
+
+const CLOSED: &str = "Split choices saved. Undo";
+
+#[derive(Clone, Copy)]
+enum Window {
+    Open,
+    Refreshing,
+    Closed,
+}
+
+async fn moving(window: Window) -> (Fixture, u64) {
+    let mut fixture = ready().await;
+    let commit = confirm(&mut fixture.screen, window);
+    (fixture, commit)
+}
+
+/// Confirm a move of one conversation in its window. The answer is on the way.
+fn confirm(screen: &mut MailScreen, window: Window) -> u64 {
+    let route = screen.split.manager.as_mut().unwrap().1.route_mut();
+    assert!(route.unwrap().set_scope(SplitScope::Conversation));
+    assert_eq!(screen.update(Msg::Key(key(KeyCode::Enter))).len(), 1);
+    let commit = *screen.split.pending.keys().next_back().unwrap();
+    match window {
+        Window::Open => {}
+        Window::Refreshing => assert_ne!(request(screen, false, false), commit),
+        Window::Closed => {
+            assert!(screen.update(Msg::Key(key(KeyCode::Esc))).is_empty());
+            assert!(screen.split.manager.is_none());
+        }
+    }
+    commit
+}
+
+/// The daemon has saved the move as rules revision 2.
+fn save(screen: &mut MailScreen, commit: u64) -> String {
+    save_as(screen, commit, 2)
+}
+
+fn save_as(screen: &mut MailScreen, commit: u64, revision: i64) -> String {
+    let answer = SplitRouteResponse {
+        view_revision: SplitViewRevision(screen.split.known_revision + 1),
+        rules_revision: RulesRevision(revision),
+        undo_token: UndoToken::new(),
+        affected_conversations: 1,
+        selected_outcomes: vec![outcome(SplitScope::Conversation)],
+    };
+    drop(reply(screen, commit, Ok(SplitReply::Route(answer))));
+    screen.status.notice().expect("a saved choice").to_string()
+}
+
+async fn moved(window: Window) -> (Fixture, String) {
+    let (mut fixture, commit) = moving(window).await;
+    let said = save(&mut fixture.screen, commit);
+    (fixture, said)
+}
+
+fn report(since: i64, through: i64, effect: Option<(State, u32)>) -> SplitLearnedNotice {
+    SplitLearnedNotice {
+        since: RulesRevision(since),
+        through: RulesRevision(through),
+        effect: effect.map(|(state, followers)| SplitTeaching { state, followers }),
+        teaches_similar: true,
+    }
+}
+
+const TWELVE: Option<(State, u32)> = Some((State::Teaches, 12));
+
+/// What the status line says after `report`.
+fn after(screen: &mut MailScreen, report: SplitLearnedNotice) -> Option<String> {
+    let learned = MailEvent::Daemon(DaemonEvent::SplitLearned(report));
+    drop(event(screen, learned));
+    screen.status.notice().map(str::to_string)
+}
+
+fn pass(screen: &mut MailScreen, ticks: usize) {
+    screen.tick += ticks;
+    screen.status.tick(screen.tick);
+}
+
+#[tokio::test]
+async fn the_count_joins_the_standing_notice() {
+    for (window, first, then) in [
+        (
+            Window::Open,
+            "Moved to Needs reply. Undo",
+            "Moved to Needs reply. 12 similar conversations follow. Undo",
+        ),
+        (
+            Window::Refreshing,
+            "Split choices saved. Refreshing the current result.",
+            "Split choices saved. 12 similar conversations follow. Undo",
+        ),
+        (
+            Window::Closed,
+            CLOSED,
+            "Split choices saved. 12 similar conversations follow. Undo",
+        ),
+    ] {
+        let (mut fixture, said) = moved(window).await;
+        let screen = &mut fixture.screen;
+        assert_eq!(said, first);
+        assert_eq!(after(screen, report(1, 2, TWELVE)).as_deref(), Some(then));
+        assert_eq!(screen.act(Action::GlobalUndo).len(), 1, "{then}");
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_report_before_the_answer_counts_too() {
+    let (mut fixture, commit) = moving(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    let before = screen.status.notice().map(str::to_string);
+    let one = report(1, 2, Some((State::Teaches, 1)));
+    assert_eq!(after(screen, one), before);
+    // Rail has read new mail of an old choice. That says nothing about this one.
+    assert_eq!(after(screen, report(2, 2, None)), before);
+    assert_eq!(
+        save(screen, commit),
+        "Split choices saved. 1 similar conversation follows. Undo"
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_report_from_before_the_choice_does_not_count() {
+    let mut fixture = ready().await;
+    let screen = &mut fixture.screen;
+    // The numbers start again after "Delete saved split data", so a later choice can get 2.
+    assert_eq!(after(screen, report(1, 2, TWELVE)), None);
+    let commit = confirm(screen, Window::Closed);
+    assert_eq!(save(screen, commit), CLOSED);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_report_of_another_choice_changes_nothing() {
+    let (mut fixture, said) = moved(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    for (since, through) in [(0, 1), (2, 3)] {
+        let other = report(since, through, TWELVE);
+        assert_eq!(after(screen, other).as_deref(), Some(said.as_str()));
+    }
+    let own = after(screen, report(1, 3, TWELVE)).unwrap();
+    assert!(own.contains("12 similar conversations follow."), "{own}");
+    pass(screen, 21);
+    let again = after(screen, report(1, 3, TWELVE));
+    assert_eq!(again, None, "one choice is reported once");
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_late_answer_leaves_the_newer_choice_alone() {
+    let (mut fixture, older) = moving(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    open_move(screen);
+    let newer = confirm(screen, Window::Closed);
+    save_as(screen, newer, 3);
+    save_as(screen, older, 2);
+    assert_eq!(
+        after(screen, report(1, 3, TWELVE)).as_deref(),
+        Some("Split choices saved. 12 similar conversations follow. Undo")
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn another_notice_stays() {
+    let (mut fixture, _) = moved(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    screen.status.notify("Archived. Undo", screen.tick);
+    let standing = after(screen, report(1, 2, TWELVE));
+    assert_eq!(standing.as_deref(), Some("Archived. Undo"));
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn a_late_report_shows_without_undo_when_undo_ended() {
+    for (ticks, then) in [
+        (
+            21,
+            "Split choices saved. 12 similar conversations follow. Undo",
+        ),
+        (
+            2_400,
+            "Split choices saved. 12 similar conversations follow.",
+        ),
+    ] {
+        let (mut fixture, _) = moved(Window::Closed).await;
+        let screen = &mut fixture.screen;
+        pass(screen, ticks);
+        assert_eq!(screen.status.notice(), None, "the first notice has ended");
+        assert_eq!(after(screen, report(1, 2, TWELVE)).as_deref(), Some(then));
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn an_undo_drops_the_report() {
+    let (mut fixture, _) = moved(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    assert_eq!(screen.act(Action::GlobalUndo).len(), 1);
+    pass(screen, 21);
+    assert_eq!(after(screen, report(1, 2, TWELVE)), None);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn only_the_text_of_the_choice_itself_gets_the_sentence() {
+    let mut fixture = ready().await;
+    let screen = &mut fixture.screen;
+    for (revision, said) in [
+        (Some(RulesRevision(2)), None),
+        (
+            Some(RulesRevision(2)),
+            Some("Choice saved. Checking current membership."),
+        ),
+        (None, Some(CLOSED)),
+    ] {
+        screen.choice_saved(Some(RulesRevision(2)), Some(CLOSED.into()));
+        screen.status.notify("Archived. Undo", screen.tick);
+        screen.choice_saved(revision, said.map(str::to_string));
+        pass(screen, 21);
+        assert_eq!(after(screen, report(1, 2, TWELVE)), None, "{said:?}");
+    }
+    fixture.stop().await;
+}
+
+#[test]
+fn each_state_has_its_sentence() {
+    let only = |reason: &str| format!("Only this conversation: {reason}");
+    for (state, followers, expected) in [
+        (
+            State::Teaches,
+            12,
+            "12 similar conversations follow.".into(),
+        ),
+        (State::Teaches, 1, "1 similar conversation follows.".into()),
+        (State::Teaches, 0, "New similar mail follows.".into()),
+        (State::Trains, 2, "2 similar conversations follow.".into()),
+        (State::Trains, 1, "1 similar conversation follows.".into()),
+        (
+            State::Trains,
+            0,
+            "Your answer trains the local model.".into(),
+        ),
+        (
+            State::Disagrees,
+            0,
+            "Similar choices disagree, so Jev decides.".into(),
+        ),
+        (State::SetAside, 0, "Similar mail stays where it is.".into()),
+        (State::NoText, 0, only("its text is not loaded.")),
+        (State::TooLong, 0, only("it is too long.")),
+        (State::OwnMessage, 0, only("its last message is yours.")),
+        (State::TooShort, 0, only("it has too few words.")),
+        (State::Number, 0, only("the number is not in it.")),
+        (State::Amount, 0, only("Rail cannot compare amounts.")),
+        (State::LongQuestion, 0, only("the question is too long.")),
+        (
+            State::SavedExample,
+            0,
+            "Your saved example still teaches the opposite.".into(),
+        ),
+        (State::Older, 0, "Newer choices teach this split.".into()),
+        (
+            State::Filter,
+            0,
+            "This split files similar mail by its filter.".into(),
+        ),
+        (State::Pending, 0, String::new()),
+        (State::Forgotten, 0, String::new()),
+        (State::Off, 0, String::new()),
+    ] {
+        let said = sentence(SplitTeaching { state, followers }).unwrap_or_default();
+        assert_eq!(said, expected, "{state:?} {followers}");
+    }
+}

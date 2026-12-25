@@ -425,12 +425,21 @@ async fn split_teach_first_drawing_says_what_a_choice_does() {
 
 #[tokio::test]
 async fn split_teach_reads_an_open_page_again_when_rail_has_learned() {
+    use rail_core::ops::splits::SplitLearnedNotice;
+
     use crate::tui::data::DaemonEvent;
 
     let mut f = CaptureFixture::new();
-    let learned = DaemonEvent::SplitLearned;
+    let learned = SplitLearnedNotice {
+        since: RulesRevision(0),
+        through: RulesRevision(1),
+        effect: None,
+        teaches_similar: true,
+    };
     assert!(
-        f.screen.on_daemon(learned).is_empty(),
+        f.screen
+            .on_daemon(DaemonEvent::SplitLearned(learned))
+            .is_empty(),
         "no page is open that says what a choice does"
     );
 
@@ -441,7 +450,7 @@ async fn split_teach_reads_an_open_page_again_when_rail_has_learned() {
     drop(f.screen.split_answer(seq, Ok(first)));
     assert!(teach_page(&f).contains("No other conversation in the Inbox"));
 
-    let again = f.screen.on_daemon(DaemonEvent::SplitLearned);
+    let again = f.screen.on_daemon(DaemonEvent::SplitLearned(learned));
     assert_eq!(again.len(), 1, "one new read");
     let read = f.screen.split.pending.iter();
     let seqs: Vec<_> = read

@@ -225,7 +225,7 @@ impl MailScreen {
                 self.status.training_changed(active, self.tick);
                 Vec::new()
             }
-            DaemonEvent::SplitLearned => self.split_learned(),
+            DaemonEvent::SplitLearned(report) => self.split_learned(report),
             DaemonEvent::Refreshed(Err(error)) => {
                 // The watch may be live: only `Lost` says the link is gone.
                 tracing::warn!(code = ?error.code, "sync.now failed");

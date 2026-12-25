@@ -7,6 +7,9 @@ use crate::tui::screens::mail::selection::Picked;
 use crate::tui::screens::mail::splits::{ManageAction, Page};
 use rail_core::config::Icons;
 
+#[path = "split_learned_tests.rs"]
+mod learned;
+
 const FAILED: &str = "Split choices could not be refreshed.";
 const REFRESHING: &str = "Refreshing split choices...";
 
