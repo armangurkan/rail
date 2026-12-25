@@ -15,6 +15,8 @@ use rail_core::splits::{ResolutionKind, ResolutionSource, RuleDecision, SplitId}
 use super::e01_terminal::Terminal;
 #[path = "splits_teach_personalization_pty/bulk.rs"]
 mod bulk;
+#[path = "splits_teach_personalization_pty/choices.rs"]
+mod choices;
 #[path = "splits_teach_personalization_pty/fixture.rs"]
 mod fixture;
 #[path = "splits_teach_personalization_pty/reward.rs"]

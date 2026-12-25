@@ -67,6 +67,8 @@ pub(super) struct Profile {
     pub accounts: [i64; 2],
     /// How Teach me begins the line that names the conversation.
     pub heading: &'static str,
+    /// Where the daemon looks for Jev. Closed, unless a test connects a Jev of its own.
+    jev: String,
     base: i64,
     next: i64,
 }
@@ -79,8 +81,30 @@ impl Profile {
 
     /// Each choice teaches similar mail, as in a new Rail.
     pub fn learning() -> Self {
-        let text = CONFIG.replace("teach_similar=false\n", "");
+        Self::asking("Do I want this conversation in Operations?")
+    }
+
+    /// `learning` with another question for the split.
+    pub fn asking(question: &str) -> Self {
+        let text = CONFIG
+            .replace("teach_similar=false\n", "")
+            .replace("Do I want this conversation in Operations?", question);
         Self::with_config(&text, "Conversation:")
+    }
+
+    /// Give Rail a key and the address of a Jev that the test runs on this computer. The program
+    /// must first prove that it uses such an address: a release build would ask the real Jev.
+    pub async fn connect_jev(&mut self, binary: &Path, address: String) {
+        crate::splits_endpoint_qualification::qualify_guarded_binary(binary).await;
+        use rail_core::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
+        let config = rail_core::config::load(&self.paths.config_file()).unwrap();
+        FileJevKeyStore::new(&self.paths.data_dir)
+            .put(
+                &config.split_inboxes.setup.unwrap().credential_ref,
+                &JevApiKey::new("synthetic-key").unwrap(),
+            )
+            .unwrap();
+        self.jev = address;
     }
 
     fn with_config(text: &str, heading: &'static str) -> Self {
@@ -114,21 +138,19 @@ impl Profile {
             setup: config.split_inboxes.setup,
             definitions: config.split_inboxes.splits,
         };
-        sync_store
-            .split_write(
-                &splits::SplitWrite::Reconcile {
-                    snapshot: Box::new(snapshot),
-                },
-                rail_core::auth::unix_now(),
-            )
-            .unwrap();
+        let settings = splits::SplitWrite::Reconcile {
+            snapshot: Box::new(snapshot),
+        };
+        let now = rail_core::auth::unix_now();
+        sync_store.split_write(&settings, now).unwrap();
         Self {
             sync_store,
             dir,
             paths,
             accounts,
             heading,
-            base: rail_core::auth::unix_now() - 120,
+            jev: DISABLED_ENDPOINT.into(),
+            base: now - 120,
             next: 0,
         }
     }
@@ -249,7 +271,7 @@ impl Daemon {
     pub async fn start_with_latch(profile: &Profile, binary: &Path, latch: Option<&Path>) -> Self {
         let mut cmd = Command::new(binary);
         crate::rail_env(&mut cmd, &profile.dir);
-        feature_off_env(&mut cmd, &profile.dir, DISABLED_ENDPOINT, DISABLED_ENDPOINT);
+        feature_off_env(&mut cmd, &profile.dir, &profile.jev, DISABLED_ENDPOINT);
         if let Some(dir) = latch {
             cmd.env("RAIL_TEST_SPLIT_LEARN_LATCH_DIR", dir);
         } else {
