@@ -37,6 +37,18 @@ fn a_conversation_is_read_through_its_own_messages_not_through_the_accounts() {
     }
 }
 
+/// The mail of a choice is read in the same way: with a time, but through its conversation.
+#[test]
+fn the_mail_of_a_choice_is_read_through_its_own_messages() {
+    let (conn, _) = fixture();
+    let visits = visits_to_messages(&conn, &snapshot_sql_at("?1"));
+    let expected = |step: &String| step.contains("(thread_id=?)") || step.contains("(rowid=?)");
+    assert!(
+        visits.len() > 1 && visits.iter().all(expected),
+        "{visits:#?}"
+    );
+}
+
 /// The anchor is the first sender. Of two messages in the same second, the lower id is the first.
 /// The provider's own milliseconds give the other order here, and it is the order of the index
 /// `messages_by_thread_internal`.

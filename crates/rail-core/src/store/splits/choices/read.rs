@@ -6,7 +6,7 @@ use crate::splits::input::canonical_input;
 use crate::splits::personalization::{Question, extract};
 use crate::splits::{CanonicalInput, InputCompleteness, PartialReason, ThreadRef};
 use crate::store::splits::{input, personal, types::StoreResult};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
 /// The words and names of a mail, or the reason why it teaches nothing.
 #[derive(Clone)]
@@ -61,33 +61,14 @@ fn mail(
     thread: &ThreadRef,
     at: Option<i64>,
 ) -> StoreResult<Result<CanonicalInput, &'static str>> {
-    if personal::is_too_large(conn, thread)? {
+    if personal::is_too_large(conn, thread, at)? {
         return Ok(Err(TOO_LONG));
     }
-    let mut raw = input::checked_raw_snapshot(conn, thread)?;
-    if let Some(at) = at {
-        let there = there_at(conn, thread, at)?;
-        raw.messages
-            .retain(|message| there.contains(&message.local_id));
-    }
+    let raw = input::checked_raw_snapshot_at(conn, thread, at)?;
     if raw.messages.is_empty() {
         return Ok(Err(NO_TEXT));
     }
     Ok(canonical_input(&raw).map_err(|_| TOO_LONG))
-}
-
-/// The messages that the provider had received or Rail had stored at this time. A later message is
-/// no part of the choice: its sender would decide what the choice teaches. The date in the header
-/// is the word of the sender, so it proves nothing.
-fn there_at(conn: &Connection, thread: &ThreadRef, at: i64) -> StoreResult<Vec<i64>> {
-    let there = conn
-        .prepare_cached(
-            "SELECT id FROM messages
-                WHERE thread_id=?1 AND (internal_date/1000<=?2 OR synced_at<=?2)",
-        )?
-        .query_map(params![thread.thread_id, at], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    Ok(there)
 }
 
 fn nothing(reason: &'static str) -> Reading {

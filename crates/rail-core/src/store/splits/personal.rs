@@ -74,24 +74,34 @@ pub(super) fn lessons(
 }
 
 // Reject dense conversations and large related fields before ordering or decoding them.
-pub(super) fn is_too_large(conn: &Connection, thread: &ThreadRef) -> StoreResult<bool> {
-    Ok(conn
-        .prepare_cached("SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1 OFFSET 24")?
-        .exists([thread.thread_id])?
-        || conn
-            .prepare_cached(
-                "SELECT 1 FROM messages WHERE thread_id=?1 AND
+pub(super) fn is_too_large(
+    conn: &Connection,
+    thread: &ThreadRef,
+    at: Option<i64>,
+) -> StoreResult<bool> {
+    let there = input::there_at("?2");
+    let many = format!("SELECT 1 FROM messages WHERE thread_id=?1 AND {there} LIMIT 1 OFFSET 24");
+    let large = format!(
+        "SELECT 1 FROM messages WHERE thread_id=?1 AND {there} AND
             (octet_length(remote_id)>2048 OR
-             octet_length(from_json)+octet_length(to_json)+octet_length(cc_json)>16384) LIMIT 1",
-            )?
-            .exists([thread.thread_id])?)
+             octet_length(from_json)+octet_length(to_json)+octet_length(cc_json)>16384) LIMIT 1"
+    );
+    for sql in [many, large] {
+        if conn
+            .prepare_cached(&sql)?
+            .exists(params![thread.thread_id, at])?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn bounded_input(
     conn: &Connection,
     thread: &ThreadRef,
 ) -> StoreResult<Option<PreparedInput>> {
-    if is_too_large(conn, thread)? {
+    if is_too_large(conn, thread, None)? {
         return Ok(None);
     }
     let raw = input::checked_raw_snapshot(conn, thread)?;

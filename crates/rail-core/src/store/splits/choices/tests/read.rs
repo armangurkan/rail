@@ -93,21 +93,59 @@ fn a_choice_whose_mail_is_gone_teaches_nothing() {
     }
 }
 
-#[test]
-fn a_mail_that_cannot_teach_gives_one_reason() {
-    let long = "Checkout is failing. ".repeat(200);
-    let more_messages =
-        "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<123)
+/// Copies of message 1 with the ids from 100.
+fn more_messages(count: i64) -> String {
+    format!(
+        "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM n WHERE i<99+{count})
         INSERT INTO messages(id,account_id,thread_id,remote_id,from_json,to_json,date,
             internal_date,snippet,body_text,body_fetched_at)
         SELECT i,m.account_id,m.thread_id,CAST(i AS TEXT),m.from_json,m.to_json,m.date,
-            m.internal_date,m.snippet,m.body_text,1 FROM messages m, n WHERE m.id=1";
+            m.internal_date,m.snippet,m.body_text,1 FROM messages m, n WHERE m.id=1;"
+    )
+}
+
+/// Later messages make the conversation longer, but not the mail that the choice is about.
+#[test]
+fn later_mail_does_not_make_the_mail_of_a_choice_too_long() {
+    const CHOICE: i64 = 1_700_000_100;
+    let question = "Incidents from sender@example.test";
+    let many_recipients = "UPDATE messages SET to_json=json_array(json_object('address',
+        hex(zeroblob(9000)))) WHERE id=100;";
+    for change in [more_messages(40), more_messages(1) + many_recipients] {
+        let db = mail(ALERT);
+        let before = read_for_a_choice(&db, question, Some(CHOICE));
+        assert!(before.names != 0 && before.features.is_some());
+        db.execute_batch(&change).unwrap();
+        mark_fetched_thread_bodies(&db, 1);
+        assert_eq!(read_mail(&db, question).reason, Some("too_long"));
+        for (received, reason) in [(CHOICE, Some("too_long")), (CHOICE + 1, None)] {
+            db.execute(
+                "UPDATE messages SET date=?1,internal_date=?1*1000 WHERE id>=100",
+                [received],
+            )
+            .unwrap();
+            let read = read_for_a_choice(&db, question, Some(CHOICE));
+            assert_eq!(read.reason, reason);
+            if reason.is_none() {
+                assert_eq!(
+                    (read.names, &read.features),
+                    (before.names, &before.features)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mail_that_cannot_teach_gives_one_reason() {
+    let long = "Checkout is failing. ".repeat(200);
+    let more_messages = more_messages(24);
     let from_the_owner = r#"UPDATE messages SET from_json='[{"address":"owner1@example.test"}]'"#;
     for (reason, body, change) in [
         ("no_text", ALERT, "UPDATE messages SET body_text=NULL"),
         ("no_text", ALERT, "DELETE FROM split_verified_bodies"),
         ("too_long", long.as_str(), ""),
-        ("too_long", ALERT, more_messages),
+        ("too_long", ALERT, more_messages.as_str()),
         ("own_message", ALERT, from_the_owner),
         ("too_short", "ok", "UPDATE messages SET subject='ok'"),
         ("too_short", "", ""),

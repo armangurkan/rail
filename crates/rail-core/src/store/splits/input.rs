@@ -1,5 +1,5 @@
 use rusqlite::types::{Type, ValueRef};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, params_from_iter};
 
 use super::common::{check_thread, consented, snapshot_read, thread_ref};
 use super::types::StoreResult;
@@ -26,6 +26,13 @@ const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
 // all mail of the account each time. The `+` keeps it off that index.
 const IN_THREAD: &str = "thread_id=?1 AND +account_id=?2 AND is_draft=0";
 
+/// The messages that the provider had received or Rail had stored at the time in this parameter;
+/// NULL means all of them. A later message is no part of a choice: its sender would decide what
+/// the choice teaches. The date in the header is the word of the sender, so it proves nothing.
+pub(super) fn there_at(time: &str) -> String {
+    format!("({time} IS NULL OR internal_date/1000<={time} OR synced_at<={time})")
+}
+
 /// A consistent, bounded classification read, independent of reader display truncation.
 /// Internal dates remain milliseconds; provider dates are Unix seconds.
 pub fn raw_conversation(conn: &Connection, thread: &ThreadRef) -> StoreResult<RawConversation> {
@@ -45,6 +52,15 @@ pub(super) fn checked_raw_snapshot(
     conn: &Connection,
     thread: &ThreadRef,
 ) -> StoreResult<RawConversation> {
+    checked_raw_snapshot_at(conn, thread, None)
+}
+
+/// The same with a time: the conversation as it was then.
+pub(super) fn checked_raw_snapshot_at(
+    conn: &Connection,
+    thread: &ThreadRef,
+    at: Option<i64>,
+) -> StoreResult<RawConversation> {
     if !consented(conn, thread.account_id)? {
         return Err(SplitStoreError::NotReady);
     }
@@ -56,9 +72,11 @@ pub(super) fn checked_raw_snapshot(
         (None, None) => find_anchor(conn, thread)?,
         _ => return Err(SplitStoreError::InvalidInput),
     };
-    let mut statement = conn.prepare(&snapshot_sql())?;
-    let messages = statement
-        .query_map(params![thread.thread_id, thread.account_id], raw_message)?
+    let sql = at.map_or_else(snapshot_sql, |_| snapshot_sql_at("?3"));
+    let keys = [Some(thread.thread_id), Some(thread.account_id), at];
+    let messages = conn
+        .prepare(&sql)?
+        .query_map(params_from_iter(keys.into_iter().flatten()), raw_message)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RawConversation {
         thread: thread.clone(),
@@ -69,15 +87,23 @@ pub(super) fn checked_raw_snapshot(
     })
 }
 
+fn snapshot_sql() -> String {
+    snapshot_of(IN_THREAD)
+}
+
+fn snapshot_sql_at(time: &str) -> String {
+    snapshot_of(&format!("{IN_THREAD} AND {}", there_at(time)))
+}
+
 // Read one extra valid row to witness older-message omission, plus an invalid-time row
 // to preserve the compiler's headers_truncated reason. Neither enters its state.
 // The compiler inspects a bounded window at each end. Cut BLOBs to preserve NULs
 // and leave room for a split UTF-8 character and an upstream truncation marker.
-fn snapshot_sql() -> String {
+fn snapshot_of(mail: &str) -> String {
     let head_bytes = MAX_BODY_BYTES + 4;
     let tail_bytes = head_bytes + TRUNCATED_MARKER.len();
     format!("WITH timed AS (SELECT id,{EFFECTIVE_TIMESTAMP} AS stamp FROM messages
-        WHERE {IN_THREAD}),
+        WHERE {mail}),
         newest AS (SELECT id FROM timed WHERE stamp IS NOT NULL ORDER BY stamp DESC,id DESC LIMIT 25),
         invalid AS (SELECT id FROM timed WHERE stamp IS NULL ORDER BY id LIMIT 1)
         SELECT id,remote_id,from_json,to_json,cc_json,coalesce(substr(CAST(subject AS BLOB),1,516),X''),
