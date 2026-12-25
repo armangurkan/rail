@@ -238,8 +238,10 @@ For example, teach an outage alert to **Alerts**. Rail checks other conversation
 already in that account's Inbox in the background and checks new arrivals as they
 come in. A later alert with a changed incident number can match. A newsletter
 from the same address needs its own evidence. When the match is weak or examples
-disagree, the usual split rules and Jev answer decide. Open **Teach me** on the
-second conversation to see what actually filed it.
+disagree, the local model can still file the conversation, from your answers to
+its suggestions. When the model has no opinion either, the usual split rules and
+Jev answer decide. A matching example wins over an opposite opinion of the model.
+Open **Teach me** on the second conversation to see what actually filed it.
 
 To withdraw an example later, open **Teach me** on the conversation you used,
 select its split, press `t`, then `f`. Forgetting an example preserves the
