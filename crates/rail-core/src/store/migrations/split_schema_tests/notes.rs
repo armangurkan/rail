@@ -12,12 +12,18 @@ use crate::store::splits::test_support::{dump, persisted_fixture};
 use crate::store::view::{AccountFilter, ListQuery, PageAt, Scope};
 use crate::store::{Store, splits::view};
 
-const NOTES: [&str; 2] = ["split_choice_notes", "split_choice_notes_by_split"];
+const NOTES: [&str; 3] = [
+    "split_choice_notes",
+    "split_choice_notes_by_split",
+    "split_memberships_by_lesson",
+];
 
-/// The table of notes and its index, as the store holds them.
+/// The table of notes, its index and the index for what a lesson filed, as the store holds them.
 fn notes(conn: &Connection) -> Vec<String> {
     conn.prepare(
-        "SELECT name FROM sqlite_schema WHERE name GLOB 'split_choice_notes*' ORDER BY name",
+        "SELECT name FROM sqlite_schema
+         WHERE name GLOB 'split_choice_notes*' OR name='split_memberships_by_lesson'
+         ORDER BY name",
     )
     .unwrap()
     .query_map([], |row| row.get(0))
@@ -29,8 +35,11 @@ fn notes(conn: &Connection) -> Vec<String> {
 /// Split storage with rows, as an earlier Rail leaves it.
 fn older_split_storage() -> (tempfile::TempDir, PathBuf) {
     let (dir, conn, _) = persisted_fixture();
-    conn.execute_batch("DROP TABLE IF EXISTS split_choice_notes")
-        .unwrap();
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS split_choice_notes;
+         DROP INDEX IF EXISTS split_memberships_by_lesson",
+    )
+    .unwrap();
     let path = dir.path().join("db");
     (dir, path)
 }

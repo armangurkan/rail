@@ -1,21 +1,34 @@
-//! How the job finds the choices in a large store.
+//! How the job finds its rows in a large store.
 
-use crate::store::splits::choices::entries;
 use crate::store::splits::test_support::fixture;
+use crate::store::splits::{choices::entries, personal};
+
+/// The steps that SQLite takes for this statement.
+fn steps(statement: &str) -> Vec<String> {
+    let (db, _) = fixture();
+    let mut plan = db
+        .prepare(&format!("EXPLAIN QUERY PLAN {statement}"))
+        .unwrap();
+    plan.raw_query()
+        .mapped(|row| row.get(3))
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
 
 /// A store holds a few hundred choices, but some hundred thousand conversations.
 #[test]
 fn the_list_goes_from_each_choice_to_its_conversation() {
-    let (db, _) = fixture();
-    let steps: Vec<String> = db
-        .prepare(&format!("EXPLAIN QUERY PLAN {}", entries::list()))
-        .unwrap()
-        .query_map([], |row| row.get(3))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
+    let steps = steps(&entries::list());
     for table in ["t", "s"] {
         let by_number = format!("SEARCH {table} USING INTEGER PRIMARY KEY (rowid=?)");
         assert!(steps.contains(&by_number), "{steps:#?}");
     }
+}
+
+/// A split has a row for each conversation that Rail ever sorted. A lesson files a few of them.
+#[test]
+fn a_lesson_that_leaves_finds_its_filings_by_its_number() {
+    let by_lesson = "SEARCH split_memberships USING INDEX split_memberships_by_lesson \
+                     (personal_revision=?)";
+    assert_eq!(steps(personal::HAND_OVER), [by_lesson]);
 }

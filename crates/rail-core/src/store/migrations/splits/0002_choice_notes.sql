@@ -18,3 +18,6 @@ CREATE TABLE IF NOT EXISTS split_choice_notes (
     PRIMARY KEY (thread_id, split_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS split_choice_notes_by_split ON split_choice_notes(split_id);
+-- What one lesson filed. Without it, a lesson that leaves reads each conversation of its split.
+CREATE INDEX IF NOT EXISTS split_memberships_by_lesson ON split_memberships(personal_revision)
+    WHERE personal_revision IS NOT NULL;

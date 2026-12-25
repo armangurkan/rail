@@ -247,6 +247,11 @@ pub(super) fn withdraw_from_choice(
     lesson.map_or(Ok(None), |ordinal| withdraw(conn, ordinal))
 }
 
+/// Lesson ?2 takes what lesson ?4 filed. Both have the direction ?1 and the split ?3.
+pub(super) const HAND_OVER: &str = "
+    UPDATE split_memberships SET personal_revision=?1*?2
+    WHERE split_id=?3 AND personal_revision=?1*?4 AND reward_version IS NULL";
+
 /// The newest plain lesson of the same account, split and decision takes the mail that a deleted
 /// lesson filed, so the mail stays where it is until the review looks at it. Call this after all
 /// changes of the lessons: a lesson that only gets new words then takes its own mail back.
@@ -263,12 +268,12 @@ pub(super) fn hand_over(conn: &Connection, gone: &Gone) -> StoreResult<()> {
             r.get(0)
         })?;
     let Some(heir) = heir else { return Ok(()) };
-    let moved = conn
-        .prepare_cached(
-            "UPDATE split_memberships SET personal_revision=?1*?2
-             WHERE split_id=?3 AND personal_revision=?1*?4 AND reward_version IS NULL",
-        )?
-        .execute(params![gone.decision, heir, gone.split, gone.ordinal])?;
+    let moved = conn.prepare_cached(HAND_OVER)?.execute(params![
+        gone.decision,
+        heir,
+        gone.split,
+        gone.ordinal
+    ])?;
     if moved > 0 {
         // The counts of the sidebar watch only the lessons that filed mail.
         conn.prepare_cached("UPDATE split_personal_examples SET used=1 WHERE ordinal=?1")?
