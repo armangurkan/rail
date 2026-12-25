@@ -373,3 +373,112 @@ fn bounded_versioned_features_and_weights_reject_malformed_storage() {
         assert!(BanditModel::decode(&malformed).is_none());
     }
 }
+
+/// Two newsletters in nearly the same words, and one in other words. None of them is about
+/// ceramics by name.
+const SPRING: (&str, &str) = (
+    "Studio newsletter for spring",
+    "New glazes arrived this week. Visit the workshop on Saturday and bring a friend along.",
+);
+const SPRING_AGAIN: (&str, &str) = (
+    "Studio newsletter for spring",
+    "New glazes arrived this week. Visit the workshop on Sunday and bring a friend along.",
+);
+const AUTUMN: (&str, &str) = (
+    "Studio newsletter for autumn",
+    "Wheel courses start in October. Reserve a place at reception before the last seats go.",
+);
+
+#[test]
+fn similar_mail_carries_an_answer_over_without_every_word_of_the_question() {
+    use HumanReward::{Accept, Reverse};
+    use RuleDecision::{Exclude, Include};
+    for fact in [MailEvidence::Publication, MailEvidence::Unknown] {
+        for (reward, expected) in [(Accept, Include), (Reverse, Exclude)] {
+            let event = feedback(observed(1, SPRING, fact), Include, reward);
+            let policy = trained(std::slice::from_ref(&event));
+            let next = observed(2, SPRING_AGAIN, fact);
+            assert_eq!(
+                policy.propose(&next, &[event], "Ceramics newsletter", OWNER),
+                Some((expected, 0)),
+                "{fact:?}"
+            );
+        }
+    }
+}
+
+/// One newsletter stands for the others only when each mail has the words of the question.
+#[test]
+fn mail_of_the_same_kind_alone_does_not() {
+    let kind = MailEvidence::Publication;
+    let answered = observed(1, SPRING, kind);
+    let event = feedback(answered, RuleDecision::Include, HumanReward::Accept);
+    let policy = trained(std::slice::from_ref(&event));
+    let next = observed(2, AUTUMN, kind);
+    let vote = |question| policy.propose(&next, std::slice::from_ref(&event), question, OWNER);
+    assert_eq!(vote("Studio newsletter"), Some((RuleDecision::Include, 0)));
+    assert_eq!(vote("Ceramics newsletter"), None);
+}
+
+/// What the model says about a mail after the answer "in" about another one.
+fn vote_with_names(
+    question: &str,
+    kind: MailEvidence,
+    (answered, next): (&CanonicalInput, &CanonicalInput),
+    names: impl Fn(&Question) -> Vec<Option<i64>>,
+) -> Option<(RuleDecision, usize)> {
+    let question = Question::of(question).unwrap();
+    let words = |mail| extract_with_evidence(mail, kind).unwrap();
+    let event = feedback(words(answered), RuleDecision::Include, HumanReward::Accept);
+    let policy = trained(std::slice::from_ref(&event));
+    policy.propose_named(
+        (&words(next), question.seen_in(next)),
+        &[event],
+        &names(&question),
+        &question,
+        OWNER,
+    )
+}
+
+#[test]
+fn an_answer_works_for_a_question_with_an_address() {
+    let from = |id, sender, text: (&str, &str)| mail(id, sender, text.0, text.1);
+    let answered = from(1, "studio@b.example", SPRING);
+    let asked = "Ceramics newsletter from studio@b.example";
+    for kind in [MailEvidence::Publication, MailEvidence::Unknown] {
+        let vote = |next: &CanonicalInput, names: &dyn Fn(&Question) -> Vec<Option<i64>>| {
+            vote_with_names(asked, kind, (&answered, next), names)
+        };
+        let read = |question: &Question| vec![Some(question.seen_in(&answered))];
+        let same = from(2, "studio@b.example", SPRING_AGAIN);
+        assert_eq!(vote(&same, &read), Some((RuleDecision::Include, 0)));
+        let other = from(3, "shop@b.example", SPRING_AGAIN);
+        assert_eq!(vote(&other, &read), None, "mail of another sender");
+        assert_eq!(vote(&same, &|_| vec![None]), None, "names nobody has read");
+        assert_eq!(vote(&same, &|_| Vec::new()), None, "no names at all");
+    }
+}
+
+/// Two incidents in other words. An address in the question is a subject like a word.
+#[test]
+fn the_wide_kinds_need_each_name_of_the_question() {
+    let answered = mail(1, SENDER, LESSON.0, LESSON.1);
+    let next = mail(2, SENDER, INCIDENT.0, INCIDENT.1);
+    let supported = Some((RuleDecision::Include, 0));
+    for (question, expected) in [
+        ("Active operational incidents", supported),
+        (
+            "Active operational incidents from notices@watch.example",
+            supported,
+        ),
+        ("Active operational incidents from pager@b.example", None),
+    ] {
+        let kind = MailEvidence::ActiveIncident;
+        let read = |question: &Question| vec![Some(question.seen_in(&answered))];
+        assert_eq!(
+            vote_with_names(question, kind, (&answered, &next), read),
+            expected,
+            "{question}"
+        );
+    }
+}

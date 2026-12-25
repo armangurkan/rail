@@ -266,7 +266,7 @@ impl Collector {
     }
 }
 
-pub(super) fn locator(chunk: &str) -> bool {
+fn locator(chunk: &str) -> bool {
     chunk.contains(['@', '/', '\\'])
         || chunk.as_bytes().windows(3).any(|window| {
             window[0].is_ascii_alphanumeric()

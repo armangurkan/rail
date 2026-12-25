@@ -18,6 +18,7 @@ mod left_out;
 mod names;
 mod paths;
 mod undo;
+mod votes;
 mod walk;
 mod window;
 

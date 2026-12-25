@@ -159,9 +159,8 @@ pub fn decide_named(
     }
     let scope = criterion::Scope::of(query, question, account_address)?;
     let supporting = lessons.iter().enumerate().filter(|(_, lesson)| {
-        lesson.names.map_or(!question.has_names(), |names| {
-            question.agree(query.1, names)
-        }) && strongly_matches(query.0, &lesson.features, Some(&scope))
+        question.compares(query.1, lesson.names)
+            && strongly_matches(query.0, &lesson.features, Some(&scope))
     });
     unanimous(supporting.map(|(index, lesson)| (lesson.decision, index)))
 }

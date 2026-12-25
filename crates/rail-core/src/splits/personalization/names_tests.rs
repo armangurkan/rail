@@ -3,10 +3,7 @@
 
 use super::names::{Question, QuestionProblem};
 use super::tests::mail;
-use super::{
-    Features, Lesson, MAX_EXAMPLES_PER_SCOPE, MAX_TERMS, criterion, decide_named, extract,
-    strongly_matches,
-};
+use super::{Features, Lesson, MAX_EXAMPLES_PER_SCOPE, MAX_TERMS, decide_named, extract};
 use crate::splits::{
     CanonicalInput, RawConversation, RawMessage, RuleDecision, ThreadRef, canonical_input,
 };
@@ -754,6 +751,7 @@ fn the_wide_comparison_of_incidents_needs_each_name() {
     assert!(agree(placed, two(named, OUTAGE)));
 }
 
+/// The two mails have the same words and different senders.
 #[test]
 fn a_question_without_names_compares_the_words_alone() {
     let (taught, new) = (from(1, "studio@b.example"), from(2, "shop@c.example"));
@@ -766,13 +764,11 @@ fn a_question_without_names_compares_the_words_alone() {
         "Glazed bowls and nothing else",
     ] {
         let question = question(asked);
-        let scope = criterion::Scope::new(&query, asked, OWNER).unwrap();
-        let similar = strongly_matches(&query, &extract(&taught).unwrap(), Some(&scope));
         for decision in [RuleDecision::Include, RuleDecision::Exclude] {
             let named = [lesson(decision, &taught, &question)];
             assert_eq!(
                 decide_named((&query, question.seen_in(&new)), &named, &question, OWNER),
-                similar.then_some((decision, 0)),
+                Some((decision, 0)),
                 "{asked}"
             );
         }

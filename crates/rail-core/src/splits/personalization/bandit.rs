@@ -2,7 +2,8 @@
 //! criterion revision. Only the actually displayed arm receives a reward.
 
 use super::{
-    Features, MAX_EXAMPLES_PER_SCOPE, MailEvidence, RuleDecision, criterion, strongly_matches, text,
+    Features, MAX_EXAMPLES_PER_SCOPE, MailEvidence, Question, RuleDecision, criterion,
+    strongly_matches, text,
 };
 
 /// Reverse means the human explicitly chose the other binary filing action.
@@ -154,11 +155,8 @@ impl BanditModel {
         }
     }
 
-    /// Greedily choose the arm with the higher estimated reward if its margin
-    /// clears one quarter of the reward scale. Require an applicable human
-    /// witness and defer on any conflicting witness. The index identifies the
-    /// first supporting event in the caller's bounded, scope-filtered slice.
-    #[must_use]
+    /// The vote for a question without names.
+    #[cfg(test)]
     pub fn propose(
         &self,
         query: &Features,
@@ -166,12 +164,31 @@ impl BanditModel {
         criterion: &str,
         account_address: &str,
     ) -> Option<(RuleDecision, usize)> {
+        let question = Question::of(criterion).ok()?;
+        self.propose_named((query, 0), events, &[], &question, account_address)
+    }
+
+    /// Greedily choose the arm with the higher estimated reward if its margin
+    /// clears one quarter of the reward scale. Require an applicable human
+    /// witness and defer on any conflicting witness. The index identifies the
+    /// first supporting event in the caller's bounded, scope-filtered slice.
+    ///
+    /// `names` holds what [`Question::seen_in`] said about the mail of each event. An event
+    /// without an entry has names that nobody has read.
+    #[must_use]
+    pub fn propose_named(
+        &self,
+        (query, seen): (&Features, i64),
+        events: &[BanditFeedback],
+        names: &[Option<i64>],
+        question: &Question,
+        account_address: &str,
+    ) -> Option<(RuleDecision, usize)> {
         if self.updates == 0 || events.is_empty() || events.len() > MAX_EXAMPLES_PER_SCOPE {
             return None;
         }
-        let scope = criterion::Scope::new(query, criterion, account_address)?;
-        if !scope.has_subjects()
-            || query.account_tag != self.account_tag
+        let scope = criterion::Scope::of((query, seen), question, account_address)?;
+        if query.account_tag != self.account_tag
             || query.account_tag != Some(text::account_tag(account_address))
         {
             return None;
@@ -188,7 +205,8 @@ impl BanditModel {
         };
         let mut witness = None;
         for (index, event) in events.iter().enumerate() {
-            if supports(query, &event.features, &scope) {
+            let noted = names.get(index).copied().flatten();
+            if question.compares(seen, noted) && supports(query, &event.features, &scope) {
                 if event.human_choice() != choice {
                     return None;
                 }
@@ -280,12 +298,14 @@ fn supports(query: &Features, example: &Features, scope: &criterion::Scope) -> b
     }
     // Broad personal and transactional descriptions alone cannot distinguish
     // a note from a friend, a receipt, or an arbitrary security notification.
+    // One example of the other kinds stands for all mail of its kind. That needs
+    // each subject of the question in the mail.
     match kind {
         MailEvidence::ActiveIncident
         | MailEvidence::Drill
         | MailEvidence::Recovery
         | MailEvidence::Publication
-        | MailEvidence::Promotion => true,
+        | MailEvidence::Promotion => scope.has_subjects() || strongly_matches(query, example, None),
         MailEvidence::Unknown | MailEvidence::Transactional | MailEvidence::Personal => {
             strongly_matches(query, example, None)
         }

@@ -87,7 +87,7 @@ pub(crate) fn candidate(conn: &Connection) -> StoreResult<Option<Batch>> {
         let Some((account, split, revision)) = scope else {
             return Ok(None);
         };
-        let events = events(conn, account, &split, i64::MAX, None)?;
+        let events = events(conn, (account, &split), i64::MAX, None, None)?;
         Ok(Some(Batch {
             account,
             split,
@@ -213,7 +213,7 @@ pub(crate) fn rescore(conn: &Connection, input: &PreparedInput) -> StoreResult<O
         };
         let witness = features
             .as_ref()
-            .map(|f| policy.vote(conn, thread, &split, f))
+            .map(|f| policy.vote(conn, thread, &split, (f, &input.canonical)))
             .transpose()?
             .flatten();
         votes.push(Vote {

@@ -96,22 +96,6 @@ impl Question {
         })
     }
 
-    /// The question for a comparison that does not read names. For it each part of a name is a
-    /// word. `None` for a question with more bytes or words than Rail compares.
-    pub(super) fn of_words(question: &str) -> Option<Self> {
-        if question.len() > MAX_QUESTION_BYTES {
-            return None;
-        }
-        let question = question.to_lowercase();
-        let mut words: Vec<_> = question.split(|c: char| !c.is_alphanumeric()).collect();
-        words.retain(|word| !word.is_empty());
-        Some(Self {
-            names: Vec::new(),
-            subjects: Subjects::of(&words)?,
-            blank: question.trim().is_empty(),
-        })
-    }
-
     /// Whether the question holds an address, a domain or a number. Two mails that such a
     /// question compares must agree in them.
     #[must_use]
@@ -137,6 +121,12 @@ impl Question {
     #[must_use]
     pub fn agree(&self, left: i64, right: i64) -> bool {
         left == right && self.has_every_number(left)
+    }
+
+    /// Whether this question can compare a mail with one whose names somebody noted. `None`:
+    /// nobody has read them, so only a question without names can.
+    pub(super) fn compares(&self, seen: i64, noted: Option<i64>) -> bool {
+        noted.map_or(!self.has_names(), |noted| self.agree(seen, noted))
     }
 
     /// False when the mail lacks a number of the question: such a mail can never teach.

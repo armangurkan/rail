@@ -37,17 +37,11 @@ impl Subjects {
 /// A first-person filing preference can take its subject from a taught example.
 pub(super) struct Scope {
     anchors: BTreeMap<u64, bool>,
+    named: bool,
     pub(super) covers_incident: bool,
 }
 
 impl Scope {
-    pub(super) fn new(query: &Features, criterion: &str, owner: &str) -> Option<Self> {
-        if contains_unstored_value(criterion) {
-            return None;
-        }
-        Self::of((query, 0), &Question::of_words(criterion)?, owner)
-    }
-
     /// `None` for a blank question, or for an account address that is empty or too long.
     pub(super) fn of(
         (query, seen): (&Features, i64),
@@ -72,6 +66,7 @@ impl Scope {
             || (subjects.destination && anchors.is_empty() && !question.has_names());
         Some(Self {
             anchors,
+            named,
             covers_incident,
         })
     }
@@ -82,18 +77,11 @@ impl Scope {
             .all(|(term, in_query)| example.words.binary_search(term).is_ok() == *in_query)
     }
 
+    /// Whether each word and each name of the question that says what it is about stands in the
+    /// mail.
     pub(super) fn has_subjects(&self) -> bool {
-        self.anchors.values().all(|present| *present)
+        self.named && self.anchors.values().all(|present| *present)
     }
-}
-
-// Identifiers, quantities and addresses are intentionally absent from stored words.
-// An almost identical template cannot establish a predicate about one of those values.
-fn contains_unstored_value(criterion: &str) -> bool {
-    criterion
-        .split_whitespace()
-        .any(|word| text::locator(word) || word.chars().any(char::is_numeric))
-        || criterion.contains(['<', '>', '=', '$', '€', '£', '¥'])
 }
 
 // A placement phrase describes the user's destination. Elsewhere queue and watch are subjects.

@@ -10,11 +10,11 @@ use crate::ops::splits::{
     SplitTeachAction, SplitTeachEpoch, SplitTeachProposal, SplitTeachProposalSource,
 };
 use crate::splits::personalization::{
-    BanditFeedback, BanditModel, Features, HumanReward, extract_with_evidence,
+    BanditFeedback, BanditModel, Features, HumanReward, Question, extract_with_evidence, noted_hash,
 };
 use crate::splits::{
-    ConfigRevision, InputHash, MailEvidence, PreparedInput, ResolutionKind, ResolutionSource,
-    RuleDecision, RulesRevision, SplitId, SplitResolution, ThreadRef,
+    CanonicalInput, ConfigRevision, InputHash, MailEvidence, PreparedInput, ResolutionKind,
+    ResolutionSource, RuleDecision, RulesRevision, SplitId, SplitResolution, ThreadRef,
 };
 
 mod worker;
@@ -33,6 +33,8 @@ pub(super) struct Captured {
 
 struct Events {
     feedback: Vec<BanditFeedback>,
+    /// The names of the question in the mail of each answer. `None`: nobody has read them.
+    names: Vec<Option<i64>>,
     ordinals: Vec<i64>,
     supported: bool,
 }
@@ -48,19 +50,28 @@ pub(crate) fn has_work(conn: &Connection) -> StoreResult<bool> {
         .exists([])?)
 }
 
+/// The answers to a suggestion, oldest first. `hash` belongs to the question whose names the
+/// caller compares.
 fn events(
     conn: &Connection,
-    account: i64,
-    split: &str,
+    (account, split): (i64, &str),
     cutoff: i64,
     omit: Option<i64>,
+    hash: Option<&str>,
 ) -> StoreResult<Events> {
-    let mut query = conn.prepare_cached("SELECT ordinal,shown,decision,features FROM split_personal_examples
-        WHERE account_id=?1 AND split_id=?2 AND shown IS NOT NULL AND ordinal<=?3 AND thread_id IS NOT ?4
-        ORDER BY ordinal LIMIT 129")?;
-    let mut rows = query.query(params![account, split, cutoff, omit])?;
+    let names = personal::noted_names("?5");
+    let mut query = conn.prepare_cached(&format!(
+        "SELECT e.ordinal,e.shown,e.decision,e.features,{names}
+        FROM split_personal_examples e
+        LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
+        WHERE e.account_id=?1 AND e.split_id=?2 AND e.shown IS NOT NULL AND e.ordinal<=?3
+          AND e.thread_id IS NOT ?4
+        ORDER BY e.ordinal LIMIT 129"
+    ))?;
+    let mut rows = query.query(params![account, split, cutoff, omit, hash])?;
     let mut out = Events {
         feedback: Vec::new(),
+        names: Vec::new(),
         ordinals: Vec::new(),
         supported: true,
     };
@@ -80,6 +91,7 @@ fn events(
             shown,
             reward,
         });
+        out.names.push(row.get(4)?);
         out.ordinals.push(row.get(0)?);
     }
     if out.feedback.len() > crate::splits::personalization::MAX_EXAMPLES_PER_SCOPE {
@@ -92,7 +104,10 @@ struct Policy {
     active: i64,
     wanted: i64,
     cutoff: i64,
-    criterion: String,
+    /// `None` for a question that a comparison of words cannot check. Its model never votes.
+    question: Option<Question>,
+    /// Stands in each note whose names were read for this question.
+    hash: String,
     weights: Option<Vec<u8>>,
 }
 
@@ -101,7 +116,7 @@ impl Policy {
         Ok(conn
             .prepare_cached(
                 "SELECT coalesce(m.active,0),coalesce(m.wanted,0),
-            coalesce(m.last_ordinal,0),d.question,m.weights FROM split_definitions d
+            coalesce(m.last_ordinal,0),d.question,d.question_hash,m.weights FROM split_definitions d
             LEFT JOIN split_reward_models m ON m.account_id=?1 AND m.split_id=d.id
             WHERE d.id=?2 AND d.enabled=1 AND d.question_hash<>''",
             )?
@@ -110,8 +125,9 @@ impl Policy {
                     active: r.get(0)?,
                     wanted: r.get(1)?,
                     cutoff: r.get(2)?,
-                    criterion: r.get(3)?,
-                    weights: r.get(4)?,
+                    question: Question::of(&r.get::<_, String>(3)?).ok(),
+                    hash: noted_hash(&r.get::<_, String>(4)?),
+                    weights: r.get(5)?,
                 })
             })
             .optional()?)
@@ -122,9 +138,9 @@ impl Policy {
         conn: &Connection,
         thread: &ThreadRef,
         split: &str,
-        query: &Features,
+        (query, input): (&Features, &CanonicalInput),
     ) -> StoreResult<Option<(RuleDecision, i64)>> {
-        let Some(bytes) = &self.weights else {
+        let (Some(question), Some(bytes)) = (&self.question, &self.weights) else {
             return Ok(None);
         };
         let Some(model) = BanditModel::decode(bytes) else {
@@ -132,19 +148,20 @@ impl Policy {
         };
         let retained = events(
             conn,
-            thread.account_id,
-            split,
+            (thread.account_id, split),
             self.cutoff,
             Some(thread.thread_id),
+            Some(&self.hash),
         )?;
         if !retained.supported {
             return Ok(None);
         }
         Ok(model
-            .propose(
-                query,
+            .propose_named(
+                (query, question.seen_in(input)),
                 &retained.feedback,
-                &self.criterion,
+                &retained.names,
+                question,
                 &thread.account_address,
             )
             .map(|(decision, index)| (decision, retained.ordinals[index])))
@@ -239,7 +256,7 @@ impl Selected {
         epoch: SplitTeachEpoch,
     ) -> StoreResult<Option<SplitTeachProposal>> {
         let key = split.to_string();
-        let thread = &self.input.thread;
+        let (thread, input) = (&self.input.thread, &self.input.canonical);
         let Some(policy) = Policy::read(conn, thread.account_id, &key)? else {
             return Ok(None);
         };
@@ -247,7 +264,7 @@ impl Selected {
             return Ok(None);
         }
         let (action, source) =
-            policy.proposed_action(conn, thread, &key, &self.features, resolution)?;
+            policy.proposed_action(conn, thread, &key, (&self.features, input), resolution)?;
         let token = ConfigRevision::from_bytes(&serde_json::to_vec(&(
             "split-teach-proposal-v1",
             thread,
@@ -306,13 +323,13 @@ impl Policy {
         conn: &Connection,
         thread: &ThreadRef,
         split: &str,
-        features: &Features,
+        mail: (&Features, &CanonicalInput),
         resolution: &SplitResolution,
     ) -> StoreResult<(SplitTeachAction, SplitTeachProposalSource)> {
         Ok(
             if self.active != self.wanted || (self.wanted > 0 && self.weights.is_none()) {
                 (SplitTeachAction::Abstain, SplitTeachProposalSource::Learned)
-            } else if let Some((vote, _)) = self.vote(conn, thread, split, features)? {
+            } else if let Some((vote, _)) = self.vote(conn, thread, split, mail)? {
                 let action = match vote {
                     RuleDecision::Include => SplitTeachAction::Include,
                     RuleDecision::Exclude => SplitTeachAction::Exclude,
