@@ -485,5 +485,6 @@ fn last_letter(text: &str) -> Option<char> {
 
 /// Whether a character beside the edge of a name belongs to the same word.
 fn continues(beside: char, edge: char) -> bool {
-    letter(beside) && !parted(beside, edge)
+    let footnote = matches!(beside, '¹' | '²' | '³' | '⁰' | '⁴'..='⁹');
+    letter(beside) && !footnote && !parted(beside, edge)
 }

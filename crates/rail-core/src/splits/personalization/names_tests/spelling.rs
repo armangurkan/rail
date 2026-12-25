@@ -514,6 +514,31 @@ fn small_and_wide_digits_are_digits() {
     assert!(asked.has_every_number(asked.seen_in(&telling(1, "See ４４１２ for it."))));
 }
 
+#[test]
+fn the_sign_of_a_footnote_does_not_hide_a_name() {
+    for sign in "⁰¹²³⁴⁵⁶⁷⁸⁹".chars() {
+        for (asked, text) in [
+            ("Kiln order 4412", format!("Order 4412{sign} left.")),
+            ("Mail about b.example", format!("See b.example{sign}.")),
+            ("Mail about b.example", format!("{sign}b.example pays.")),
+            (
+                "Mail for studio@b.example",
+                format!("Ask studio@b.example{sign}"),
+            ),
+        ] {
+            let asked = question(asked);
+            let seen = asked.seen_in(&telling(1, &text));
+            let found = asked.has_every_name(seen) && asked.has_every_number(seen);
+            assert!(found, "{text}");
+        }
+    }
+    let asked = question("Kiln shelf 4");
+    let held = |text| asked.has_every_number(asked.seen_in(&telling(1, text)));
+    assert!(held("Shelf 4 is free."));
+    assert!(!held("Shelf 4½ is free."), "another number");
+    assert!(!held("Shelf 4₂ is free."), "another number");
+}
+
 /// Unicode gives the long vowel sign `ー` to no script of its own.
 #[test]
 fn a_word_of_another_script_stays_whole() {
