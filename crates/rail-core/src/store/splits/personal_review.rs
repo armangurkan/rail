@@ -176,7 +176,7 @@ pub(super) fn move_lesson_clock(conn: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
-/// Moves with every lesson that is saved or removed, and when a saved example gets its names.
+/// Moves with every lesson that is saved or removed, and when a note changes what a lesson says.
 pub(crate) fn lesson_clock(conn: &Connection) -> StoreResult<i64> {
     Ok(conn
         .prepare_cached("SELECT revision FROM split_personal_clock WHERE id=1")?
