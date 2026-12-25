@@ -369,22 +369,22 @@ async fn a_key_that_arrives_after_the_switch_off_is_not_kept() {
 #[tokio::test]
 async fn a_key_is_not_kept_while_rail_cannot_withdraw_the_consent() {
     let v = Vault::start().await;
-    let listing = v.list_with_an_open_question().await;
+    v.op.hold();
+    v.edit("name='Incidents'", "name='Outages'");
+    until(|| v.questions() == 1, "the watch of the file needs the key").await;
     v.sql(
         "CREATE TRIGGER reject_withdrawal BEFORE DELETE ON split_accounts
          BEGIN SELECT RAISE(ABORT,'synthetic withdrawal failure'); END;",
     );
 
     v.edit("enabled=true", "enabled=false");
-    // The watch of the file and the waiting list both apply the new settings. When the list is
-    // the first, it meets the failure itself and reports it.
-    match tokio::time::timeout(BY_HAND, listing).await {
-        Ok(listed) => match listed.unwrap() {
-            Ok(listed) => assert_eq!(listed.feature_state, SplitFeatureState::Disabled),
-            Err(error) => assert_eq!(error.detail.unwrap().get(), "storage_failed"),
-        },
-        Err(_) => panic!("the list still waits"),
-    }
+    // The list waits until the watch gives up its question for the new settings. Then it applies
+    // them itself, so it meets the failure and reports it.
+    let request = Default::default();
+    let listing = v.s.other.call::<op::SplitList>(&request);
+    let listed = tokio::time::timeout(BY_HAND, listing).await;
+    let error = listed.expect("the list still waits").unwrap_err();
+    assert_eq!(error.detail.unwrap().get(), "storage_failed");
     tokio::time::sleep(ASKS_AGAIN).await;
     v.op.let_go();
 
