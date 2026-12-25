@@ -33,6 +33,7 @@ struct Walk {
     config: SplitSnapshot,
     dice: Dice,
     last: Option<SplitTeachUndoRequest>,
+    now: i64,
     /// The number of requests that changed something, and of those that Rail refused.
     done: (usize, usize),
 }
@@ -48,6 +49,7 @@ impl Walk {
             config,
             dice: Dice(seed),
             last: None,
+            now: NOW,
             done: (0, 0),
         };
         for id in 1..=8 {
@@ -88,7 +90,7 @@ impl Walk {
     }
 
     fn answer(&mut self, learn_similar: bool, forget_example: bool) {
-        let (id, decision) = (self.dice.conversation(), self.dice.decision());
+        let (id, decision, now) = (self.dice.conversation(), self.dice.decision(), self.now);
         let read = read_request(&self.db, &self.config, id);
         let authority = teach_read(&self.db, &read).unwrap();
         let answer = SplitTeachApplyRequest {
@@ -97,7 +99,7 @@ impl Walk {
             forget_example,
             ..choice(&authority, self.config.definitions[0].id)
         };
-        let saved = self.request(|tx| rules::teach_apply(tx, &answer, 20));
+        let saved = self.request(|tx| rules::teach_apply(tx, &answer, now));
         if let Some(saved) = saved {
             self.last = Some(undo_choice(&answer, &saved));
         }
@@ -108,21 +110,38 @@ impl Walk {
         reset(&mut self.db, &self.config, id);
     }
 
+    /// Somebody answers in a conversation.
+    fn reply(&mut self) {
+        let (thread, message) = (self.dice.conversation(), 100 + self.now - NOW);
+        let body = [ALERT, NEWS, "Ok"][usize::try_from(self.dice.roll(3)).unwrap()];
+        reply(
+            &mut self.db,
+            thread,
+            message,
+            "other@example.test",
+            self.now,
+            body,
+        );
+    }
+
     fn act(&mut self) {
-        match self.dice.roll(10) {
+        self.now += 1;
+        match self.dice.roll(11) {
             0..=3 => self.answer(false, false),
             4 => self.clear(),
             5 => self.answer(true, false),
             6 => self.answer(false, true),
             7 => {
                 if let Some(last) = self.last.take() {
-                    self.request(|tx| rules::teach_undo(tx, &last, 24));
+                    let now = self.now;
+                    self.request(|tx| rules::teach_undo(tx, &last, now));
                 }
             }
             8 => {
                 let id = self.dice.conversation();
                 self.receive(id);
             }
+            9 => self.reply(),
             _ => self.config.teach_similar = !self.config.teach_similar,
         }
     }
@@ -205,6 +224,32 @@ impl Walk {
             let found: i64 = self.db.query_row(&sql, [on], |row| row.get(0)).unwrap();
             assert_eq!(found, 0, "{fault}");
         }
+    }
+}
+
+/// An edit of the question or a newer Rail makes the job read all mail again, at any time later.
+#[test]
+fn a_second_reading_gives_the_same_lessons() {
+    for seed in 0..6 {
+        let mut walk = Walk::new(seed);
+        for _ in 0..60 {
+            walk.now += 1;
+            match walk.dice.roll(3) {
+                0 => walk.answer(false, false),
+                1 => walk.reply(),
+                _ => {
+                    teach_choices(&mut walk.db, &walk.config);
+                }
+            }
+        }
+        teach_choices(&mut walk.db, &walk.config);
+        let before = (notes(&walk.db), saved(&walk.db));
+        assert!(!before.1.is_empty());
+        walk.db
+            .execute("DELETE FROM split_choice_notes", [])
+            .unwrap();
+        teach_choices(&mut walk.db, &walk.config);
+        assert_eq!((notes(&walk.db), saved(&walk.db)), before);
     }
 }
 

@@ -109,22 +109,7 @@ fn saved_for(question: &str) -> (Connection, SplitSnapshot) {
 /// Another message with the same text comes into conversation 1. The names of a conversation are
 /// those of everybody who wrote to it.
 fn reply_from(db: &mut Connection, sender: &str) {
-    let from = format!(r#"[{{"address":"{sender}"}}]"#);
-    db.execute(
-        "INSERT INTO messages(id,account_id,thread_id,remote_id,subject,from_json,to_json,date,
-            internal_date,snippet,body_text,body_fetched_at)
-         SELECT 100,account_id,thread_id,'100',subject,?1,to_json,date+60,internal_date+60000,
-            snippet,body_text,1 FROM messages WHERE id=1",
-        [from],
-    )
-    .unwrap();
-    changed(db, 1);
-}
-
-/// Rail has another text for a conversation.
-fn changed(db: &mut Connection, id: i64) {
-    mark_fetched_thread_bodies(db, id);
-    write(db, |tx| mark_dirty(tx, &[id], DirtyReason::Semantic));
+    reply(db, 1, 100, sender, NOW - 40, ALERT);
 }
 
 /// `t` is about similar mail, and a plain answer is about one conversation.

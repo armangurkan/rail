@@ -124,7 +124,8 @@ fn read_note(conn: &Connection, entry: &Entry, splits: &Questions) -> StoreResul
         return Err(SplitStoreError::Conflict);
     };
     let item = item(conn, entry)?;
-    let reading = read::read(conn, &item.thread, question)?;
+    let at = entry.choice.as_ref().map(|choice| choice.at);
+    let reading = read::read(conn, &item.thread, question, at)?;
     Ok(ReadNote {
         item,
         revision: entry.choice.as_ref().map_or(0, |choice| choice.revision),

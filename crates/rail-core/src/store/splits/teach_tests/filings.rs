@@ -7,6 +7,20 @@ use crate::splits::RuleDecision::{Exclude, Include};
 use crate::store::splits::personal_review;
 use rusqlite::OptionalExtension;
 
+/// The answers come later than the mail of the fixture, which arrived at 1,700,000,000.
+pub(super) const NOW: i64 = 1_700_000_100;
+
+pub(super) fn save(
+    db: &mut Connection,
+    config: &SplitSnapshot,
+    id: i64,
+    answer: RuleDecision,
+    learn: bool,
+    forget: bool,
+) -> SplitTeachUndoRequest {
+    save_at(db, config, id, answer, learn, forget, NOW + 20)
+}
+
 pub(super) fn ask_for_incidents(db: &mut Connection, config: &mut SplitSnapshot) {
     config.definitions[0].question = "Is this an active operational incident?".into();
     config.revision = ConfigRevision::from_bytes(b"filings");
@@ -74,13 +88,15 @@ pub(super) fn teach_together(
         item.proposal.clone_from(&row.proposal);
     }
     let proof = prepare_bulk_feedback(db, &group).unwrap();
-    let result = write(db, |tx| rules::teach_bulk_apply(tx, &group, &proof, 25));
+    let result = write(db, |tx| {
+        rules::teach_bulk_apply(tx, &group, &proof, NOW + 25)
+    });
     bulk::reverse_request(&read, &result)
 }
 
 pub(super) fn restore_together(db: &mut Connection, undo: &SplitTeachBulkUndoRequest) {
     let proof = prepare_bulk_undo(db, undo).unwrap();
-    write(db, |tx| rules::teach_bulk_undo(tx, undo, &proof, 26));
+    write(db, |tx| rules::teach_bulk_undo(tx, undo, &proof, NOW + 26));
 }
 
 /// The group never leaves its split: not before the review of the Inbox, and not after it.
@@ -131,7 +147,7 @@ pub(super) fn fill_the_split(db: &mut Connection, like: i64) {
 #[test]
 fn a_removed_lesson_leaves_its_group_in_place() {
     let (mut db, config, undo) = taught_group();
-    write(&mut db, |tx| rules::teach_undo(tx, &undo, 24));
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, NOW + 24));
     assert_in_place(&mut db, &config, "the Undo of the newest lesson");
 
     let (mut db, config, _) = taught_group();
@@ -170,7 +186,7 @@ fn an_undo_gives_the_mail_back_to_the_lesson_that_had_to_leave() {
     let undo = save(&mut db, &config, 90, Include, true, false);
     assert!(has_no_lesson(&db, &config, 3), "the oldest lesson left");
     assert_in_place(&mut db, &config, "a new lesson in a full split");
-    write(&mut db, |tx| rules::teach_undo(tx, &undo, 26));
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, NOW + 26));
     assert!(!has_no_lesson(&db, &config, 3), "it is back");
     assert_in_place(&mut db, &config, "the Undo of the new lesson");
 }
@@ -213,7 +229,7 @@ fn the_undo_of_a_group_action_refuses_when_one_of_its_lessons_is_another_one() {
         let proof = prepare_bulk_undo(&db, &undo).unwrap();
         assert_eq!(db.execute(change, []).unwrap(), 1);
         let tx = db.transaction().unwrap();
-        let refused = rules::teach_bulk_undo(&tx, &undo, &proof, 26).unwrap_err();
+        let refused = rules::teach_bulk_undo(&tx, &undo, &proof, NOW + 26).unwrap_err();
         assert_eq!(refused, SplitStoreError::UndoConflict, "{change}");
     }
 }

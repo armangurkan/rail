@@ -125,7 +125,7 @@ fn a_question_edit_keeps_the_split_taught() {
 }
 
 /// The names in the note of a conversation.
-fn names(db: &Connection, id: i64) -> i64 {
+pub(super) fn names(db: &Connection, id: i64) -> i64 {
     db.query_row(
         "SELECT names FROM split_choice_notes WHERE thread_id=?1",
         [id],

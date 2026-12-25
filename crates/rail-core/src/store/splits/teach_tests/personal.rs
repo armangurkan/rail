@@ -237,6 +237,18 @@ fn save(
     learn: bool,
     forget: bool,
 ) -> SplitTeachUndoRequest {
+    save_at(db, snapshot, id, d, learn, forget, 20)
+}
+
+fn save_at(
+    db: &mut Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+    d: RuleDecision,
+    learn: bool,
+    forget: bool,
+    now: i64,
+) -> SplitTeachUndoRequest {
     let authority = teach_read(db, &read_request(db, snapshot, id)).unwrap();
     let req = SplitTeachApplyRequest {
         decision: d,
@@ -244,7 +256,7 @@ fn save(
         forget_example: forget,
         ..choice(&authority, snapshot.definitions[0].id)
     };
-    let result = write(db, |tx| rules::teach_apply(tx, &req, 20));
+    let result = write(db, |tx| rules::teach_apply(tx, &req, now));
     undo_choice(&req, &result)
 }
 

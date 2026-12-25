@@ -1,6 +1,6 @@
 //! The background job that keeps one lesson for each standing choice.
 
-use super::filings::{ask_for_incidents, restore_together, review, teach_together};
+use super::filings::{NOW, ask_for_incidents, restore_together, review, save, teach_together};
 use super::*;
 use crate::ops::splits::SplitRulesResetRequest;
 use crate::splits::RuleDecision::{Exclude, Include};
@@ -11,6 +11,7 @@ use crate::store::splits::view::resolve_thread;
 mod filings;
 mod forget;
 mod job;
+mod later_mail;
 mod left_out;
 mod names;
 mod paths;
@@ -125,6 +126,26 @@ fn reviews(db: &Connection) -> i64 {
     db.query_row(waiting, [], |row| row.get(0)).unwrap()
 }
 
+/// Rail has another text for a conversation.
+fn changed(db: &mut Connection, id: i64) {
+    mark_fetched_thread_bodies(db, id);
+    write(db, |tx| mark_dirty(tx, &[id], DirtyReason::Semantic));
+}
+
+/// Another message comes into a conversation. The provider receives it at this time.
+fn reply(db: &mut Connection, thread: i64, id: i64, sender: &str, at: i64, body: &str) {
+    db.execute(
+        "INSERT INTO messages(id,account_id,thread_id,remote_id,subject,from_json,to_json,date,
+            internal_date,synced_at,snippet,body_text,body_fetched_at)
+         SELECT ?2,account_id,thread_id,CAST(?2 AS TEXT),subject,
+            json_array(json_object('address',?3)),to_json,?4,?4*1000,?4,snippet,?5,1
+            FROM messages WHERE id=?1",
+        params![thread, id, sender, at, body],
+    )
+    .unwrap();
+    changed(db, thread);
+}
+
 /// The answer for this conversation only, without **Teach similar mail**.
 fn choose(
     db: &mut Connection,
@@ -136,7 +157,7 @@ fn choose(
 }
 
 fn undo_answer(db: &mut Connection, answer: &SplitTeachUndoRequest) {
-    write(db, |tx| rules::teach_undo(tx, answer, 24));
+    write(db, |tx| rules::teach_undo(tx, answer, NOW + 24));
 }
 
 fn reset(db: &mut Connection, config: &SplitSnapshot, id: i64) {
@@ -147,7 +168,7 @@ fn reset(db: &mut Connection, config: &SplitSnapshot, id: i64) {
         expected_rules_revision: runtime(db).unwrap().rules_revision,
         expected_revision: config.revision.clone(),
     };
-    write(db, |tx| reset_rules(tx, &reset, 21));
+    write(db, |tx| reset_rules(tx, &reset, NOW + 21));
 }
 
 /// Two splits with plain questions. Conversations 1 and 3 have a text that can teach.

@@ -74,11 +74,8 @@ pub(super) fn lessons(
 }
 
 // Reject dense conversations and large related fields before ordering or decoding them.
-pub(super) fn bounded_input(
-    conn: &Connection,
-    thread: &ThreadRef,
-) -> StoreResult<Option<PreparedInput>> {
-    if conn
+pub(super) fn is_too_large(conn: &Connection, thread: &ThreadRef) -> StoreResult<bool> {
+    Ok(conn
         .prepare_cached("SELECT 1 FROM messages WHERE thread_id=?1 LIMIT 1 OFFSET 24")?
         .exists([thread.thread_id])?
         || conn
@@ -87,8 +84,14 @@ pub(super) fn bounded_input(
             (octet_length(remote_id)>2048 OR
              octet_length(from_json)+octet_length(to_json)+octet_length(cc_json)>16384) LIMIT 1",
             )?
-            .exists([thread.thread_id])?
-    {
+            .exists([thread.thread_id])?)
+}
+
+pub(super) fn bounded_input(
+    conn: &Connection,
+    thread: &ThreadRef,
+) -> StoreResult<Option<PreparedInput>> {
+    if is_too_large(conn, thread)? {
         return Ok(None);
     }
     let raw = input::checked_raw_snapshot(conn, thread)?;

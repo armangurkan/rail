@@ -5,7 +5,7 @@ use crate::ops::splits::{SplitRouteRequest, SplitRouteResponse, SplitTeachAction
 use crate::store::splits::teach_tests::reward_learning;
 
 fn file(db: &mut Connection, change: &SplitRouteRequest) -> SplitRouteResponse {
-    write(db, |tx| route(tx, change, 1))
+    write(db, |tx| route(tx, change, NOW + 1))
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn an_undo_takes_the_lesson_back() {
     let moved = file(&mut db, &change);
     teach_choices(&mut db, &config);
     assert_eq!(lessons(&db, &config).len(), 2);
-    write(&mut db, |tx| undo(tx, moved.undo_token, 2));
+    write(&mut db, |tx| undo(tx, moved.undo_token, NOW + 2));
     teach_choices(&mut db, &config);
     assert_eq!((lessons(&db, &config), notes(&db)), (vec![], vec![]));
 
@@ -184,7 +184,9 @@ fn with_an_example(of_a_suggestion: bool) -> (Connection, SplitSnapshot, RuleDec
     if of_a_suggestion {
         let answer = reward_learning::offer(&db, &config, 1);
         let proof = prepare_feedback(&db, &answer).unwrap();
-        write(&mut db, |tx| rules::teach_feedback(tx, &answer, &proof, 7));
+        write(&mut db, |tx| {
+            rules::teach_feedback(tx, &answer, &proof, NOW + 7)
+        });
     } else {
         save(&mut db, &config, 1, Include, true, false);
     }
@@ -222,7 +224,7 @@ fn undo_of_an_opposite_choice_keeps_the_saved_example() {
         let moved = file(&mut db, &change);
         teach_choices(&mut db, &config);
         assert_eq!(saved(&db), before);
-        write(&mut db, |tx| undo(tx, moved.undo_token, 2));
+        write(&mut db, |tx| undo(tx, moved.undo_token, NOW + 2));
         teach_choices(&mut db, &config);
         assert_eq!(saved(&db), before);
 
@@ -235,13 +237,15 @@ fn undo_of_an_opposite_choice_keeps_the_saved_example() {
         }
         let proof = prepare_bulk_feedback(&db, &group).unwrap();
         let result = write(&mut db, |tx| {
-            rules::teach_bulk_apply(tx, &group, &proof, 20)
+            rules::teach_bulk_apply(tx, &group, &proof, NOW + 20)
         });
         teach_choices(&mut db, &config);
         assert_ne!(saved(&db), before);
         let undo = bulk::reverse_request(&read, &result);
         let proof = prepare_bulk_undo(&db, &undo).unwrap();
-        write(&mut db, |tx| rules::teach_bulk_undo(tx, &undo, &proof, 21));
+        write(&mut db, |tx| {
+            rules::teach_bulk_undo(tx, &undo, &proof, NOW + 21)
+        });
         teach_choices(&mut db, &config);
         assert_eq!(saved(&db), before);
     }
