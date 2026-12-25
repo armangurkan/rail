@@ -137,6 +137,47 @@ async fn many_choices_do_not_delay_the_rest_of_a_pass() {
     fixture.shutdown().await;
 }
 
+/// The conversations of the first account that no lesson files.
+fn left_alone(fixture: &Fixture) -> Vec<i64> {
+    fixture.read(|conn| {
+        conn.prepare(
+            "SELECT id FROM threads WHERE account_id=1 AND id NOT IN (
+                SELECT thread_id FROM split_memberships WHERE personal_revision IS NOT NULL
+             ) ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    })
+}
+
+/// Each pass counts the whole queue of Jev. With one page of the Inbox in each pass, the time would
+/// grow with the square of the Inbox.
+#[tokio::test]
+async fn one_pass_looks_at_many_pages_of_the_inbox() {
+    let (fixture, split) = incidents(40).await;
+    choose(&fixture, split, 1, Include).await;
+    wake(&fixture, 1).await;
+    let choice_and_newsletter = [1, 41];
+    assert_eq!(left_alone(&fixture), choice_and_newsletter);
+    fixture.shutdown().await;
+}
+
+/// A change of the settings waits for the end of a pass, so a pass ends before a large Inbox does.
+#[tokio::test]
+async fn a_large_inbox_needs_more_than_one_pass() {
+    let (fixture, split) = incidents(100).await;
+    choose(&fixture, split, 1, Include).await;
+    wake(&fixture, 1).await;
+    let choice_and_newsletter = [1, 101];
+    assert_ne!(left_alone(&fixture), choice_and_newsletter);
+    wake(&fixture, 1).await;
+    assert_eq!(left_alone(&fixture), choice_and_newsletter);
+    fixture.shutdown().await;
+}
+
 /// The worker looks while the next choices come, so some of its pages are for an older state.
 #[tokio::test]
 async fn ten_moves_in_a_row_end_with_ten_lessons() {

@@ -551,12 +551,8 @@ impl Actor {
             self.report(notice);
         }
         if let Some(page) = personal {
-            self.write(SplitWrite::ApplyPersonalReview {
-                page: Box::new(page),
-            })
-            .await?;
-            self.learned_something();
-            self.cycle_requested = true;
+            self.look_at_the_inbox(page, state.runtime.generation)
+                .await?;
         }
         if let Some(lessons) = moved {
             self.write(SplitWrite::SettleLocalDecisions).await?;
