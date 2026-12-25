@@ -1,5 +1,6 @@
-//! Retained evidence is created only by explicit selected Teach. Readers inspect
-//! a revision on the normal filing row and never classify mail.
+//! Retained evidence comes from the answers and the group actions in **Teach me**. The job in
+//! `choices` also makes it from plain choices. Readers inspect a revision on the normal filing
+//! row and never classify mail.
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};

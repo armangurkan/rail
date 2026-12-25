@@ -1,5 +1,5 @@
-//! Revisit existing Inbox mail locally after an explicit lesson. A durable cursor
-//! walks folder membership, so archive size does not determine the work per turn.
+//! Revisit existing Inbox mail locally, for example after a new lesson or a newly trained model.
+//! A durable cursor walks folder membership, so archive size does not determine the work per turn.
 
 use std::collections::BTreeSet;
 
