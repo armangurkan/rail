@@ -35,12 +35,27 @@ fn notes(conn: &Connection) -> Vec<String> {
 /// Split storage with rows, as an earlier Rail leaves it.
 fn older_split_storage() -> (tempfile::TempDir, PathBuf) {
     let (dir, conn, _) = persisted_fixture();
+    forget_notes(&conn);
+    let path = dir.path().join("db");
+    (dir, path)
+}
+
+fn forget_notes(conn: &Connection) {
     conn.execute_batch(
         "DROP TABLE IF EXISTS split_choice_notes;
          DROP INDEX IF EXISTS split_memberships_by_lesson",
     )
     .unwrap();
-    let path = dir.path().join("db");
+}
+
+/// The same storage after some use: Rail keeps the counts of the sidebar beside the splits.
+fn older_split_storage_with_counts() -> (tempfile::TempDir, PathBuf) {
+    let (dir, path) = older_split_storage();
+    let mut store = Store::open(&path).unwrap();
+    while store.count_projection_step().unwrap() {}
+    assert!(view::count_projection::installed(&store.conn));
+    forget_notes(&store.conn);
+    drop(store);
     (dir, path)
 }
 
@@ -91,21 +106,27 @@ fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
         "DROP TABLE split_memberships",
         "DROP TABLE split_memberships; CREATE TABLE split_memberships (thread_id INTEGER)",
     ];
-    for damage in damages {
-        let (_dir, path) = older_split_storage();
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(damage)
-            .unwrap_or_else(|error| panic!("{damage}: {error}"));
-        drop(conn);
+    for storage in [older_split_storage, older_split_storage_with_counts] {
+        for damage in damages {
+            let (_dir, path) = storage();
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(damage)
+                .unwrap_or_else(|error| panic!("{damage}: {error}"));
+            drop(conn);
 
-        let mut store = Store::open(&path).unwrap_or_else(|error| panic!("{damage}: {error}"));
+            let mut store = Store::open(&path).unwrap_or_else(|error| panic!("{damage}: {error}"));
 
-        assert!(notes(&store.conn).is_empty(), "{damage}");
-        let started = install_split_schema(&store.conn.transaction().unwrap());
-        assert!(
-            matches!(started, Err(StoreError::DamagedSplitSchema { .. })),
-            "{damage}: {started:?}"
-        );
+            assert!(notes(&store.conn).is_empty(), "{damage}");
+            // The daemon's writer does this before it writes mail.
+            store.retire_counts_on_writer_start().unwrap();
+            let archived = store.conn.execute("DELETE FROM message_folders", []);
+            assert!(matches!(archived, Ok(1..)), "{damage}: {archived:?}");
+            let started = install_split_schema(&store.conn.transaction().unwrap());
+            assert!(
+                matches!(started, Err(StoreError::DamagedSplitSchema { .. })),
+                "{damage}: {started:?}"
+            );
+        }
     }
 }
 

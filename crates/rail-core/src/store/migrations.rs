@@ -8,7 +8,9 @@ mod foundation;
 mod remove_splits;
 mod split_schema;
 pub(crate) use remove_splits::count_triggers;
-pub(super) use split_schema::{SplitLayout, ensure_choice_notes, split_layout};
+pub(super) use split_schema::{
+    SplitLayout, ensure_choice_notes, split_layout, split_schema_is_sound,
+};
 pub use split_schema::{install_split_schema, splits_installed, uninstall_split_schema};
 
 #[cfg(test)]

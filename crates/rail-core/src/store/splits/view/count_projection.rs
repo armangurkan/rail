@@ -202,16 +202,16 @@ pub(crate) fn objects(c: &Connection) -> Result<()> {
 
 const SOURCE_TABLES: &str = "('threads','messages','folders','message_folders','accounts','snoozes','snooze_messages','outbox','split_runtime','split_accounts','split_definitions','split_thread_state','split_memberships','split_predictions','split_personal_examples','split_reward_models')";
 
+// The triggers of this cache need each table of the splits, so a damaged schema gets none.
 // A REPLACE can delete an existing row without firing its DELETE triggers. Only
 // admit the conflict keys for which our source fences capture displaced owners.
 fn supported_sources(c: &Connection) -> Result<bool> {
-    if !c
-        .prepare(
-            "SELECT 1 FROM main.sqlite_schema WHERE type='trigger'
-        AND name='split_invalidate_body' AND tbl_name='messages'",
-        )?
-        .exists([])?
-    {
+    let sound =
+        crate::store::migrations::split_schema_is_sound(c).map_err(|error| match error {
+            crate::store::StoreError::Sqlite(error) => error,
+            _ => rusqlite::Error::InvalidQuery,
+        })?;
+    if !sound {
         return Ok(false);
     }
     let sql = format!(
