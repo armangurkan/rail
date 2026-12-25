@@ -134,6 +134,29 @@ impl Vault {
         until(|| self.questions() == 1, "the settings need the key").await;
         listing
     }
+
+    /// From now on each withdrawal of the consent fails.
+    fn refuse_withdrawals(&self) {
+        self.sql(
+            "CREATE TRIGGER reject_withdrawal BEFORE DELETE ON split_accounts
+             BEGIN SELECT RAISE(ABORT,'synthetic withdrawal failure'); END;",
+        );
+    }
+
+    /// 1Password gives the key after all, and Rail still cannot withdraw the consent.
+    async fn drops_a_late_key(self) {
+        tokio::time::sleep(ASKS_AGAIN).await;
+        self.op.let_go();
+        self.forgets_the_question().await;
+        let store = crate::store::Store::open_reader(&self.s.paths.db_file()).unwrap();
+        let grants = "SELECT count(*) FROM split_accounts";
+        let grants: i64 = store
+            .conn()
+            .query_row(grants, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(grants, 1, "the withdrawal still fails");
+        self.s.daemon.stop().await;
+    }
 }
 
 async fn repaired(
@@ -372,10 +395,7 @@ async fn a_key_is_not_kept_while_rail_cannot_withdraw_the_consent() {
     v.op.hold();
     v.edit("name='Incidents'", "name='Outages'");
     until(|| v.questions() == 1, "the watch of the file needs the key").await;
-    v.sql(
-        "CREATE TRIGGER reject_withdrawal BEFORE DELETE ON split_accounts
-         BEGIN SELECT RAISE(ABORT,'synthetic withdrawal failure'); END;",
-    );
+    v.refuse_withdrawals();
 
     v.edit("enabled=true", "enabled=false");
     // The list waits until the watch gives up its question for the new settings. Then it applies
@@ -385,18 +405,24 @@ async fn a_key_is_not_kept_while_rail_cannot_withdraw_the_consent() {
     let listed = tokio::time::timeout(BY_HAND, listing).await;
     let error = listed.expect("the list still waits").unwrap_err();
     assert_eq!(error.detail.unwrap().get(), "storage_failed");
-    tokio::time::sleep(ASKS_AGAIN).await;
-    v.op.let_go();
+    v.drops_a_late_key().await;
+}
 
-    v.forgets_the_question().await;
-    let store = crate::store::Store::open_reader(&v.s.paths.db_file()).unwrap();
-    let grants = "SELECT count(*) FROM split_accounts";
-    let grants: i64 = store
-        .conn()
-        .query_row(grants, [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(grants, 1, "the withdrawal still fails");
-    v.s.daemon.stop().await;
+/// The same when the list asked for the key itself. It reads in the file that the splits are off,
+/// or it applies that and meets the failure.
+#[tokio::test]
+async fn a_key_for_a_list_is_not_kept_while_rail_cannot_withdraw_the_consent() {
+    let v = Vault::start().await;
+    let listing = v.list_with_an_open_question().await;
+    v.refuse_withdrawals();
+
+    v.edit("enabled=true", "enabled=false");
+    let answer = tokio::time::timeout(BY_HAND, listing).await;
+    match answer.expect("the list still waits").unwrap() {
+        Ok(listed) => assert_eq!(listed.feature_state, SplitFeatureState::Disabled),
+        Err(error) => assert_eq!(error.detail.unwrap().get(), "storage_failed"),
+    }
+    v.drops_a_late_key().await;
 }
 
 /// A repair asks for the key too. Settings that change meanwhile wait for the same answer.
