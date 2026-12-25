@@ -65,6 +65,8 @@ pub(super) struct Profile {
     pub dir: tempfile::TempDir,
     pub paths: Paths,
     pub accounts: [i64; 2],
+    /// How Teach me begins the line that names the conversation.
+    pub heading: &'static str,
     base: i64,
     next: i64,
 }
@@ -72,15 +74,16 @@ pub(super) struct Profile {
 impl Profile {
     /// Only the examples that the person saves with `t` teach similar mail.
     pub fn new() -> Self {
-        Self::with_config(CONFIG)
+        Self::with_config(CONFIG, "Only this conversation:")
     }
 
     /// Each choice teaches similar mail, as in a new Rail.
     pub fn learning() -> Self {
-        Self::with_config(&CONFIG.replace("teach_similar=false\n", ""))
+        let text = CONFIG.replace("teach_similar=false\n", "");
+        Self::with_config(&text, "Conversation:")
     }
 
-    fn with_config(text: &str) -> Self {
+    fn with_config(text: &str, heading: &'static str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
         let config_file = crate::write_config(&dir, text);
@@ -124,6 +127,7 @@ impl Profile {
             dir,
             paths,
             accounts,
+            heading,
             base: rail_core::auth::unix_now() - 120,
             next: 0,
         }

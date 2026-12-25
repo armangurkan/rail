@@ -13,7 +13,9 @@ use super::splits::{CreationTarget, ManageAction, OpeningTeach, SplitUi, TeachUn
 use crate::tui::app::Effect;
 use crate::tui::data::ScopeChoice;
 use crate::tui::data::split_jobs::SplitEvent;
-use crate::tui::data::splits_link::{SplitCommand, SplitReply, UndoRequest, split_error_code};
+use crate::tui::data::splits_link::{
+    SplitCommand, SplitEffect, SplitReply, UndoRequest, split_error_code,
+};
 use crate::tui::keys::Action;
 
 #[path = "split_capture_flow.rs"]
@@ -345,11 +347,23 @@ impl MailScreen {
     }
 
     pub(super) fn refresh_teach_membership(&mut self) -> Vec<Effect> {
+        self.read_teach_again(SplitUi::refresh_teach)
+    }
+
+    /// Rail has learned from choices, so an open Teach me page can say more about its own.
+    pub(super) fn split_learned(&mut self) -> Vec<Effect> {
+        self.read_teach_again(SplitUi::learned)
+    }
+
+    fn read_teach_again(
+        &mut self,
+        read: impl FnOnce(&mut SplitUi) -> Option<SplitEffect>,
+    ) -> Vec<Effect> {
         let Some((instance, manager)) = self.split.manager.as_mut() else {
             return Vec::new();
         };
         let instance = *instance;
-        let Some(effect) = manager.refresh_teach() else {
+        let Some(effect) = read(manager) else {
             return Vec::new();
         };
         self.split_manager_outcome(

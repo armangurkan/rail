@@ -189,7 +189,7 @@ fn assert_feedback_sizes(ui: &SplitUi, theme: &Theme, text: &str, style: Style) 
     }
 }
 
-fn assert_label_style(
+pub(super) fn assert_label_style(
     ui: &SplitUi,
     theme: &Theme,
     icons: Icons,

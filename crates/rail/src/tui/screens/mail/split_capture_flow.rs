@@ -42,6 +42,8 @@ struct CapturedTeaching {
     epoch: SplitTeachEpoch,
     lessons: BTreeMap<SplitId, RuleDecision>,
     proposals: BTreeMap<SplitId, SplitTeachProposal>,
+    teaching: BTreeMap<SplitId, SplitTeaching>,
+    teaches_similar: bool,
 }
 
 impl Capture {
@@ -545,6 +547,8 @@ impl MailScreen {
                         epoch: answer.epoch,
                         lessons: answer.lessons,
                         proposals: answer.proposals,
+                        teaching: answer.teaching,
+                        teaches_similar: answer.teaches_similar,
                     }),
                 )
             }
@@ -591,6 +595,7 @@ impl MailScreen {
             Ok((Some(mut ui), outcome)) => {
                 if let Some(teaching) = authority {
                     ui.set_teach_authority(teaching.epoch, teaching.lessons, teaching.proposals);
+                    ui.set_teaching(teaching.teaching, teaching.teaches_similar);
                 }
                 ui.set_teach_subject(capture.subject);
                 self.split.opening_teach = None;

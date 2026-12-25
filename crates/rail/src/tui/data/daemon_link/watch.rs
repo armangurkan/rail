@@ -73,6 +73,7 @@ fn notification(note: Notification, sink: &TaskSink) {
         names::SNOOZE_WOKE => snooze::woke(note, sink),
         names::SPLIT_CHANGED => split_changed(note, sink),
         names::SPLIT_STATUS => split_status(note, sink),
+        names::SPLIT_LEARNED => send(sink, MailEvent::Daemon(DaemonEvent::SplitLearned)),
         names::SPLIT_TRAINING => match serde_json::from_value::<SplitTrainingNotice>(note.params) {
             Ok(notice) => send(
                 sink,
@@ -112,5 +113,37 @@ fn split_status(note: Notification, sink: &TaskSink) {
     match serde_json::from_value::<SplitStatusNotice>(note.params) {
         Ok(notice) => send(sink, MailEvent::Daemon(DaemonEvent::SplitStatus(notice))),
         Err(_) => tracing::warn!("a split.status notification did not parse"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::tui::app::TaskResult;
+
+    fn received(method: &str, params: Value) -> Option<MailEvent> {
+        let (tx, mut results) = mpsc::unbounded_channel();
+        let note = Notification {
+            jsonrpc: "2.0".into(),
+            method: method.into(),
+            params,
+        };
+        notification(note, &TaskSink::new(tx, 0));
+        match results.try_recv().ok()? {
+            (_, TaskResult::Mail(event)) => Some(event),
+            _ => panic!("another kind of result"),
+        }
+    }
+
+    #[test]
+    fn split_learned_reaches_the_window() {
+        let report = json!({"since": 4, "through": 9, "effect": null, "teaches_similar": true});
+        assert!(matches!(
+            received("split.learned", report),
+            Some(MailEvent::Daemon(DaemonEvent::SplitLearned))
+        ));
     }
 }

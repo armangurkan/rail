@@ -30,17 +30,15 @@ async fn open_teach(profile: &Profile, binary: &Path, subject: &str, up: usize) 
     let mut tui =
         Terminal::start_feature_off(&profile.dir, DISABLED_ENDPOINT, binary, DISABLED_ENDPOINT)
             .await;
-    select_teach(&mut tui, subject, up).await;
+    select_teach(profile, &mut tui, subject, up).await;
     tui
 }
 
-async fn select_teach(tui: &mut Terminal, subject: &str, up: usize) {
+async fn select_teach(profile: &Profile, tui: &mut Terminal, subject: &str, up: usize) {
     tui.wait(
         "the requested conversation is visible in the physical Inbox",
         |frame| {
-            frame.contains("Inbox")
-                && frame.contains(subject)
-                && !frame.contains("Only this conversation:")
+            frame.contains("Inbox") && frame.contains(subject) && !frame.contains(profile.heading)
         },
     )
     .await;
@@ -63,7 +61,7 @@ async fn select_teach(tui: &mut Terminal, subject: &str, up: usize) {
     tui.wait(
         "the highlighted conversation has editable choices",
         |frame| {
-            frame.contains(&format!("Only this conversation: {subject}"))
+            frame.contains(&format!("{} {subject}", profile.heading))
                 && frame.contains("i Include")
                 && frame.contains("e Exclude")
                 && !frame.contains("Command palette")

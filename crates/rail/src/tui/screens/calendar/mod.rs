@@ -192,7 +192,8 @@ impl CalendarScreen {
             | DaemonEvent::Woke(_)
             | DaemonEvent::SplitChanged(_)
             | DaemonEvent::SplitStatus(_)
-            | DaemonEvent::SplitTraining(_) => false,
+            | DaemonEvent::SplitTraining(_)
+            | DaemonEvent::SplitLearned => false,
         };
         let writes_changed = self.writes_seen(matches!(event, DaemonEvent::Connected(_)));
         let mut effects = self.passes_seen(writes_changed);

@@ -7,6 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::*;
 
+#[path = "splits_teach_learning.rs"]
+mod learning;
 #[path = "splits_teach_proposal.rs"]
 mod proposal;
 
@@ -30,6 +32,8 @@ pub(super) struct Teach {
     pub subject: Option<String>,
     pub(super) lessons: BTreeMap<SplitId, RuleDecision>,
     proposals: BTreeMap<SplitId, SplitTeachProposal>,
+    teaching: BTreeMap<SplitId, SplitTeaching>,
+    teaches_similar: bool,
     example_prompt: Option<ExamplePrompt>,
     epoch: Option<SplitTeachEpoch>,
     verified: bool,
@@ -134,6 +138,7 @@ impl Teach {
         match self.lessons.get(&split) {
             Some(RuleDecision::Include) => "Split choices restored. Saved example: Include.",
             Some(RuleDecision::Exclude) => "Split choices restored. Saved example: Exclude.",
+            None if self.teaches_similar => "Split choices restored.",
             None => "Split choices restored. No example saved for this split.",
         }
     }
@@ -198,6 +203,8 @@ impl SplitUi {
             subject: None,
             lessons: BTreeMap::new(),
             proposals: BTreeMap::new(),
+            teaching: BTreeMap::new(),
+            teaches_similar: false,
             example_prompt: None,
             epoch: None,
             verified: false,
@@ -334,19 +341,14 @@ impl SplitUi {
     }
 
     pub fn refresh_teach(&mut self) -> Option<SplitEffect> {
-        let (thread, rules) = self.rules.as_ref()?;
-        if self.page != Page::Teach
-            || self.teach.as_ref()?.retired
-            || !self.teach_allowed()
+        let (_, rules) = self.rules.as_ref()?;
+        if !self.may_read_teach()
             || (self.teach_membership_current()
                 && rules.view_revision.0 >= self.known_view_revision.0)
         {
             return None;
         }
-        self.send(SplitCommand::TeachRead(SplitTeachReadRequest {
-            thread: thread.clone(),
-            expected_revision: self.snapshot.revision.clone(),
-        }))
+        self.read_teach()
     }
 
     pub(super) fn teach_key(&mut self, key: KeyEvent) -> UiOutcome {
@@ -383,7 +385,8 @@ impl SplitUi {
                 match ch {
                     'i' | 'e' => return self.teach_answer(ch == 'i', TeachIntent::Conversation),
                     't' => self.open_example_prompt(),
-                    'r' if self.pending.is_none() => {
+                    'r' if self.may_open_rules() => {
+                        self.drop_waiting_read();
                         // The named rule/reset controls remain a separate deliberate action.
                         self.page = Page::Rules;
                         self.rules_focus = usize::from(!self.snapshot.local_routing_ready());
@@ -410,12 +413,11 @@ impl SplitUi {
             KeyCode::Char(ch @ ('i' | 'e')) if self.can_teach_example() => {
                 self.teach_answer(ch == 'i', TeachIntent::Example)
             }
-            KeyCode::Char('f') => {
-                self.selected_lesson()
-                    .map_or_else(UiOutcome::default, |decision| {
-                        self.teach_answer(decision == RuleDecision::Include, TeachIntent::Forget)
-                    })
-            }
+            KeyCode::Char('f') => self
+                .own_lesson()
+                .map_or_else(UiOutcome::default, |decision| {
+                    self.teach_answer(decision == RuleDecision::Include, TeachIntent::Forget)
+                }),
             _ => UiOutcome::default(),
         }
     }
@@ -556,7 +558,9 @@ impl SplitUi {
         intent: TeachIntent,
     ) -> bool {
         let already_saved = match intent {
-            TeachIntent::Conversation => true,
+            TeachIntent::Conversation => {
+                self.teaching_state(id) != Some(SplitTeachingState::Forgotten)
+            }
             TeachIntent::Example => self
                 .teach
                 .as_ref()
@@ -588,13 +592,7 @@ impl SplitUi {
         // The daemon checks the saved authority, including the exact proposal for feedback.
         // Retire a background read so a sorting update never eats this key. Its ticket
         // cannot overwrite the commit; the store checks identity, eligibility and revisions.
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|read| matches!(read.command, SplitCommand::TeachRead(_)))
-        {
-            self.pending = None;
-        }
+        self.drop_waiting_read();
         let effect = self.send(command);
         if effect.is_some() {
             self.close_example_prompt();
@@ -719,6 +717,8 @@ impl SplitUi {
         teach.verified = !refresh;
         teach.lessons = response.lessons;
         teach.proposals = response.proposals;
+        teach.teaching = response.teaching;
+        teach.teaches_similar = response.teaches_similar;
         self.known_view_revision.0 = self.known_view_revision.0.max(answer.view_revision.0);
         self.rules = Some((request.thread, answer));
         self.error = None;

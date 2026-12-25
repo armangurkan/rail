@@ -1,0 +1,16 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_teach_learning_tests.rs
+expression: page
+---
+Teach me
+Conversation: April receipt
+Account: reader@example.test
+  Included  Billing
+  Jev matched your criterion.
+> Included  Needs reply
+  You chose this for this conversation.
+  12 similar conversations in the Inbox
+follow this choice.
+i Include   e Exclude
+t Teach similar mail
+Up/Down Select   r Rules   Esc Close

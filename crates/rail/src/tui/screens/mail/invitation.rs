@@ -221,7 +221,8 @@ impl MailScreen {
             | DaemonEvent::Woke(_)
             | DaemonEvent::SplitChanged(_)
             | DaemonEvent::SplitStatus(_)
-            | DaemonEvent::SplitTraining(_) => return,
+            | DaemonEvent::SplitTraining(_)
+            | DaemonEvent::SplitLearned => return,
         };
         for status in statuses {
             let Some(calendar) = &status.calendar else {

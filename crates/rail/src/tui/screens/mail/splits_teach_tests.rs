@@ -8,6 +8,8 @@ use corrections::{
     assert_selected_correction, confirmed_rules, correction_reply, teaching_frame,
 };
 
+#[path = "splits_teach_learning_tests.rs"]
+mod learning;
 #[path = "splits_teach_proposal_tests.rs"]
 mod proposal;
 

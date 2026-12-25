@@ -91,6 +91,8 @@ pub enum DaemonEvent {
     SplitStatus(rail_core::ops::splits::SplitStatusNotice),
     /// The local feedback trainer started or finished a fit.
     SplitTraining(bool),
+    /// Rail has learned from split choices, or it stopped learning from them.
+    SplitLearned,
 }
 
 /// Why an `Enter` on an attachment became a save, carried with the save so its line says so.
@@ -469,6 +471,7 @@ impl fmt::Debug for MailEvent {
                     DaemonEvent::SplitChanged(_) => "SplitChanged",
                     DaemonEvent::SplitStatus(_) => "SplitStatus",
                     DaemonEvent::SplitTraining(_) => "SplitTraining",
+                    DaemonEvent::SplitLearned => "SplitLearned",
                 };
                 write!(f, "Daemon({name})")
             }

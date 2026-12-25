@@ -122,12 +122,10 @@ async fn expect_case(
     })
 }
 
-async fn leave(tui: &mut Terminal, subject: &str) {
+async fn leave(profile: &Profile, tui: &mut Terminal, subject: &str) {
     tui.keys(b"\x1b");
     tui.wait("Escape restores the physical Inbox", |frame| {
-        frame.contains("Inbox")
-            && frame.contains(subject)
-            && !frame.contains("Only this conversation:")
+        frame.contains("Inbox") && frame.contains(subject) && !frame.contains(profile.heading)
     })
     .await;
 }
@@ -145,7 +143,7 @@ async fn train(
     let before = signed_count(profile);
     let include = reveal_suggestion(tui, account).await;
     let accepted = include == (answer == b'i');
-    let heading = format!("Only this conversation: {subject}");
+    let heading = format!("{} {subject}", profile.heading);
     let owner = format!("Account: {}", ACCOUNTS[account]);
     let saved = if answer == b'i' {
         "Saved example: Include"
@@ -439,7 +437,7 @@ async fn one_off_controls(
         0,
         "silence, one-off and canceled consent"
     );
-    leave(tui, one_off_subject).await;
+    leave(profile, tui, one_off_subject).await;
     controls
 }
 
@@ -451,7 +449,7 @@ async fn teach_drill_after_undo(
     learned: &str,
     control: &str,
 ) {
-    select_teach(tui, drill, 0).await;
+    select_teach(profile, tui, drill, 0).await;
     train(profile, client, tui, learned, drill, 0, b'e').await;
     tui.keys(b"u");
     tui.wait("real Undo restores the prior choice", |frame| {
@@ -463,7 +461,7 @@ async fn teach_drill_after_undo(
     assert_eq!(signed_count(profile), 0);
     expect_case(profile, client, control, "abstain", "undo").await;
     train(profile, client, tui, learned, drill, 0, b'e').await;
-    leave(tui, drill).await;
+    leave(profile, tui, drill).await;
 }
 
 async fn teach_other_rewards(
@@ -504,9 +502,9 @@ async fn teach_other_rewards(
             )
             .await;
         }
-        select_teach(tui, subject, up).await;
+        select_teach(profile, tui, subject, up).await;
         train(profile, client, tui, remote, subject, account, answer).await;
-        leave(tui, subject).await;
+        leave(profile, tui, subject).await;
     }
 }
 
@@ -568,7 +566,7 @@ async fn forget_drill_example(
         "other account after forget",
     )
     .await;
-    leave(&mut tui, drill).await;
+    leave(profile, &mut tui, drill).await;
     tui.finish().await;
 }
 
@@ -623,7 +621,7 @@ async fn split_reward_held_learner_serves_terminal_and_writer() {
         page.contains("Operations") && !page.contains("Training locally")
     })
     .await;
-    leave(&mut tui, other_subject).await;
+    leave(&profile, &mut tui, other_subject).await;
     tui.finish().await;
     daemon.stop().await;
 }
@@ -666,10 +664,10 @@ async fn exercise_held_learner(
     .await;
     let start = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(4), async {
-        leave(tui, subject).await;
+        leave(profile, tui, subject).await;
         // End returns to the selected source. Up must visibly navigate to a different
         // account's neighboring conversation, confirmed in the new Teach overlay.
-        select_teach(tui, other_subject, 1).await;
+        select_teach(profile, tui, other_subject, 1).await;
         commit_local_draft(profile, client, "held-learner-writer-check").await;
         let while_held = read(profile, client, repeat).await;
         assert_eq!(classification(&while_held), "abstain", "held work must not have published");

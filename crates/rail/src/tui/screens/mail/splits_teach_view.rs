@@ -70,11 +70,7 @@ impl SplitUi {
         if modal.compact {
             plain(&mut header, modal.title, theme.accent);
         }
-        let heading = teach.subject.as_ref().map_or_else(
-            || format!("Only this conversation: #{}", thread.thread_id),
-            |subject| format!("Only this conversation: {subject}"),
-        );
-        plain(&mut header, &heading, theme.text);
+        plain(&mut header, &self.teach_heading(thread), theme.text);
         wrapped(
             &mut header,
             &format!("Account: {}", thread.account_address),
@@ -189,7 +185,10 @@ impl SplitUi {
             );
             wrapped(&mut choices, &format!("  {reason}"), width, theme.muted);
             if teach.selected == Some(split.id) {
-                selected_split_details(&mut choices, teach, split, confirmed, width, theme);
+                if confirmed {
+                    self.lesson_rows(&mut choices, teach, split.id, width, theme);
+                }
+                criterion_rows(&mut choices, split, width, theme);
             }
         }
         if choices.is_empty() {
@@ -203,6 +202,23 @@ impl SplitUi {
         choices
     }
 
+    /// The saved example of a split, and what its choice does for similar mail.
+    fn lesson_rows(
+        &self,
+        rows: &mut Vec<Row>,
+        teach: &Teach,
+        split: SplitId,
+        width: usize,
+        theme: &Theme,
+    ) {
+        if let Some(decision) = teach.lessons.get(&split) {
+            plain(rows, example_label(*decision), theme.text);
+        }
+        if let Some((sentence, style)) = self.teaching_sentence(split, theme) {
+            wrapped(rows, &format!("  {sentence}"), width, style);
+        }
+    }
+
     fn teach_actions(&self, width: usize, theme: &Theme, undo: TeachUndo) -> Vec<Row> {
         let mut footer = Vec::new();
         let mut actions = Vec::new();
@@ -214,7 +230,11 @@ impl SplitUi {
                 )
             });
         if accepts_choice && self.teach_writable() {
-            actions.extend(["i Include once", "e Exclude once"]);
+            actions.extend(if self.teaches_similar() {
+                ["i Include", "e Exclude"]
+            } else {
+                ["i Include once", "e Exclude once"]
+            });
         }
         if undo == TeachUndo::Available {
             actions.push("u Undo");
@@ -301,8 +321,11 @@ impl SplitUi {
                 );
             }
         }
-        if let Some(decision) = self.selected_lesson() {
-            plain(&mut rows.body, example_label(decision), theme.text);
+        if self.own_lesson().is_some() {
+            let label = self
+                .selected_lesson()
+                .map_or("Rail learned from this choice.", example_label);
+            plain(&mut rows.body, label, theme.text);
             wrapped(
                 &mut rows.keys,
                 "f Forget example (keep this choice)",
@@ -384,17 +407,7 @@ fn membership_description(
     (state, reason)
 }
 
-fn selected_split_details(
-    rows: &mut Vec<Row>,
-    teach: &Teach,
-    split: &SplitDefinition,
-    confirmed: bool,
-    width: usize,
-    theme: &Theme,
-) {
-    if confirmed && let Some(decision) = teach.lessons.get(&split.id) {
-        plain(rows, example_label(*decision), theme.text);
-    }
+fn criterion_rows(rows: &mut Vec<Row>, split: &SplitDefinition, width: usize, theme: &Theme) {
     let criterion = if split.is_filter_only() {
         &split.filter
     } else {

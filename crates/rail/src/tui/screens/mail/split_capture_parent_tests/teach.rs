@@ -382,3 +382,76 @@ async fn split_teach_does_not_retarget_a_retired_source_while_opening() {
     );
     assert!(f.screen.split.capture.is_none() && f.screen.split.pending.is_empty());
 }
+
+/// The person filed this conversation in the first split.
+fn taught_rules(thread: &ThreadRef, followers: u32) -> SplitReply {
+    use rail_core::ops::splits::{SplitTeaching, SplitTeachingState};
+    use rail_core::splits::{ResolutionKind, ResolutionSource};
+
+    let SplitReply::TeachRead(mut answer) = selected_rules(thread) else {
+        unreachable!()
+    };
+    let split = listing().definitions[0].id;
+    let result = answer.rules.resolutions.get_mut(&split).unwrap();
+    result.kind = ResolutionKind::Included;
+    result.source = ResolutionSource::Conversation;
+    let state = SplitTeachingState::Teaches;
+    answer.teaching = [(split, SplitTeaching { state, followers })].into();
+    answer.teaches_similar = true;
+    SplitReply::TeachRead(answer)
+}
+
+fn teach_page(f: &CaptureFixture) -> String {
+    use crate::tui::{test_util::snapshot, theme::Theme};
+    snapshot(90, 24, |frame| f.screen.view(frame, &Theme::default()))
+}
+
+/// The page must not wait for a second answer before it says what the choice does.
+#[tokio::test]
+async fn split_teach_first_drawing_says_what_a_choice_does() {
+    let mut f = CaptureFixture::new();
+    let local = f.capture(Action::SplitExplain).await;
+    drop(deliver(&mut f.screen, local));
+    let answer = taught_rules(&f.targets[0], 12);
+    let seq = f.rules_seq();
+    drop(f.screen.split_answer(seq, Ok(answer)));
+    let page = teach_page(&f);
+    assert!(
+        page.contains("12 similar conversations in the Inbox follow"),
+        "{page}"
+    );
+    assert!(page.contains("i Include   e Exclude"), "{page}");
+}
+
+#[tokio::test]
+async fn split_teach_reads_an_open_page_again_when_rail_has_learned() {
+    use crate::tui::data::DaemonEvent;
+
+    let mut f = CaptureFixture::new();
+    let learned = DaemonEvent::SplitLearned;
+    assert!(
+        f.screen.on_daemon(learned).is_empty(),
+        "no page is open that says what a choice does"
+    );
+
+    let local = f.capture(Action::SplitExplain).await;
+    drop(deliver(&mut f.screen, local));
+    let first = taught_rules(&f.targets[0], 0);
+    let seq = f.rules_seq();
+    drop(f.screen.split_answer(seq, Ok(first)));
+    assert!(teach_page(&f).contains("No other conversation in the Inbox"));
+
+    let again = f.screen.on_daemon(DaemonEvent::SplitLearned);
+    assert_eq!(again.len(), 1, "one new read");
+    let read = f.screen.split.pending.iter();
+    let seqs: Vec<_> = read
+        .filter(|(_, pending)| matches!(pending, Pending::Manage { .. }))
+        .map(|(seq, _)| *seq)
+        .collect();
+    let [seq] = seqs.as_slice() else {
+        panic!("one read must be on its way: {seqs:?}")
+    };
+    let next = taught_rules(&f.targets[0], 12);
+    drop(f.screen.split_answer(*seq, Ok(next)));
+    assert!(teach_page(&f).contains("12 similar conversations"));
+}

@@ -188,11 +188,11 @@ async fn check_single_row_after_undo(profile: &Profile, binary: &Path) {
     let mut fresh =
         Terminal::start_feature_off(&profile.dir, DISABLED_ENDPOINT, binary, DISABLED_ENDPOINT)
             .await;
-    select_teach(&mut fresh, "Kitchen meeting", 1).await;
+    select_teach(profile, &mut fresh, "Kitchen meeting", 1).await;
     fresh.keys(b"\x1b");
     fresh
         .wait("single conversation modal closed", |p| {
-            !p.contains("Only this conversation:") && p.to_ascii_lowercase().contains("inbox")
+            !p.contains(profile.heading) && p.to_ascii_lowercase().contains("inbox")
         })
         .await;
     fresh.finish().await;
