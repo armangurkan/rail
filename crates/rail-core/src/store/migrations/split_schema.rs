@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::{LATEST_VERSION, StoreError};
 
@@ -118,8 +118,8 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
 
 /// Split storage of an earlier Rail has no table of notes and no index for what a lesson filed.
 /// The daemon adds them before it reads split state. `IF NOT EXISTS` in the script makes a second
-/// writer harmless. Without the column of that index the script would stop, and mail would not
-/// open. Such a damaged schema stays as it is; the next approval of split sorting reports it.
+/// writer harmless. This step never keeps mail closed because of a damaged split schema: such a
+/// schema stays as it is.
 pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
     // With everything there, an open of the store must not wait for another writer.
     let complete: bool = conn.query_row(
@@ -128,26 +128,32 @@ pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(),
         [],
         |row| row.get(0),
     )?;
-    if complete || !can_hold_choice_notes(conn)? {
+    if complete {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Another process can have removed split storage since the check of the open.
-    if splits_installed(&tx)? {
-        tx.execute_batch(CHOICE_NOTES)?;
+    if splits_installed(&tx)? && !add_choice_notes(&tx)? {
+        return Ok(());
     }
     Ok(tx.commit()?)
 }
 
-/// The script of the notes makes an index on this column. In a damaged schema without it the script
-/// would stop with an error of SQLite, before the layout check can name the damage.
-fn can_hold_choice_notes(conn: &Connection) -> Result<bool, StoreError> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('split_memberships','main')
-         WHERE name='personal_revision')",
-        [],
-        |row| row.get(0),
-    )?)
+/// Add what is missing of the notes. `false`: SQLite refuses the script, because an object that it
+/// needs is missing or has another shape. The next approval of split sorting names this damage. In
+/// this case the caller must not commit: a part of the script can have run.
+fn add_choice_notes(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let Err(error) = tx.execute_batch(CHOICE_NOTES) else {
+        return Ok(true);
+    };
+    // A statement does not fit the schema. SQLite can name the place in the text, or not.
+    let refused = matches!(error, rusqlite::Error::SqlInputError { .. })
+        || error.sqlite_error_code() == Some(ErrorCode::Unknown);
+    if !refused {
+        return Err(error.into());
+    }
+    tracing::warn!(%error, "left the damaged split schema as it is, without notes");
+    Ok(false)
 }
 
 /// Whether every object of the installed split schema is there, and the tables and indexes have
@@ -170,9 +176,8 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             // An older build's mail migration may have dropped the trigger; the layout
             // check expects it.
             tx.execute_batch(INVALIDATE_BODY)?;
-            if can_hold_choice_notes(tx)? {
-                tx.execute_batch(CHOICE_NOTES)?;
-            }
+            // A damage that stops the script also fails the layout check, which names it.
+            add_choice_notes(tx)?;
             super::foundation::validate_product(tx)
         }
         Some(SplitLayout::Foundation) => {

@@ -354,7 +354,7 @@ fn restore(c: &Connection) -> Result<bool> {
 }
 
 /// An open does not wait for another writer because of this cache, and it does not fail because of
-/// one. The numbers stay out of use, and the daemon's writer restores them later.
+/// one. The numbers stay out of use until the daemon's writer restores them.
 pub(crate) fn restore_on_open(c: &mut Connection) -> Result<()> {
     if !installed(c) || dormant(c) || (!disabled(c)? && !schema_changed(c)?) {
         return Ok(());
@@ -394,6 +394,7 @@ pub(crate) fn restore_on_open(c: &mut Connection) -> Result<()> {
 impl Store {
     /// A newly started writer has not received the current process's consent snapshot.
     /// A valid projection left active by its predecessor must stop observing ordinary mail.
+    /// So the writer does not start while another program keeps the store locked.
     pub(crate) fn retire_counts_on_writer_start(&mut self) -> Result<()> {
         if installed(&self.conn) && !dormant(&self.conn) {
             let tx = self

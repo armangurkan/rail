@@ -105,6 +105,8 @@ fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
     let damages = [
         "DROP TABLE split_memberships",
         "DROP TABLE split_memberships; CREATE TABLE split_memberships (thread_id INTEGER)",
+        "DROP TABLE split_memberships; CREATE VIEW split_memberships AS SELECT 1 personal_revision",
+        "CREATE TABLE split_choice_notes (thread_id INTEGER)",
     ];
     for storage in [older_split_storage, older_split_storage_with_counts] {
         for damage in damages {
@@ -112,11 +114,12 @@ fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(damage)
                 .unwrap_or_else(|error| panic!("{damage}: {error}"));
+            let damaged = notes(&conn);
             drop(conn);
 
             let mut store = Store::open(&path).unwrap_or_else(|error| panic!("{damage}: {error}"));
 
-            assert!(notes(&store.conn).is_empty(), "{damage}");
+            assert_eq!(notes(&store.conn), damaged, "{damage}");
             // The daemon's writer does this before it writes mail.
             store.retire_counts_on_writer_start().unwrap();
             let archived = store.conn.execute("DELETE FROM message_folders", []);
@@ -128,6 +131,26 @@ fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
             );
         }
     }
+}
+
+/// Only a refused statement is a damage of the schema. The next open must try again after this one.
+#[test]
+fn an_open_reports_a_full_disk_and_not_a_damaged_schema() {
+    let (_dir, path) = older_split_storage();
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute_batch("VACUUM").unwrap();
+    let pages: i64 = conn
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    conn.query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))
+        .unwrap();
+
+    let error = ensure_choice_notes(&mut conn).unwrap_err();
+
+    let StoreError::Sqlite(error) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(error.sqlite_error_code(), Some(ErrorCode::DiskFull));
 }
 
 /// The counts of the sidebar are only a cache. The daemon's writer repairs them when it has time.
