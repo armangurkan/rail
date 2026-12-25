@@ -10,7 +10,7 @@ use super::super::{
 use crate::store::filter::Filter;
 use crate::store::splits::test_support::{dump, persisted_fixture};
 use crate::store::view::{AccountFilter, ListQuery, PageAt, Scope};
-use crate::store::{Store, splits::view};
+use crate::store::{Store, StoreError, splits::view};
 
 const NOTES: [&str; 3] = [
     "split_choice_notes",
@@ -81,6 +81,31 @@ fn an_open_adds_an_index_that_is_missing_beside_the_table_of_notes() {
         let store = Store::open(&path).unwrap();
 
         assert_eq!(notes(store.conn()), NOTES, "{missing}");
+    }
+}
+
+/// The person's mail does not wait for a repair. Split sorting reports the damage when it starts.
+#[test]
+fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
+    let damages = [
+        "DROP TABLE split_memberships",
+        "DROP TABLE split_memberships; CREATE TABLE split_memberships (thread_id INTEGER)",
+    ];
+    for damage in damages {
+        let (_dir, path) = older_split_storage();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(damage)
+            .unwrap_or_else(|error| panic!("{damage}: {error}"));
+        drop(conn);
+
+        let mut store = Store::open(&path).unwrap_or_else(|error| panic!("{damage}: {error}"));
+
+        assert!(notes(&store.conn).is_empty(), "{damage}");
+        let started = install_split_schema(&store.conn.transaction().unwrap());
+        assert!(
+            matches!(started, Err(StoreError::DamagedSplitSchema { .. })),
+            "{damage}: {started:?}"
+        );
     }
 }
 

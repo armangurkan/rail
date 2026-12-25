@@ -118,16 +118,17 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
 
 /// Split storage of an earlier Rail has no table of notes and no index for what a lesson filed.
 /// The daemon adds them before it reads split state. `IF NOT EXISTS` in the script makes a second
-/// writer harmless.
+/// writer harmless. A damaged split schema stays as it is, because mail must open; activation and
+/// removal report the damage.
 pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
     // With everything there, an open of the store must not wait for another writer.
-    let complete = conn.query_row(
+    let complete: bool = conn.query_row(
         "SELECT count(*)=3 FROM main.sqlite_schema WHERE name IN
          ('split_choice_notes','split_choice_notes_by_split','split_memberships_by_lesson')",
         [],
         |row| row.get(0),
     )?;
-    if complete {
+    if complete || !can_hold_choice_notes(conn)? {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -136,6 +137,17 @@ pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(),
         tx.execute_batch(CHOICE_NOTES)?;
     }
     Ok(tx.commit()?)
+}
+
+/// The script of the notes makes an index on this column. In a damaged schema without it the script
+/// would stop with an error of SQLite, before the layout check can name the damage.
+fn can_hold_choice_notes(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('split_memberships','main')
+         WHERE name='personal_revision')",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 /// Install split storage in the caller's activation transaction. Roll back the
@@ -147,7 +159,9 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             // An older build's mail migration may have dropped the trigger; the layout
             // check expects it.
             tx.execute_batch(INVALIDATE_BODY)?;
-            tx.execute_batch(CHOICE_NOTES)?;
+            if can_hold_choice_notes(tx)? {
+                tx.execute_batch(CHOICE_NOTES)?;
+            }
             super::foundation::validate_product(tx)
         }
         Some(SplitLayout::Foundation) => {
