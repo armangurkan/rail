@@ -136,19 +136,22 @@ async fn pending_work(
             Err(repository::SplitStoreError::NotReady) => return Ok(None),
             state => state?,
         };
-        if !state.runtime.enabled || !state.runtime.ready {
+        let on = state.runtime.enabled && state.runtime.ready;
+        let choices = match known {
+            Some(known) if on => known.look(conn, &state.runtime)?,
+            _ => Choices::Unknown,
+        };
+        // The other work needs each lesson, so it waits for the last page of the choices.
+        if !on || matches!(choices, Choices::Wait(_) | Choices::Later) {
             return Ok(Some(PendingWork {
                 state,
-                choices: Choices::Unknown,
+                choices,
                 personal: None,
                 moved: None,
                 learning: false,
             }));
         }
         let lessons = repository::personal_review::lesson_clock(conn)?;
-        let choices = known.map_or(Ok(Choices::Unknown), |known| {
-            known.look(conn, &state.runtime)
-        })?;
         Ok(Some(PendingWork {
             personal: repository::personal_review::next_page(conn, state.runtime.generation)?,
             moved: (settled != Some(lessons)).then_some(lessons),
@@ -489,8 +492,9 @@ impl Actor {
     fn pending_work(
         &self,
         now: i64,
+        pages: usize,
     ) -> impl Future<Output = Result<Option<PendingWork>, OpError>> + use<> {
-        let known = self.known_choices();
+        let known = self.known_choices(pages);
         pending_work(self.db.clone(), now, self.settled_lessons, known)
     }
 

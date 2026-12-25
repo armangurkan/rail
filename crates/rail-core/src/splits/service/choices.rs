@@ -9,12 +9,17 @@ use rusqlite::Connection;
 /// Pages of choices in one cycle. More than these must not hold up the answers of Jev.
 const PAGES: usize = 4;
 
+#[cfg(test)]
+mod tests;
+
 /// What a look at the choices found.
 pub(super) enum Choices {
     /// Rail has no settings yet, or splits are off.
     Unknown,
     /// These lessons must change.
     Wait(Box<ChoicePage>),
+    /// This cycle writes no more pages. The next one looks again.
+    Later,
     /// Each choice has its lesson, as long as the store stays in this state.
     Settled(Stamp),
 }
@@ -24,6 +29,8 @@ pub(super) enum Choices {
 pub(super) struct Known {
     teach_similar: bool,
     settled: Option<Stamp>,
+    /// The pages that this cycle can still write.
+    pages: usize,
 }
 
 impl Known {
@@ -36,6 +43,9 @@ impl Known {
         if self.settled == Some(stamp) {
             return Ok(Choices::Settled(stamp));
         }
+        if self.pages == 0 {
+            return Ok(Choices::Later);
+        }
         let page = repository::choices::next_page(conn, stamp)?;
         Ok(page.map_or(Choices::Settled(stamp), |page| {
             Choices::Wait(Box::new(page))
@@ -45,38 +55,34 @@ impl Known {
 
 impl Actor {
     /// `None` before the first settings: they say whether choices teach.
-    pub(super) fn known_choices(&self) -> Option<Known> {
+    pub(super) fn known_choices(&self, pages: usize) -> Option<Known> {
         let settings = self.snapshot.as_ref()?;
         Some(Known {
             teach_similar: settings.teach_similar,
             settled: self.settled_choices,
+            pages,
         })
     }
 
     /// Give the choices their lessons, then return the other work of this cycle. The lessons come
     /// first, so the same cycle can file similar mail.
     pub(super) async fn teach_choices(&mut self, now: i64) -> Result<Option<PendingWork>, OpError> {
-        let Some(mut work) = self.pending_work(now).await? else {
-            return Ok(None);
-        };
-        for _ in 0..PAGES {
-            let Choices::Wait(page) = work.choices else {
-                break;
-            };
-            self.write(SplitWrite::TeachChoices { page }).await?;
-            let Some(next) = self.pending_work(now).await? else {
+        let mut pages = PAGES;
+        loop {
+            let Some(work) = self.pending_work(now, pages).await? else {
                 return Ok(None);
             };
-            work = next;
-        }
-        match work.choices {
-            Choices::Unknown => {}
-            Choices::Settled(stamp) => self.settled_choices = Some(stamp),
-            Choices::Wait(_) => {
-                self.cycle_requested = true;
-                (work.personal, work.moved) = (None, None);
+            match work.choices {
+                Choices::Wait(page) => {
+                    self.write(SplitWrite::TeachChoices { page }).await?;
+                    pages -= 1;
+                    continue;
+                }
+                Choices::Settled(stamp) => self.settled_choices = Some(stamp),
+                Choices::Later => self.cycle_requested = true,
+                Choices::Unknown => {}
             }
+            return Ok(Some(work));
         }
-        Ok(Some(work))
     }
 }

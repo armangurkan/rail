@@ -9,7 +9,7 @@ use super::{ConfigRevision, ResolutionKind, ResolutionSource};
 use crate::ops::splits::SplitPauseReason;
 use crate::store::splits::{DirtyReason, SplitWrite};
 
-mod choices;
+pub(super) mod choices;
 mod closing;
 mod retries;
 mod undo;

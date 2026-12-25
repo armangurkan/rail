@@ -13,7 +13,12 @@ const INCIDENT: &str = "UPDATE messages SET subject='Alert INC-' || id,
     body_text='Production checkout is unavailable. Customers cannot place orders.'";
 
 /// Adds a conversation to a split or removes it, as the window does. It teaches nothing itself.
-async fn choose(fixture: &Fixture, split: SplitId, id: i64, decision: RuleDecision) {
+pub(in crate::splits) async fn choose(
+    fixture: &Fixture,
+    split: SplitId,
+    id: i64,
+    decision: RuleDecision,
+) {
     let request = fixture.read(|conn| SplitRouteRequest {
         threads: vec![repository::thread_ref(conn, id).unwrap().unwrap()],
         source_split_id: (decision == Exclude).then_some(split),
@@ -60,7 +65,7 @@ fn notes(fixture: &Fixture) -> i64 {
 
 /// A number of incidents and one newsletter, each in the Inbox of its account. They arrived
 /// after the start of the worker, and nothing has woken it since.
-async fn incidents(number: i64) -> (Fixture, SplitId) {
+pub(in crate::splits) async fn incidents(number: i64) -> (Fixture, SplitId) {
     let mut fixture = Fixture::with_seed(number + 1, 100, |conn| {
         conn.execute_batch(INCIDENT).unwrap();
         let newsletter = "UPDATE messages SET subject='Community newsletter',
