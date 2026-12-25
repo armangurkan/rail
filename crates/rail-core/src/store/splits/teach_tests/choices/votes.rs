@@ -4,7 +4,7 @@
 use super::job::{ask, similar_mail};
 use super::names::arrive_from;
 use super::*;
-use crate::ops::splits::{SplitRouteRequest, SplitTeachAction};
+use crate::ops::splits::{SplitRouteRequest, SplitTeachAction, SplitTeachProposalSource};
 use crate::store::splits::{reward, teach_tests::reward_learning};
 
 /// Before and after the moves of `choose` and the lessons of `save`.
@@ -116,4 +116,174 @@ fn a_note_of_another_split_does_not_count_the_answer_twice() {
     let batch = reward::candidate(&db).unwrap().unwrap();
     let (_, status) = batch.train_with_status();
     assert_eq!(status.unwrap().signed_examples, 1);
+}
+
+/// Conversation 1 has the answer "in". The model has learned from it, so its vote files
+/// conversation 3.
+fn answered() -> (Connection, SplitSnapshot) {
+    let (mut db, config) = readable();
+    answer_in(&mut db, &config, 1, EARLY);
+    settle(&mut db, &config);
+    assert_eq!(inside(&db, &config, &[3]), [3]);
+    assert!(voted(&db, &config, 3));
+    (db, config)
+}
+
+/// The person moves these conversations out of the split. They have the words of conversation 1.
+fn move_out(db: &mut Connection, config: &SplitSnapshot, ids: std::ops::Range<i64>) {
+    for id in ids {
+        similar_mail(db, id);
+        choose(db, config, id, Exclude);
+    }
+    settle(db, config);
+}
+
+/// Who decides about conversation 3 of the Inbox and about new mail with the same words: what the
+/// lessons say, or `None` with whether the vote files the mail.
+fn old_and_new(db: &mut Connection, config: &SplitSnapshot) -> [(Option<ResolutionKind>, bool); 2] {
+    similar_mail(db, 20);
+    settle(db, config);
+    [3, 20].map(|id| (verdict(db, config, id), voted(db, config, id)))
+}
+
+/// Three moves are more than one answer, so the lessons say "out". The model still says "in".
+#[test]
+fn three_moves_against_an_answer_beat_its_vote() {
+    let (mut db, config) = answered();
+    move_out(&mut db, &config, 10..13);
+    let out = (Some(ResolutionKind::Excluded), false);
+    assert_eq!(old_and_new(&mut db, &config), [out, out]);
+}
+
+#[test]
+fn one_or_two_moves_against_an_answer_are_exceptions() {
+    for moves in [10..11, 10..12] {
+        let (mut db, config) = answered();
+        move_out(&mut db, &config, moves.clone());
+        for id in moves {
+            assert!(notes(&db).contains(&(id, Some("set_aside".into()))));
+        }
+        let vote_in = (Some(ResolutionKind::Included), true);
+        assert_eq!(old_and_new(&mut db, &config), [vote_in, vote_in]);
+    }
+}
+
+#[test]
+fn an_answer_turns_an_older_habit() {
+    let (mut db, config) = readable();
+    move_out(&mut db, &config, 10..15);
+    assert!(inside(&db, &config, &[1, 3]).is_empty());
+    assert_eq!(verdict(&db, &config, 3), Some(ResolutionKind::Excluded));
+    answer_in(&mut db, &config, 1, LATE);
+    settle(&mut db, &config);
+    let vote_in = (Some(ResolutionKind::Included), true);
+    assert_eq!(old_and_new(&mut db, &config), [vote_in, vote_in]);
+}
+
+/// "Teach similar mail" says "out", and an answer to a suggestion says "in". The order of the two
+/// and the way that a conversation takes to its split change nothing.
+#[test]
+fn new_mail_and_the_review_give_the_same_filing() {
+    let out = (Some(ResolutionKind::Excluded), false);
+    let (mut db, config) = answered();
+    similar_mail(&mut db, 10);
+    save(&mut db, &config, 10, Exclude, true, false);
+    settle(&mut db, &config);
+    assert_eq!(
+        old_and_new(&mut db, &config),
+        [out, out],
+        "the answer first"
+    );
+
+    let (mut db, config) = readable();
+    similar_mail(&mut db, 10);
+    save(&mut db, &config, 10, Exclude, true, false);
+    settle(&mut db, &config);
+    answer_in(&mut db, &config, 1, LATE);
+    settle(&mut db, &config);
+    assert_eq!(
+        old_and_new(&mut db, &config),
+        [out, out],
+        "the lesson first"
+    );
+}
+
+#[test]
+fn the_vote_counts_again_when_the_lessons_against_it_go() {
+    let vote_in = (Some(ResolutionKind::Included), true);
+    let (mut db, config) = answered();
+    move_out(&mut db, &config, 10..12);
+    similar_mail(&mut db, 12);
+    let third = choose(&mut db, &config, 12, Exclude);
+    settle(&mut db, &config);
+    assert_eq!(verdict(&db, &config, 3), Some(ResolutionKind::Excluded));
+    undo_answer(&mut db, &third);
+    settle(&mut db, &config);
+    let filed = old_and_new(&mut db, &config);
+    assert_eq!(filed, [vote_in, vote_in], "undo of the third move");
+
+    let (mut db, config) = answered();
+    similar_mail(&mut db, 10);
+    save(&mut db, &config, 10, Exclude, true, false);
+    settle(&mut db, &config);
+    assert_eq!(verdict(&db, &config, 3), Some(ResolutionKind::Excluded));
+    save(&mut db, &config, 10, Exclude, false, true);
+    settle(&mut db, &config);
+    let filed = old_and_new(&mut db, &config);
+    assert_eq!(filed, [vote_in, vote_in], "the lesson is forgotten");
+}
+
+/// A lesson holds the words of a mail without facts about it. A mail that says "healthy" has
+/// another kind with them. A question with an address also needs the names of each lesson.
+#[test]
+fn a_lesson_beats_a_vote_with_its_own_words_and_names() {
+    let healthy = "The nightly check is complete. Every checkout server is healthy this morning.";
+    for (question, text) in [
+        ("Incidents from sender@example.test", ALERT),
+        ("Is this a bill?", healthy),
+    ] {
+        let (mut db, mut config) = readable();
+        ask(&mut db, &mut config, question);
+        for id in [1, 3] {
+            contents(&db, id, &format!("Pager alert {id}"), text);
+        }
+        write(&mut db, |tx| mark_dirty(tx, &[1, 3], DirtyReason::Semantic));
+        arrive(&mut db, 1, 10, "Pager alert 10", text);
+        answer_in(&mut db, &config, 1, EARLY);
+        settle(&mut db, &config);
+        assert!(voted(&db, &config, 3), "{question}");
+        save(&mut db, &config, 10, Exclude, true, false);
+        settle(&mut db, &config);
+        assert_eq!(
+            verdict(&db, &config, 3),
+            Some(ResolutionKind::Excluded),
+            "{question}"
+        );
+        assert!(!voted(&db, &config, 3), "{question}");
+    }
+}
+
+/// Two opposite lessons say nothing about similar mail. The vote counts.
+#[test]
+fn lessons_that_disagree_leave_the_vote_alone() {
+    let (mut db, config) = answered();
+    for (id, answer) in [(10, Exclude), (11, Include)] {
+        similar_mail(&mut db, id);
+        save(&mut db, &config, id, answer, true, false);
+    }
+    settle(&mut db, &config);
+    let vote_in = (Some(ResolutionKind::Included), true);
+    assert_eq!(old_and_new(&mut db, &config), [vote_in, vote_in]);
+}
+
+/// The model learns from the answer to its own suggestion, so the window shows what the model
+/// says, also where a lesson files the mail.
+#[test]
+fn the_suggestion_keeps_the_opinion_of_the_model() {
+    let (mut db, config) = answered();
+    move_out(&mut db, &config, 10..13);
+    assert_eq!(verdict(&db, &config, 3), Some(ResolutionKind::Excluded));
+    let shown = reward_learning::offer(&db, &config, 3).proposal;
+    assert_eq!(shown.action, SplitTeachAction::Include);
+    assert_eq!(shown.source, SplitTeachProposalSource::Learned);
 }

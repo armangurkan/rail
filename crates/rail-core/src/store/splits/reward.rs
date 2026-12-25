@@ -166,6 +166,24 @@ impl Policy {
             )
             .map(|(decision, index)| (decision, retained.ordinals[index])))
     }
+
+    /// Whether the lessons about similar mail say the opposite of this vote. The person taught
+    /// them, and the model never learns from them, so they count more. Lessons that disagree say
+    /// nothing. The words of the mail stand here as a lesson holds them, without facts about it.
+    fn is_overruled(
+        &self,
+        conn: &Connection,
+        thread: &ThreadRef,
+        split: &str,
+        mail: (&Features, &CanonicalInput),
+        vote: RuleDecision,
+    ) -> StoreResult<bool> {
+        let Some(question) = &self.question else {
+            return Ok(false);
+        };
+        let lessons = personal::classify_scope(conn, thread, split, question, &self.hash, mail)?;
+        Ok(lessons.is_some_and(|(decision, _)| decision != vote))
+    }
 }
 
 pub(super) struct Selected {

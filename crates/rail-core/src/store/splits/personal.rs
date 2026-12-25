@@ -612,7 +612,7 @@ fn decide(
 
 /// What the lessons of one split say about a mail, and the ordinal of the lesson that decides.
 /// `hash` belongs to `question`: the names in a note with another hash do not count.
-fn classify_scope(
+pub(super) fn classify_scope(
     conn: &Connection,
     thread: &ThreadRef,
     split: &str,

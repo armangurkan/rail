@@ -1,3 +1,5 @@
+use std::cell::LazyCell;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
@@ -5,7 +7,7 @@ use super::{
     ThreadRef, events, extract_with_evidence, mail_evidence, personal,
 };
 use crate::ops::daemon::SplitTrainingStatus;
-use crate::splits::PreparedInput;
+use crate::splits::{PreparedInput, personalization};
 use crate::store::splits::{
     common::{bump_view, consented, current_input, snapshot_read},
     personal_review,
@@ -205,17 +207,25 @@ pub(crate) fn rescore(conn: &Connection, input: &PreparedInput) -> StoreResult<O
     }
     let fact = mail_evidence::for_thread(conn, thread)?;
     let input_version = current_input(conn, thread.thread_id)?.ok_or(SplitStoreError::Conflict)?;
-    let features = extract_with_evidence(&input.canonical, fact);
+    let mail = &input.canonical;
+    let features = extract_with_evidence(mail, fact);
+    let words = LazyCell::new(|| personalization::extract(mail));
     let mut votes = Vec::with_capacity(scopes.len());
     for split in scopes {
         let Some(policy) = Policy::read(conn, thread.account_id, &split)? else {
             continue;
         };
-        let witness = features
+        let mut witness = features
             .as_ref()
-            .map(|f| policy.vote(conn, thread, &split, (f, &input.canonical)))
+            .map(|f| policy.vote(conn, thread, &split, (f, mail)))
             .transpose()?
             .flatten();
+        if let Some((vote, _)) = witness
+            && let Some(words) = &*words
+            && policy.is_overruled(conn, thread, &split, (words, mail), vote)?
+        {
+            witness = None;
+        }
         votes.push(Vote {
             split,
             version: policy.active,
