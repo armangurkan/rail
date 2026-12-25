@@ -136,20 +136,22 @@ quoted or forwarded. Rail reads its existing cache and does not download
 missing bodies for classification. A body excerpt becomes eligible when an
 ordinary mail fetch records its source for an account with hosted sorting on.
 Until then, Rail leaves out the body. The subject and snippet can still be
-sent. Teach me uses the same excerpt rule when extracting features locally.
+sent. Rail uses the same excerpt rule when it learns from your choices and
+Teach me examples locally.
 Both the key check and classification connect directly to TypeSafe and ignore
 environment proxy settings.
 
 New or changed Inbox conversations, a new or edited split question, and a
 retry can send the same mail again. Exact sender and domain rules, manual
-filing, Teach me examples and CPU training run on your computer. Saving or
-undoing a lesson does not itself send the lesson or its training examples;
-hosted sorting can still evaluate eligible mail while it is enabled.
-A conversation that was filed on your computer can go to Jev once nothing
-local files it any more. This can happen when you undo or reset a filing or a
-rule, forget an example or teach the opposite. It can also happen when an
-example leaves with its deleted conversation or makes room for a newer one, or
-when a newly trained model stops filing the conversation.
+filing, learning from your choices, Teach me examples and CPU training run on
+your computer. Saving or undoing a lesson does not itself send the lesson or
+its training examples; hosted sorting can still evaluate eligible mail while it
+is enabled. A conversation that was filed on your computer can go to Jev once
+nothing local files it any more. This can happen when you undo or reset a
+filing or a rule, forget an example, file or teach similar mail the opposite
+way, or turn `teach_similar` off. It can also happen when an example leaves with
+its deleted conversation or makes room for a newer one, or when a newly trained
+model stops filing the conversation.
 
 TypeSafe says it does not train Jev on customer inputs or outputs. Its standard
 service has no published fixed retention period. Rail cannot see or enforce
@@ -161,9 +163,16 @@ deleting local results cannot recall content already sent. Review
 The profile keeps split definitions and questions, predictions and their
 question versions, factual answers, sender/domain rules, manual filings and
 undo history. Teach me stores labeled examples as hashed word features and
-saves the fitted model. Treat these records as mail-derived data. After you
-approve an account, the daemon records its approval time, disclosure version and
-payload version in the optional split tables in Rail's local database. A private
+saves the fitted model. While `teach_similar` is on, Rail also keeps the hashed
+word features of conversations that you filed yourself, and which names from the
+split's question their mail contains. Treat these records as mail-derived data.
+When you approve hosted sorting again without an account that you had approved,
+Rail deletes that account's examples and word features. Your own filings stay,
+and Rail learns from them again once you approve the account.
+
+After you approve an account, the daemon records its approval time, disclosure
+version and payload version in the optional split tables in Rail's local
+database. A private
 file, `split-hosted-consent.json` in Rail's data directory, ties that approval
 to the selected credential. The daemon checks both records before sending mail.
 Changing the selected accounts in `config.toml` cannot grant consent. If the disclosure
@@ -175,12 +184,13 @@ full shell and filesystem access can act with your OS permissions.
 The TypeSafe API key is separate from mail-provider tokens. Setup can store it
 in the OS keyring, in a 0600 file under `jev-keys/` in Rail's data directory,
 or in the configured 1Password vault. **Disable split inboxes** revokes local
-consent. The cleanup dialog initially keeps the key and local split data. You
-can delete either independently, including later through **Delete saved split
-data or Jev key** while sorting is off. Deleting local data clears definitions,
-rules, filings and learned examples for all accounts in this profile. Your mail
-stays in place. To invalidate the key at TypeSafe, revoke it in your TypeSafe
-account.
+consent. The cleanup dialog initially keeps the key and local split data. Rail
+does not use the kept filings and examples while sorting is off. You can delete
+either independently, including later through **Delete saved split data or Jev
+key** while sorting is off. Deleting local data clears definitions, rules,
+filings, learned examples and their word features for all accounts in this
+profile. Your mail stays in place. To invalidate the key at TypeSafe, revoke it
+in your TypeSafe account.
 [Using split inboxes](reading.md#split-inboxes)
 
 ## The daemon

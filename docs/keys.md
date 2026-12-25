@@ -346,7 +346,7 @@ action's own description.
 | `split_previous` | global | (none) | Previous split inbox. | Cycles through visible split rows. |
 | `split_move` | global | (none) | Move to split. | List or reader; at most 100 eligible conversations. |
 | `split_remove` | global | (none) | Remove from this split. | List or reader in a custom split. |
-| `split_explain` | global | (none) | Teach me. | Also searchable as **Why is this here?**. Select a split with Up/Down. Press `i` or `e` to file this conversation. Press `t` then `i` or `e` to teach an example for similar mail, or `t` then `f` to forget a saved example. Press `u` for Undo, `r` for routing rules or Esc to return. |
+| `split_explain` | global | (none) | Teach me. | Also searchable as **Why is this here?**. Select a split with Up/Down. Press `i` or `e` to file this conversation; similar mail follows. Press `t` then `i` or `e` to save an example that counts more than a choice, or `t` then `f` to forget what this conversation taught. Press `u` for Undo, `r` for routing rules or Esc to return. |
 | `split_reset` | global | (none) | Reset conversation split choices. | Review one conversation's rules before resetting. |
 | `split_retry` | global | (none) | Retry split evaluation. | Queues one conversation when the service permits it. |
 | `list.open` | list | `enter` | Open the thread. |  |

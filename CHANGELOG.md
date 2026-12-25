@@ -94,6 +94,12 @@ All notable changes to Rail are recorded here. The format follows
   TypeSafe, a third-party service, for classification by Jev. You can file conversations
   by hand, set rules and teach Rail from corrections on your computer. Split views leave
   the provider's folders and labels alone. [Using split inboxes](docs/reading.md#split-inboxes)
+- **Split inboxes learn from your own filings.** **Move to split** and **Remove from this split**
+  for one conversation, and `i` and `e` in **Teach me**, also file similar mail of the same
+  account, on your computer. **Teach me** says how many conversations follow a choice, or why none
+  does, and the status line says it after a move. One choice against what you usually do moves
+  only its own conversation. `:teach-similar` (`teach_similar = false` under `[general]`) turns
+  this off. [Using split inboxes](docs/reading.md#split-inboxes)
 
 ### Changed
 
@@ -168,11 +174,11 @@ All notable changes to Rail are recorded here. The format follows
   An older build that can open the profile but only understands the previous bookmark format
   rereads the synced folders after a downgrade. If that build saves an older bookmark,
   returning to this version triggers another folder read for all-history accounts.
-- An older Rail refuses a `config.toml` that holds an account's `calendar` key or the
-  `[split_inboxes]` table, both new in this version. With a `[keys]` entry for a `calendar.*`,
-  `event.*` or `split_*` action, also new, the older `rail` and `rail setup` refuse to start.
-  Before going back to an older version, save a copy of the file, because the definitions of your
-  split inboxes are in it, and take these out.
+- An older Rail refuses a `config.toml` that holds an account's `calendar` key, the
+  `[split_inboxes]` table or `teach_similar`, all new in this version. With a `[keys]` entry for a
+  `calendar.*`, `event.*` or `split_*` action, also new, the older `rail` and `rail setup` refuse
+  to start. Before going back to an older version, save a copy of the file, because the
+  definitions of your split inboxes are in it, and take these out.
 - `y` now answers an invitation in mail's reader: a `[keys]` entry that binds `y` to a
   `reader.*` action, or to a `list.*` action that also works in the reader (such as
   `list.archive` or `list.reply`), now stops Rail at startup with a clash error until you bind

@@ -179,6 +179,13 @@ After three unsuccessful attempts on the same input and questions, the manager
 counts that evaluation as failed. Select the conversation and choose **Retry
 split evaluation** to try again, or use **Teach me** to file it locally.
 
+When you change the question of a split, your choices about single conversations
+stay, and Rail learns from them again for the new question. The saved examples
+of **Teach similar mail** go, because they answered the old question. The same
+happens when you turn a split off and on again. If the new question means
+something else, teach the opposite with `t`, or clear an old choice with **Reset
+conversation split choices**.
+
 To correct a result, highlight the conversation and choose **Teach me** from
 the palette. Searching for **Why is this here?** also finds **Teach me**.
 While Rail indexes the Inbox, Teach me checks the highlighted conversation
@@ -190,17 +197,41 @@ choices** and **Retry split evaluation** need the finished index. The palette
 leaves them out until then, and a key that you gave to one of them says why it
 does not start. You can press `Esc` at any point.
 Use `↑` or `↓` to select a split and read its explanation. Press `i` to include
-the conversation in that split or `e` to exclude it. Each answer applies to
-this conversation in the selected split. Press `u` to undo the correction
-while Teach me is open. `Esc` returns to mail, where the usual Undo command
-(`z` by default) also works.
+the conversation in that split or `e` to exclude it. Rail files the conversation
+at once. In the background it then files similar mail of the same account in the
+same way: mail that is in the Inbox now, and new mail when it arrives. The line
+under the split says how many conversations follow your choice, or why none does.
+Press `u` to undo the choice and what followed it while Teach me is open. `Esc`
+returns to mail, where the usual Undo command (`z` by default) also works.
 
-To teach Rail how to file similar mail, select the split and press `t` for **Teach
-similar mail**. Check the account and split. If Rail shows **Local suggestion:
-Include** or **Local suggestion: Exclude**, press `Enter` to accept the displayed
-action or `r` to choose the opposite. Both actions file this conversation and
-save your feedback for that account and split. You can also press `i` for
-**Teach Include** or `e` for **Teach Exclude**.
+**Move to split** and **Remove from this split** teach in the same way when their
+scope is **This conversation**. The conversation moves at once. When Rail has
+checked the Inbox, the status line adds the result, such as `2 similar
+conversations follow.` A rule for a sender or a domain teaches nothing.
+
+Two mails are similar when they have nearly the same wording, such as two alerts
+from one service. When the question of the split names an address or a domain,
+that name must also stand in the same place in both mails, for example in
+**From**, or in neither. When the question names a number, both mails must
+contain it. Rail does not compare amounts of money, so Jev decides mail for a
+question about an amount. A choice teaches the mail that was in the conversation
+when you chose. Later replies change nothing.
+
+Your choices about similar mail can disagree. When you have filed one to three
+mails one way and file the next one the other way, similar mail follows neither
+side. Jev decides then, unless the small local model has an opinion (see below).
+Four choices in one direction are a habit. One or two choices against a habit
+move only their own conversations, and similar mail stays where it is. With the
+third, similar mail follows neither side. The fourth turns the habit.
+
+To turn a habit with one answer, save an example: select the split and press `t`
+for **Teach similar mail**. A saved example counts as much as four choices. A
+later choice with `i`, `e` or a move does not change it: press `t` to turn it, or
+`t`, then `f` to forget it. Check the account and split. If Rail shows **Local
+suggestion: Include** or **Local suggestion: Exclude**, press `Enter` to accept
+the displayed action or `r` to choose the opposite. Both actions file this
+conversation and save your feedback for that account and split. You can also
+press `i` for **Teach Include** or `e` for **Teach Exclude**.
 
 To teach a group, mark 2–32 conversations in the list with `Space` (default
 keymap). Open **Teach me** from the command palette and choose a split. Scroll
@@ -219,9 +250,14 @@ You can keep reading and filing mail while it is visible.
 
 When the screen says **No local suggestion**, choose Include or Exclude
 explicitly. This works for pending decisions and conversations already filed by
-a rule. To file only this conversation, press `Esc` once and use `i` or `e` on
-the main Teach me screen. If the suggestion changes while the confirmation is
-open, press `Esc`, select the split and press `t` to review the new choice.
+a rule. If the suggestion changes while the confirmation is open, press `Esc`,
+select the split and press `t` to review the new choice.
+
+To file only this conversation, make your choice and wait until the line under
+the split says what it does. Then press `t`, then `f`. Rail forgets the example
+and keeps the filing. To stop learning from choices altogether, use
+`:teach-similar` in the palette ([Settings in the
+palette](#settings-in-the-palette)). **Teach similar mail** still works then.
 
 When a new account and split have usable text but no filing to learn from yet,
 Rail can offer **Try a practice suggestion**. Press `p` to see the trial action.
@@ -234,21 +270,27 @@ filing says so on screen.
 feedback. You can keep reading while the learner updates on your computer's
 CPU. A message with insufficient usable text can still be filed individually.
 
-For example, teach an outage alert to **Alerts**. Rail checks other conversations
+For example, put an outage alert into **Alerts**. Rail checks other conversations
 already in that account's Inbox in the background and checks new arrivals as they
 come in. A later alert with a changed incident number can match. A newsletter
 from the same address needs its own evidence. Your own filings and split rules
 come first. When matching examples agree, they decide, also against the opinion
 of the local model. When the match is weak or examples disagree, the local model
-can still file the conversation, from your answers to its suggestions. When the
-model has no opinion either, the Jev answer decides. Open **Teach me** on the
-second conversation to see what actually filed it.
+can still file the conversation. Only your answers to its suggestions train this
+model. When the model has no opinion either, the Jev answer decides. Open
+**Teach me** on the second conversation to see what actually filed it.
+
+Rail learns from at most 128 conversations for one split and account, 512 for
+one account and 2,048 in all. Saved examples keep their places first, and your
+newest choices take the rest.
 
 To withdraw an example later, open **Teach me** on the conversation you used,
-select its split, press `t`, then `f`. Forgetting an example preserves the
-individual filing. Other conversations that only this example had filed go back
-to the usual split rules and Jev answer. Stored examples are local to this
-profile. Each account and split has its own choices.
+select its split, press `t`, then `f`. This works for a saved example and for a
+choice that Rail learned from. Forgetting an example preserves the individual
+filing. Other conversations that only this example had filed go back to the
+usual split rules and Jev answer. A change of the question does not bring the
+example back. A new choice does. Stored examples are local to this profile. Each
+account and split has its own choices.
 
 When Jev makes a filing, **Teach me** shows which version of the question Rail
 sent. **Question v3** is used for new evaluations. An
@@ -257,9 +299,9 @@ place, and your explicit choice always takes precedence.
 
 | In the command palette | What it does |
 |---|---|
-| **Move to split** | Routes the conversation. Review the displayed address or exact domain before choosing a broader rule. |
-| **Remove from this split** | Excludes the conversation at the chosen scope. |
-| **Reset conversation split choices** | Clears this conversation's overrides. Sender and domain rules still apply. |
+| **Move to split** | Routes the conversation, and similar mail follows. Review the displayed address or exact domain before choosing a broader rule. |
+| **Remove from this split** | Excludes the conversation at the chosen scope, and similar mail follows a choice about this conversation. |
+| **Reset conversation split choices** | Clears this conversation's overrides, and Rail no longer learns from them. A saved example stays until you forget it. Sender and domain rules still apply. |
 | **Retry split evaluation** | Retries eligible classification work after a failure. |
 
 Before applying a sender or domain rule, review the affected conversation count.
@@ -817,7 +859,8 @@ is shown beside it. It lists:
 
 Each of these commands changes a setting at once and saves it under `[general]` in
 `config.toml`. Going back to the default removes the key. A save that fails shows the message in
-the last column and keeps the choice for this session.
+the last column and keeps the choice for this session. `:teach-similar` differs in this point: the
+daemon does its work and reads only the file, so a save that fails changes nothing.
 
 | Command | What it does | Says | Saves | If the save fails |
 |---|---|---|---|---|
@@ -826,6 +869,7 @@ the last column and keeps the choice for this session.
 | `:time` | Switches every time of day on screen between 24-hour and 12-hour (see below). | | `time = "12h"` | `Could not save the time setting: …` |
 | `:thread-order` | Turns the reader's older messages round (newest first, or oldest first again), in the open thread too. | `thread order: newest` / `thread order: oldest` | `thread_order = "newest"` | `Could not save the thread order: …` |
 | `:dim-read` | Cycles how read threads look in the list (see below). | `dim read: dot` / `dim read: subject` / `dim read: all` | `dim_read` | `Could not save the read dimming setting: …` |
+| `:teach-similar` | Stops filing similar mail after your [split choices](#split-inboxes), or starts it again. Your own filings and saved examples stay. | `teach similar: off`, then `Your choices teach no similar mail now.` / `teach similar: on`, then `Your choices teach similar mail now.` | `teach_similar = false` | `Could not save the teach-similar setting: …` |
 | `:field-keys` | Cycles how text fields edit: bash's keys, vi's, or the arrow keys only ([Keys](keys.md#editing-keys-in-text-fields)). | `field keys: vi` / `field keys: basic` / `field keys: readline` | `field_keys` | `Could not save the field keys: …` |
 | `search-counts` | Hides the unread count beside each saved search, or shows it again. | `saved-search counts: off` / `saved-search counts: on` | `saved_search_counts = false` | `Could not save the saved-search counts setting: …` |
 | `rich-html` | Shows HTML mail as plain text, or with its styles again, in the open reader and every one opened after. | `HTML mail: plain text` / `HTML mail: with its styles` | `rich_html = false` | `Could not save the HTML mail setting: …` |

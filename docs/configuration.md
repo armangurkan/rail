@@ -64,7 +64,7 @@ Where the file lives: [File locations](#file-locations).
 | `bulk_confirm` | `50` | How many threads an archive, star, mark-read or trash without asking (`list.trash_now`) may cover before Rail asks first; `0` never asks. `d` always asks. |
 | `attachment_dir` | unset | Where `s`, `S` and `w` save attachments. Unset is your download directory (the `XDG_DOWNLOAD_DIR` entry of `~/.config/user-dirs.dirs` on Linux, else `~/Downloads`). `~` is expanded, and refused when there is no `$HOME` to expand it to; a relative path is refused, as is one inside Rail's own attachment cache (`attachments` in the cache directory, reached directly, through a symlink or through `..`), whose files Rail sweeps a day after it writes them. |
 | `saved_search_counts` | `true` | Unread counts beside each saved search in the sidebar. `false` leaves them out and skips the count queries, the one thing saved searches cost on a large mailbox. `:search-counts` toggles it and saves it. |
-| `teach_similar` | `true` | A choice about one conversation (**Move to split**, **Remove from this split**, or `i` and `e` in **Teach me**) also teaches Rail how to file similar mail. With `false`, only **Teach similar mail** and your answers to a suggestion do. |
+| `teach_similar` | `true` | A choice about one conversation (**Move to split**, **Remove from this split**, or `i` and `e` in **Teach me**) also teaches Rail how to file similar mail. With `false`, only **Teach similar mail** and your answers to a suggestion do. `:teach-similar` toggles it and saves it. |
 | `rich_html` | `true` | The reader draws HTML mail's bold, italic, quoted and linked text in those styles. `false` shows the stored plain text, including text rich mode hides. `:rich-html` toggles it and saves it. |
 | `images` | `true` | With `rich_html`, the reader draws the pictures an HTML message carries inline, through the terminal's image protocol (kitty, iTerm2 or sixel) or as coloured half blocks elsewhere. Rail asks the terminal which it speaks as it starts, waiting up to 2 s for one that does not answer; with `TERM` unset, empty or `dumb` it does not ask and draws half blocks. `false` leaves them out. `:images` toggles it and saves it. |
 | `remote_images` | `false` | With `images`, the reader fetches every HTML message's remote pictures, which tells their senders you opened the mail. `false` holds them back until `i` loads one thread's. `:remote-images` toggles it and saves it. |
@@ -222,6 +222,19 @@ reports the config invalid. To go back to an older version, run `rail calendar d
 such account first, or delete its `calendar` line. One older than split inboxes refuses the
 [`[split_inboxes]`](#split-inboxes) table in the same way: save a copy of the file before you
 take the table out, because the definitions of your split inboxes are in it.
+
+A build that has split inboxes but not `teach_similar` refuses that key in `[general]`. It would
+also treat what Rail learned from your choices as saved examples. To go back to such a build:
+
+1. Run `:teach-similar` in the palette to turn the switch off.
+2. Wait until the status line says `Your choices teach no similar mail now.`
+3. Quit every Rail window.
+4. Run `rail daemon stop`.
+5. Delete the line `teach_similar = false` from `config.toml`.
+6. Install the older build and start it.
+
+Such a build refuses **Delete saved split data or Jev key**, because it does not know all of the
+data. If you want to delete the split data, do it before step 1.
 
 ## Sync settings
 
