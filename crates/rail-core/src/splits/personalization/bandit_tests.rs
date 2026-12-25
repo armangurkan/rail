@@ -484,7 +484,8 @@ fn the_wide_kinds_need_each_name_of_the_question() {
 }
 
 /// Any sender can write a name or a number into a text. One answer stands for all mail of its
-/// kind only when an address holds each name of the question.
+/// kind only when an address holds each name of the question. An incident that the question asks
+/// about is the exception: there a name counts anywhere.
 #[test]
 fn a_name_or_number_in_the_text_needs_nearly_the_same_wording() {
     let supported = Some((RuleDecision::Include, 0));
@@ -558,6 +559,8 @@ fn a_notice_of_an_incident_names_the_site_in_its_text() {
             "Active operational incidents of b.example",
             Some((RuleDecision::Include, 0)),
         ),
+        // The first word stands in no mail, the second one only in the new mail.
+        ("Active payroll incidents of b.example", None),
         ("Active database incidents of b.example", None),
     ] {
         assert_eq!(
