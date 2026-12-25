@@ -211,16 +211,47 @@ async fn split_undo_takes_the_followers_back() {
     finish(tui, daemon).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn split_question_with_an_address_learns() {
-    let mut profile = Profile::asking("Is this mail for river@example.test?");
+/// One choice under `question` files two more conversations with the same `text`.
+async fn learns_under(question: &str, text: &str) {
+    let mut profile = Profile::asking(question);
     let binary = qualified_binary(&profile).await;
-    let [_chosen, second, third] = outages(&mut profile);
+    let [_chosen, second, third] =
+        std::array::from_fn(|number| profile.arrive(0, &outage(number), text, MIXED_SENDER));
     let daemon = Daemon::start(&profile, &binary).await;
     let mut tui = open(&profile, &binary).await;
     tui.keys(b"i");
     reads(&mut tui, TWO_FOLLOW).await;
     follow(&profile, &daemon, &[&second, &third]).await;
+    finish(tui, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_question_with_an_address_learns() {
+    learns_under("Is this mail for river@example.test?", REPEATING).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_question_with_a_slash_and_a_number_learns() {
+    let text = format!("{REPEATING} Hall 24 is affected.");
+    learns_under("Is this a checkout/payment outage in hall 24?", &text).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_choice_on_a_short_mail_says_why_it_teaches_nothing() {
+    let mut profile = Profile::learning();
+    let binary = qualified_binary(&profile).await;
+    let [chosen, same] = std::array::from_fn(|_| {
+        profile.arrive(0, "Lunch", "Lunch at noon tomorrow?", MIXED_SENDER)
+    });
+    let [other] = outages(&mut profile);
+    let daemon = Daemon::start(&profile, &binary).await;
+    let mut tui = open_teach(&profile, &binary, "Lunch", 0).await;
+    tui.keys(b"i");
+    let short = "Only this conversation: it has too few words to compare.";
+    reads(&mut tui, short).await;
+    let own = ResolutionSource::Conversation;
+    check_all(&profile, &daemon, &[&chosen], ResolutionKind::Included, own).await;
+    in_the_inbox(&profile, &daemon, &[&same, &other]).await;
     finish(tui, daemon).await;
 }
 
