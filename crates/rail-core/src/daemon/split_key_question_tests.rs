@@ -376,8 +376,15 @@ async fn a_key_is_not_kept_while_rail_cannot_withdraw_the_consent() {
     );
 
     v.edit("enabled=true", "enabled=false");
-    let listed = listed(listing).await;
-    assert_eq!(listed.feature_state, SplitFeatureState::Disabled);
+    // The watch of the file and the waiting list both apply the new settings. When the list is
+    // the first, it meets the failure itself and reports it.
+    match tokio::time::timeout(BY_HAND, listing).await {
+        Ok(listed) => match listed.unwrap() {
+            Ok(listed) => assert_eq!(listed.feature_state, SplitFeatureState::Disabled),
+            Err(error) => assert_eq!(error.detail.unwrap().get(), "storage_failed"),
+        },
+        Err(_) => panic!("the list still waits"),
+    }
     tokio::time::sleep(ASKS_AGAIN).await;
     v.op.let_go();
 
