@@ -116,13 +116,12 @@ impl Delta {
             }
         }
         let key = split.to_string();
+        let mut gone = Vec::with_capacity(self.inserted.len());
         for (thread, ordinal) in &self.inserted {
-            let count = tx.prepare_cached(
-                "DELETE FROM split_personal_examples WHERE thread_id=?1 AND split_id=?2 AND ordinal=?3",
-            )?.execute(params![thread, key, ordinal])?;
-            if count != 1 {
-                return Err(SplitStoreError::UndoConflict);
-            }
+            let lesson = personal::withdraw(tx, *ordinal)?
+                .filter(|lesson| lesson.thread == *thread && lesson.split == key)
+                .ok_or(SplitStoreError::UndoConflict)?;
+            gone.push(lesson);
         }
         let mut insert = tx.prepare_cached(
             "INSERT INTO split_personal_examples
@@ -142,11 +141,23 @@ impl Delta {
                 restored.features,
             ])?;
         }
-        Ok(())
+        gone.iter()
+            .try_for_each(|lesson| personal::hand_over(tx, lesson))
     }
 }
 
 impl Prior {
+    fn gone(&self) -> personal::Gone {
+        personal::Gone {
+            thread: self.thread,
+            account: self.account,
+            split: self.split.to_string(),
+            decision: self.decision,
+            ordinal: self.ordinal,
+            used: self.used,
+        }
+    }
+
     fn thread(&self, conn: &Connection) -> StoreResult<ThreadRef> {
         let thread = thread_ref(conn, self.thread)?.ok_or(SplitStoreError::UndoConflict)?;
         if self.account != thread.account_id
@@ -271,6 +282,9 @@ pub(super) fn apply(
             |row| row.get(0),
         )?;
         delta.inserted.push((thread.thread_id, ordinal));
+    }
+    for prior in &delta.removed {
+        personal::hand_over(tx, &prior.gone())?;
     }
     Ok(delta)
 }

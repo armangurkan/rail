@@ -2,7 +2,7 @@ use super::*;
 use crate::ops::splits::*;
 use rusqlite::params;
 
-fn reverse_request(
+pub(super) fn reverse_request(
     read: &SplitTeachBulkReadResponse,
     result: &SplitRouteResponse,
 ) -> SplitTeachBulkUndoRequest {
@@ -30,7 +30,11 @@ fn unsigned(db: &mut Connection, config: &SplitSnapshot, id: i64, decision: Rule
     write(db, |tx| rules::teach_apply(tx, &req, 7));
 }
 
-fn preview(db: &Connection, config: &SplitSnapshot, ids: &[i64]) -> SplitTeachBulkReadResponse {
+pub(super) fn preview(
+    db: &Connection,
+    config: &SplitSnapshot,
+    ids: &[i64],
+) -> SplitTeachBulkReadResponse {
     teach_bulk_read(
         db,
         &SplitTeachBulkReadRequest {
@@ -45,7 +49,7 @@ fn preview(db: &Connection, config: &SplitSnapshot, ids: &[i64]) -> SplitTeachBu
     .unwrap()
 }
 
-fn request(read: &SplitTeachBulkReadResponse) -> SplitTeachBulkApplyRequest {
+pub(super) fn request(read: &SplitTeachBulkReadResponse) -> SplitTeachBulkApplyRequest {
     SplitTeachBulkApplyRequest {
         split_id: read.split_id,
         decision: RuleDecision::Include,

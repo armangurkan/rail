@@ -87,9 +87,7 @@ pub(super) fn remember(
     let account = request.thread.account_id;
     let thread = request.thread.thread_id;
     let split = request.split_id.to_string();
-    let previous: Option<i64> = conn.prepare_cached(
-        "SELECT ordinal FROM split_personal_examples WHERE thread_id=?1 AND split_id=?2 AND account_id=?3")?
-        .query_row(params![thread,split,account], |r| r.get(0)).optional()?;
+    let previous = lesson_of(conn, &request.thread, &split)?;
     let features = lesson_features(conn, request, &split, feedback)?;
     // The selected Undo CAS admits only the latest rules revision. Its previous
     // example or the displaced oldest example share one compact, expiring slot.
@@ -99,6 +97,7 @@ pub(super) fn remember(
     } else {
         oldest_at_capacity(conn, account, &split)?
     };
+    let mut gone = None;
     if let Some(ordinal) = displaced {
         let (previous_bytes, previous_sign, previous_shown) = backup_example(conn, ordinal, token)?;
         if previous == Some(ordinal)
@@ -110,16 +109,85 @@ pub(super) fn remember(
         {
             return Ok(());
         }
-        conn.execute(
-            "DELETE FROM split_personal_examples WHERE ordinal=?1",
-            [ordinal],
-        )?;
+        gone = withdraw(conn, ordinal)?;
     }
     if let Some(features) = features {
         conn.execute("INSERT INTO split_personal_examples(thread_id,split_id,account_id,decision,features,ordinal,shown,fact)
             SELECT ?1,?2,?3,?4,?5,revision+1,?6,?7 FROM split_personal_clock WHERE id=1",
             params![thread,split,account,sign(request.decision),features.encode(),feedback.map(|f| sign(f.shown)),
                 feedback.map(|f| f.fact.key())])?;
+    }
+    gone.map_or(Ok(()), |gone| hand_over(conn, &gone))
+}
+
+fn lesson_of(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<Option<i64>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT ordinal FROM split_personal_examples
+             WHERE thread_id=?1 AND split_id=?2 AND account_id=?3",
+        )?
+        .query_row(params![thread.thread_id, split, thread.account_id], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// A lesson that is gone. The mail that it filed still names it.
+pub(super) struct Gone {
+    pub(super) thread: i64,
+    pub(super) account: i64,
+    pub(super) split: String,
+    pub(super) decision: i64,
+    pub(super) ordinal: i64,
+    pub(super) used: bool,
+}
+
+/// Delete a lesson. `None` when no lesson has this number.
+pub(super) fn withdraw(conn: &Connection, ordinal: i64) -> StoreResult<Option<Gone>> {
+    Ok(conn
+        .prepare_cached(
+            "DELETE FROM split_personal_examples WHERE ordinal=?1
+             RETURNING thread_id,account_id,split_id,decision,ordinal,used",
+        )?
+        .query_row([ordinal], |r| {
+            Ok(Gone {
+                thread: r.get(0)?,
+                account: r.get(1)?,
+                split: r.get(2)?,
+                decision: r.get(3)?,
+                ordinal: r.get(4)?,
+                used: r.get(5)?,
+            })
+        })
+        .optional()?)
+}
+
+/// The newest plain lesson of the same account, split and decision takes the mail that a deleted
+/// lesson filed, so the mail stays where it is until the review looks at it. Call this after all
+/// changes of the lessons: a lesson that only gets new words then takes its own mail back.
+pub(super) fn hand_over(conn: &Connection, gone: &Gone) -> StoreResult<()> {
+    if !gone.used {
+        return Ok(());
+    }
+    let heir: Option<i64> = conn
+        .prepare_cached(
+            "SELECT max(ordinal) FROM split_personal_examples
+             WHERE account_id=?1 AND split_id=?2 AND decision=?3 AND shown IS NULL",
+        )?
+        .query_row(params![gone.account, gone.split, gone.decision], |r| {
+            r.get(0)
+        })?;
+    let Some(heir) = heir else { return Ok(()) };
+    let moved = conn
+        .prepare_cached(
+            "UPDATE split_memberships SET personal_revision=?1*?2
+             WHERE split_id=?3 AND personal_revision=?1*?4 AND reward_version IS NULL",
+        )?
+        .execute(params![gone.decision, heir, gone.split, gone.ordinal])?;
+    if moved > 0 {
+        // The counts of the sidebar watch only the lessons that filed mail.
+        conn.prepare_cached("UPDATE split_personal_examples SET used=1 WHERE ordinal=?1")?
+            .execute([heir])?;
     }
     Ok(())
 }
@@ -183,10 +251,10 @@ pub(super) fn restore(
     split: SplitId,
     token: UndoToken,
 ) -> StoreResult<()> {
-    conn.execute(
-        "DELETE FROM split_personal_examples WHERE thread_id=?1 AND account_id=?2 AND split_id=?3",
-        params![thread.thread_id, thread.account_id, split.to_string()],
-    )?;
+    let gone = match lesson_of(conn, thread, &split.to_string())? {
+        Some(ordinal) => withdraw(conn, ordinal)?,
+        None => None,
+    };
     let prior: Option<(i64, Vec<u8>, Option<String>)> = conn
         .query_row(
             "SELECT thread_id,fingerprint,fact FROM split_personal_undo WHERE token=?1",
@@ -217,7 +285,7 @@ pub(super) fn restore(
         "DELETE FROM split_personal_undo WHERE token=?1",
         [token.to_string()],
     )?;
-    Ok(())
+    gone.map_or(Ok(()), |gone| hand_over(conn, &gone))
 }
 
 pub(super) fn on_arrival(tx: &Transaction<'_>, id: i64) -> StoreResult<()> {

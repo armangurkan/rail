@@ -701,7 +701,7 @@ fn teach_with_a_fifth(db: &mut Connection, config: &SplitSnapshot, split: SplitI
 
 /// Conversation 3 is filed by the vote of a trained model. A lesson of a fifth conversation with
 /// the same text files it too. Also returns the prepared input of conversation 3.
-fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
+pub(super) fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput) {
     let (mut db, mut config) = fixture();
     setup(&mut db, &mut config);
     reject(&mut db, &config, 1);

@@ -3,6 +3,8 @@ use crate::ops::splits::SplitCounts;
 use crate::store::Store;
 use rusqlite::{params, params_from_iter};
 
+mod filings;
+
 const ALERT: &str =
     "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
 
