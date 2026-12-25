@@ -436,7 +436,7 @@ fn vote_with_names(
         &[event],
         &names(&question),
         &question,
-        OWNER,
+        next.state["account_owner"].as_str().unwrap(),
     )
 }
 
@@ -477,6 +477,96 @@ fn the_wide_kinds_need_each_name_of_the_question() {
         let read = |question: &Question| vec![Some(question.seen_in(&answered))];
         assert_eq!(
             vote_with_names(question, kind, (&answered, &next), read),
+            expected,
+            "{question}"
+        );
+    }
+}
+
+/// Any sender can write a name or a number into a text. One answer stands for all mail of its
+/// kind only when an address holds each name of the question.
+#[test]
+fn a_name_or_number_in_the_text_needs_nearly_the_same_wording() {
+    let supported = Some((RuleDecision::Include, 0));
+    let to_jane = "jane.doe@example.test";
+    for (question, sender, owner, line, in_other_words) in [
+        (
+            "Studio newsletter of b.example",
+            "studio@b.example",
+            OWNER,
+            "",
+            supported,
+        ),
+        (
+            "Studio newsletter to example.test",
+            SENDER,
+            OWNER,
+            "",
+            supported,
+        ),
+        (
+            "Studio newsletter of jane.doe",
+            "jane.doe@b.example",
+            OWNER,
+            "",
+            supported,
+        ),
+        (
+            "Studio newsletter to jane.doe",
+            SENDER,
+            to_jane,
+            "",
+            supported,
+        ),
+        (
+            "Studio newsletter of b.example",
+            SENDER,
+            OWNER,
+            "See b.example",
+            None,
+        ),
+        ("Studio newsletter 4412", SENDER, OWNER, "Issue 4412", None),
+    ] {
+        let mail = |id, (subject, body): (&str, &str)| {
+            mail_for(owner, id, sender, subject, &format!("{body} {line}"))
+        };
+        let answered = mail(1, SPRING);
+        let vote = |next: &CanonicalInput| {
+            let read = |question: &Question| vec![Some(question.seen_in(&answered))];
+            vote_with_names(question, MailEvidence::Publication, (&answered, next), read)
+        };
+        assert_eq!(
+            vote(&mail(2, SPRING_AGAIN)),
+            supported,
+            "{question}: {line}"
+        );
+        assert_eq!(vote(&mail(3, AUTUMN)), in_other_words, "{question}: {line}");
+    }
+}
+
+/// A monitoring service writes the site that fails into its text. An answer about such a notice
+/// covers what a lesson with the same words covers.
+#[test]
+fn a_notice_of_an_incident_names_the_site_in_its_text() {
+    let notice = |id, (subject, body): (&str, &str)| {
+        mail(id, SENDER, subject, &format!("{body} Site: b.example"))
+    };
+    let (answered, next) = (notice(1, LESSON), notice(2, INCIDENT));
+    let read = |question: &Question| vec![Some(question.seen_in(&answered))];
+    for (question, expected) in [
+        (
+            "Active operational incidents of b.example",
+            Some((RuleDecision::Include, 0)),
+        ),
+        ("Active database incidents of b.example", None),
+    ] {
+        assert_eq!(
+            vote_with_names(
+                question,
+                MailEvidence::ActiveIncident,
+                (&answered, &next),
+                read
+            ),
             expected,
             "{question}"
         );

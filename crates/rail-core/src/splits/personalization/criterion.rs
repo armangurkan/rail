@@ -37,7 +37,7 @@ impl Subjects {
 /// A first-person filing preference can take its subject from a taught example.
 pub(super) struct Scope {
     anchors: BTreeMap<u64, bool>,
-    named: bool,
+    addressed: bool,
     pub(super) covers_incident: bool,
 }
 
@@ -66,7 +66,7 @@ impl Scope {
             || (subjects.destination && anchors.is_empty() && !question.has_names());
         Some(Self {
             anchors,
-            named,
+            addressed: question.has_every_name_in_an_address(seen),
             covers_incident,
         })
     }
@@ -77,10 +77,10 @@ impl Scope {
             .all(|(term, in_query)| example.words.binary_search(term).is_ok() == *in_query)
     }
 
-    /// Whether each word and each name of the question that says what it is about stands in the
-    /// mail.
+    /// Whether the mail has each word of the question that says what it is about, and each name in
+    /// an address. Any sender can mention a name or a number in a text.
     pub(super) fn has_subjects(&self) -> bool {
-        self.named && self.anchors.values().all(|present| *present)
+        self.addressed && self.anchors.values().all(|present| *present)
     }
 }
 

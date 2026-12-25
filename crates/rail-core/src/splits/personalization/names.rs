@@ -14,6 +14,8 @@ const MAX_QUESTION_BYTES: usize = 2000;
 /// One signed 64-bit column of the store holds the places of all names.
 const PLACE_BITS: usize = 3;
 const MAX_NAMES: usize = 63 / PLACE_BITS;
+/// The last place that `Name::place_in` looks at. The places before it are addresses.
+const IN_TEXT: i64 = 5;
 
 /// A question divided into the names that a lesson cannot store and its subject words.
 pub struct Question {
@@ -132,17 +134,25 @@ impl Question {
     /// False when the mail lacks a number of the question: such a mail can never teach.
     #[must_use]
     pub fn has_every_number(&self, seen: i64) -> bool {
-        self.holds(seen, |name| name.kind == Kind::Number)
+        self.each(seen, |kind, place| kind != Kind::Number || place != 0)
     }
 
     pub(super) fn has_every_name(&self, seen: i64) -> bool {
-        self.holds(seen, |_| true)
+        self.each(seen, |_, place| place != 0)
     }
 
-    fn holds(&self, seen: i64, counts: impl Fn(&Name) -> bool) -> bool {
+    /// Whether an address of a sender or a recipient holds each name. The place of a number does
+    /// not say where it stood.
+    pub(super) fn has_every_name_in_an_address(&self, seen: i64) -> bool {
+        self.each(seen, |kind, place| {
+            kind != Kind::Number && (1..IN_TEXT).contains(&place)
+        })
+    }
+
+    fn each(&self, seen: i64, holds: impl Fn(Kind, i64) -> bool) -> bool {
         let place = |index: usize| (seen >> (index * PLACE_BITS)) & ((1 << PLACE_BITS) - 1);
         let mut names = (0..).zip(&self.names);
-        names.all(|(index, name)| !counts(name) || place(index) != 0)
+        names.all(|(index, name)| holds(name.kind, place(index)))
     }
 }
 

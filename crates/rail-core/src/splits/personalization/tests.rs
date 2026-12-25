@@ -21,7 +21,13 @@ pub(super) fn mail(id: i64, sender: &str, subject: &str, body: &str) -> Canonica
     mail_for("reader@example.test", id, sender, subject, body)
 }
 
-fn mail_for(owner: &str, id: i64, sender: &str, subject: &str, body: &str) -> CanonicalInput {
+pub(super) fn mail_for(
+    owner: &str,
+    id: i64,
+    sender: &str,
+    subject: &str,
+    body: &str,
+) -> CanonicalInput {
     canonical_input(&RawConversation {
         thread: ThreadRef {
             account_id: 1,

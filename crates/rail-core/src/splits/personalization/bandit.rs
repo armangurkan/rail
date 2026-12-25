@@ -298,14 +298,16 @@ fn supports(query: &Features, example: &Features, scope: &criterion::Scope) -> b
     }
     // Broad personal and transactional descriptions alone cannot distinguish
     // a note from a friend, a receipt, or an arbitrary security notification.
-    // One example of the other kinds stands for all mail of its kind. That needs
-    // each subject of the question in the mail.
+    // One example of these five kinds stands for all mail of its kind that has
+    // the subjects of the question, and for all mail that a lesson would cover.
     match kind {
         MailEvidence::ActiveIncident
         | MailEvidence::Drill
         | MailEvidence::Recovery
         | MailEvidence::Publication
-        | MailEvidence::Promotion => scope.has_subjects() || strongly_matches(query, example, None),
+        | MailEvidence::Promotion => {
+            scope.has_subjects() || strongly_matches(query, example, Some(scope))
+        }
         MailEvidence::Unknown | MailEvidence::Transactional | MailEvidence::Personal => {
             strongly_matches(query, example, None)
         }
