@@ -201,6 +201,18 @@ async fn a_late_report_shows_without_undo_when_undo_ended() {
 }
 
 #[tokio::test]
+async fn an_undo_before_the_answer_keeps_its_own_notice() {
+    let (mut fixture, commit) = moving(Window::Open).await;
+    let screen = &mut fixture.screen;
+    let waiting = screen.update(Msg::Key(key(KeyCode::Char('z'))));
+    assert!(waiting.is_empty(), "the Undo waits for the answer");
+    assert_eq!(save(screen, commit), "undoing…");
+    let undoing = after(screen, report(1, 2, TWELVE));
+    assert_eq!(undoing.as_deref(), Some("undoing…"));
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn an_undo_drops_the_report() {
     let (mut fixture, _) = moved(Window::Closed).await;
     let screen = &mut fixture.screen;
