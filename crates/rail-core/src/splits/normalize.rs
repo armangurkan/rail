@@ -75,7 +75,7 @@ pub(crate) fn normalize_mailbox(address: &str) -> Result<RoutingSender, AddressE
     Ok(RoutingSender { address, domain })
 }
 
-fn normalize_domain(domain: &str) -> Result<String, AddressError> {
+pub(in crate::splits) fn normalize_domain(domain: &str) -> Result<String, AddressError> {
     if domain
         .chars()
         .any(|character| character.is_whitespace() || "/%:@[]\\".contains(character))

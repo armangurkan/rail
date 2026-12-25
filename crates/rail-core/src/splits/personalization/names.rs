@@ -4,6 +4,7 @@
 
 use super::criterion::Subjects;
 use crate::splits::CanonicalInput;
+use crate::splits::normalize::normalize_domain;
 use serde_json::Value;
 
 const MAX_QUESTION_BYTES: usize = 2000;
@@ -27,7 +28,8 @@ pub enum QuestionProblem {
 
 #[derive(PartialEq, Eq)]
 struct Name {
-    text: String,
+    /// The name as the question writes it, and the other forms that a mail can hold.
+    forms: Vec<String>,
     kind: Kind,
 }
 
@@ -57,8 +59,7 @@ impl Question {
                     words.extend(part.split(|c: char| !c.is_alphanumeric()));
                     continue;
                 };
-                let text = part.to_owned();
-                let name = Name { text, kind };
+                let name = Name::of(part, kind);
                 if !names.contains(&name) {
                     names.push(name);
                 }
@@ -121,13 +122,15 @@ impl Question {
 /// Divide a word of the question where a list, a header or an ending puts a name beside other
 /// text without a space. Each piece of a name stands in every mail that holds the whole name.
 fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
-    let between = |c| ",;:|\\()[]{}\"'’&–—".contains(c);
+    let between = |c| ",;:|\\()[]{}\"'’‘“”„«»‹›&–—".contains(c);
     if word.contains('@') {
         let list = |c| between(c) || "/<>=".contains(c);
         return Ok(word.split(list).collect());
     }
     if word.contains("://") {
-        return Ok(vec![word]);
+        let list = |c| (between(c) && !":&".contains(c)) || "<>".contains(c);
+        let site = |link: &str| link.find("://").map_or(0, |at| at + 3);
+        return Ok(word.split(list).map(|link| &link[site(link)..]).collect());
     }
     if word.contains(['<', '>', '=', '$', '€', '£', '¥']) {
         return Err(QuestionProblem::Amount);
@@ -157,14 +160,15 @@ fn links(mut word: &str) -> Vec<&str> {
     found
 }
 
-/// A part without the marks around it. An address can begin with an underscore; underscores at
-/// both ends are emphasis.
+/// A part without the marks around it and without `www.`. An address can begin with an
+/// underscore; underscores at both ends are emphasis.
 fn bare(part: &str) -> &str {
     let mark = |c: char| !c.is_alphanumeric();
     let word = part.trim_matches(mark);
     let after = part.trim_start_matches(mark);
     if !word.contains('@') || after[word.len()..].contains('_') {
-        return word;
+        let site = word.strip_prefix("www.").filter(|site| dotted(site));
+        return site.unwrap_or(word);
     }
     let start = part.len() - after.len();
     let before = part[..start].trim_end_matches('_');
@@ -173,20 +177,24 @@ fn bare(part: &str) -> &str {
 
 /// A dot between two letters or digits, at least one of them a letter.
 fn dotted(part: &str) -> bool {
-    part.as_bytes().windows(3).any(|window| {
-        window[1] == b'.'
-            && window[0].is_ascii_alphanumeric()
-            && window[2].is_ascii_alphanumeric()
-            && (window[0].is_ascii_alphabetic() || window[2].is_ascii_alphabetic())
+    part.match_indices('.').any(|(dot, _)| {
+        let before = part[..dot].chars().next_back();
+        let sides = before.zip(part[dot + 1..].chars().next());
+        sides.is_some_and(|(left, right)| {
+            left.is_alphanumeric()
+                && right.is_alphanumeric()
+                && (left.is_alphabetic() || right.is_alphabetic())
+        })
     })
 }
 
 /// `e.g`, `i.e` or `p.m`, after the last dot is gone.
 fn abbreviation(part: &str) -> bool {
-    part.contains('.')
-        && part
-            .split('.')
-            .all(|piece| piece.len() == 1 && piece.as_bytes()[0].is_ascii_alphabetic())
+    let letter = |piece: &str| {
+        let mut chars = piece.chars();
+        chars.next().is_some_and(char::is_alphabetic) && chars.next().is_none()
+    };
+    part.contains('.') && part.split('.').all(letter)
 }
 
 /// The places of a mail that can hold a name, in lower case. The header fields hold plain
@@ -212,11 +220,45 @@ fn texts(input: &CanonicalInput) -> Vec<String> {
         .collect()
 }
 
+/// Where the host of an address or a domain begins.
+fn host(name: &str) -> usize {
+    name.rfind('@').map_or(0, |at| at + 1)
+}
+
+/// `b.example` of `b.example-related`: the last label of a domain holds no hyphen.
+fn without_tied_word(name: &str) -> Option<&str> {
+    let label = host(name) + name[host(name)..].rfind('.')? + 1;
+    let end = label + name[label..].find(|c: char| !c.is_alphanumeric())?;
+    let tied = name[end..].starts_with(['-', '_']);
+    tied.then(|| &name[..end])
+}
+
+/// Rail keeps the addresses of a mail with the ASCII form of a domain that has other letters.
+fn in_header(name: &str) -> Option<String> {
+    let (person, host) = name.split_at(host(name));
+    if host.is_ascii() {
+        return None;
+    }
+    Some(format!("{person}{}", normalize_domain(host).ok()?))
+}
+
 impl Name {
+    fn of(text: &str, kind: Kind) -> Self {
+        let mut forms = vec![text.to_owned()];
+        if kind != Kind::Number {
+            forms.extend(without_tied_word(text).map(str::to_owned));
+            let in_headers: Vec<_> = forms.iter().filter_map(|form| in_header(form)).collect();
+            forms.extend(in_headers);
+        }
+        Self { forms, kind }
+    }
+
     /// A part of a longer address, domain or number is another name.
     fn stands_in(&self, text: &str) -> bool {
-        text.match_indices(&self.text).any(|(start, found)| {
-            self.kind.begins(&text[..start]) && self.kind.ends(&text[start + found.len()..])
+        self.forms.iter().any(|form| {
+            text.match_indices(form).any(|(start, found)| {
+                self.kind.begins(&text[..start]) && self.kind.ends(&text[start + found.len()..])
+            })
         })
     }
 }
@@ -234,19 +276,20 @@ impl Kind {
         }
     }
 
+    /// A mark before the name hides it only when more of a longer name stands before the mark.
     fn begins(self, before: &str) -> bool {
-        let mut before = before.chars().rev();
-        let Some(last) = before.next() else {
-            return true;
-        };
-        !last.is_alphanumeric()
-            && match self {
-                Self::Address => !matches!(last, '.' | '_' | '-' | '+'),
-                Self::Dotted => !matches!(last, '_' | '-'),
-                Self::Number => {
-                    !matches!(last, '.' | ',') || !before.next().is_some_and(char::is_numeric)
+        let before = match self {
+            Self::Address => before.trim_end_matches(['.', '_', '-', '+']),
+            Self::Dotted => before.trim_end_matches(['_', '-']),
+            Self::Number => {
+                let number = before.strip_suffix(['.', ',']);
+                if number.is_some_and(|number| number.ends_with(char::is_numeric)) {
+                    return false;
                 }
+                before
             }
+        };
+        !before.ends_with(char::is_alphanumeric)
     }
 
     fn ends(self, after: &str) -> bool {

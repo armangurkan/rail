@@ -12,6 +12,8 @@ use crate::splits::{
 };
 use uuid::Uuid;
 
+mod spelling;
+
 const OWNER: &str = "reader@example.test";
 const NOTICE: (&str, &str) = (
     "Kiln report",
