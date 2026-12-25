@@ -35,6 +35,8 @@ pub(super) struct Lesson {
 
 /// What the mail of a choice said when the job read it.
 pub(super) struct Note {
+    /// The mail was read for what teaches today: for the saved example, or for the choice.
+    pub own: bool,
     /// The revision of the choice; 0 for a saved example without a standing choice.
     pub revision: i64,
     /// The revision of the mail.
@@ -62,6 +64,7 @@ pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
 /// `CROSS JOIN` makes SQLite start at the choices. By itself it starts at all conversations.
 pub(super) fn list() -> String {
     let consent = consent::current_sql("a");
+    let own = personal::OWN_NOTE;
     format!(
         "WITH pairs(thread_id,split_id) AS (
             SELECT thread_id,split_id FROM split_rules
@@ -72,7 +75,7 @@ pub(super) fn list() -> String {
             CASE r.decision WHEN 'include' THEN 1 WHEN 'exclude' THEN -1 END,
             r.revision,r.updated_at,
             e.decision,e.fact IS 'choice',e.features IS n.features,
-            n.rule_revision,n.input_revision,n.question_hash,n.reason,n.names,n.features
+            n.rule_revision,n.input_revision,n.question_hash,n.reason,n.names,n.features,{own}
          FROM pairs p
          CROSS JOIN threads t ON t.id=p.thread_id
          JOIN split_thread_state s ON s.thread_id=p.thread_id
@@ -110,6 +113,7 @@ fn entry(row: &Row<'_>) -> StoreResult<Entry> {
         },
         note: match row.get(10)? {
             Some(revision) => Some(Note {
+                own: row.get(16)?,
                 revision,
                 input: row.get(11)?,
                 question: row.get(12)?,

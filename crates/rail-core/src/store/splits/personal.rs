@@ -40,6 +40,19 @@ pub(super) const FIRST_TO_LEAVE: &str =
     "SELECT coalesce(min(CASE WHEN fact='choice' THEN ordinal END),min(ordinal))
      FROM split_personal_examples";
 
+/// Note `n` was read for what teaches today: for the saved example `e`, or for the choice.
+pub(super) const OWN_NOTE: &str =
+    "n.example IS CASE WHEN e.fact IS NOT 'choice' THEN e.ordinal END";
+
+/// The names that lesson `e` brings into a comparison for the question with this hash, from its
+/// note `n`. NULL: nobody has read them.
+pub(super) fn noted_names(hash: &str) -> String {
+    format!(
+        "CASE WHEN n.features IS NOT NULL AND n.question_hash={hash} AND {OWN_NOTE}
+            THEN n.names END"
+    )
+}
+
 /// The examples that the user saved with one conversation. The `+` keeps SQLite from walking every
 /// lesson of the account.
 pub(super) const LESSONS: &str = "SELECT split_id,decision FROM split_personal_examples
@@ -125,7 +138,8 @@ pub(super) fn remember(
                 "UPDATE split_personal_examples SET fact=NULL WHERE ordinal=?1 AND fact='choice'",
                 [ordinal],
             )?;
-            return Ok(());
+            // The words are the same, but the mail of today can have other names.
+            return drop_note(conn, thread, &split);
         }
         gone = withdraw(conn, ordinal)?;
     }
@@ -156,6 +170,13 @@ fn mark_forgotten(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreRe
         thread.account_id,
         FORGOTTEN
     ])?;
+    Ok(())
+}
+
+/// Without its note the job reads the mail again for what stands then.
+pub(super) fn drop_note(conn: &Connection, thread: i64, split: &str) -> StoreResult<()> {
+    conn.prepare_cached("DELETE FROM split_choice_notes WHERE thread_id=?1 AND split_id=?2")?
+        .execute(params![thread, split])?;
     Ok(())
 }
 
@@ -341,11 +362,8 @@ pub(super) fn restore(
     if let Some(ordinal) = lesson_of(conn, thread, &key)? {
         gone.extend(withdraw(conn, ordinal)?);
     }
-    // The job reads the mail again for the choice that stands now. This also ends a Forget.
-    conn.execute(
-        "DELETE FROM split_choice_notes WHERE thread_id=?1 AND split_id=?2",
-        params![thread.thread_id, key],
-    )?;
+    // This also ends a Forget.
+    drop_note(conn, thread.thread_id, &key)?;
     let prior: Option<(i64, String, Vec<u8>, Option<String>)> = conn
         .query_row(
             "SELECT thread_id,split_id,fingerprint,fact FROM split_personal_undo WHERE token=?1",
@@ -589,14 +607,14 @@ fn classify_scope(
     hash: &str,
     (words, input): (&Features, &CanonicalInput),
 ) -> StoreResult<Option<(RuleDecision, i64)>> {
-    let mut statement = conn.prepare_cached(
-        "SELECT e.decision,e.features,e.ordinal,
-          CASE WHEN n.features IS NOT NULL AND n.question_hash=?4 THEN n.names END
+    let names = noted_names("?4");
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT e.decision,e.features,e.ordinal,{names}
         FROM split_personal_examples e
         LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
         WHERE e.account_id=?1 AND e.split_id=?2 AND e.thread_id<>?3 AND e.shown IS NULL
-        ORDER BY e.ordinal DESC LIMIT 128",
-    )?;
+        ORDER BY e.ordinal DESC LIMIT 128"
+    ))?;
     let mut records = statement.query(params![thread.account_id, split, thread.thread_id, hash])?;
     let mut lessons = Vec::new();
     let mut ordinals = Vec::new();

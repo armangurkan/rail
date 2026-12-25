@@ -183,6 +183,14 @@ impl Walk {
                 "e.fact='choice' AND n.features IS NOT e.features",
             ),
             ("a lesson with the switch off", "NOT ?1 AND e.fact='choice'"),
+            (
+                "a saved example without a note of its own",
+                "e.ordinal>0 AND e.fact IS NOT 'choice' AND n.example IS NOT e.ordinal",
+            ),
+            (
+                "a choice with the note of a saved example",
+                "(e.ordinal IS NULL OR e.fact='choice') AND n.example>0",
+            ),
         ];
         for (fault, condition) in faults {
             let sql = format!(

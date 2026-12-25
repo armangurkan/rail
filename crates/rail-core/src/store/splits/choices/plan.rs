@@ -305,9 +305,13 @@ impl Entry {
         self.choice.as_ref().map(|choice| (self.thread, choice.at))
     }
 
+    /// A saved example keeps what its mail said, whatever the person chooses later for this one
+    /// conversation. Each new choice reads the mail again.
     fn current_note(&self) -> Option<&super::entries::Note> {
         let revision = self.choice.as_ref().map_or(0, |choice| choice.revision);
-        self.note.as_ref().filter(|note| note.revision == revision)
+        let stands = |revision_read| self.is_saved_example() || revision_read == revision;
+        let note = self.note.as_ref()?;
+        (note.own && stands(note.revision)).then_some(note)
     }
 
     fn is_forgotten(&self) -> bool {

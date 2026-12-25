@@ -113,7 +113,7 @@ fn teach_turns_the_lesson_of_a_choice_into_a_saved_example() {
     let taught = save(&mut db, &config, 1, Include, true, false);
     assert_eq!(lessons(&db), [(1, 1, None)]);
     assert_eq!(number(&db, clock), before, "no other mail is looked at");
-    assert_eq!(note(&db, 1), Some((1, None, true)), "the note stays");
+    assert_eq!(note(&db, 1), None, "the job reads the mail for the example");
     assert_no_copy(&db);
     undo(&mut db, &taught);
     assert_eq!(lessons(&db), []);

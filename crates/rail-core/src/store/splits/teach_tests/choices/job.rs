@@ -269,10 +269,10 @@ fn an_upgrade_with_saved_examples_only_reviews_the_inbox() {
         assert_eq!(waiting(&db), 1, "{question}");
         review(&mut db);
         assert_eq!(teach_choices(&mut db, &config), 0);
-        // The same choice again gives the note another revision.
+        // A plain choice about this conversation says nothing new about similar mail.
         choose(&mut db, &config, 1, Include);
-        assert_ne!(teach_choices(&mut db, &config), 0);
-        assert_eq!(waiting(&db), 0, "the names are the same: {question}");
+        assert_eq!(teach_choices(&mut db, &config), 0);
+        assert_eq!(waiting(&db), 0, "{question}");
     }
 }
 

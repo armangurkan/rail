@@ -23,6 +23,21 @@ fn a_move_teaches_the_source_and_the_destination() {
     assert_eq!(lessons(&db, &config), taught);
 }
 
+/// Each split has its own note about the mail: for its saved example, or for its choice.
+#[test]
+fn a_conversation_teaches_one_split_beside_its_saved_example_for_another() {
+    let (mut db, config) = readable();
+    save(&mut db, &config, 1, Include, true, false);
+    teach_choices(&mut db, &config);
+    let change = SplitRouteRequest {
+        source_split_id: None,
+        ..request(&db, &config, &[1])
+    };
+    file(&mut db, &change);
+    teach_choices(&mut db, &config);
+    assert_eq!(lessons(&db, &config), [(1, 0, 1, false), (1, 1, 1, true)]);
+}
+
 #[test]
 fn adding_and_removing_teach() {
     for (source, destination, taught) in [

@@ -73,6 +73,7 @@ fn chosen(thread: i64, split: &str, decision: RuleDecision) -> Entry {
 /// The job has read the mail.
 fn read(mut entry: Entry) -> Entry {
     entry.note = Some(Note {
+        own: true,
         revision: entry.choice.as_ref().map_or(0, |choice| choice.revision),
         input: entry.dirty,
         question: HASH.into(),
@@ -358,6 +359,29 @@ fn saved_examples_keep_their_places_in_a_full_window() {
     let elsewhere = examples(512, "no question to compare");
     let entries: Vec<_> = newer(1).chain(elsewhere).collect();
     assert_eq!(lessons_that_leave(&entries), [0], "the account is full");
+}
+
+/// Another choice about this one conversation says nothing about similar mail.
+#[test]
+fn a_saved_example_is_not_read_again_for_another_choice() {
+    let example = |decision| read(saved(chosen(1, KILN, decision), Include));
+    for decision in [Include, Exclude] {
+        let mut newer_choice = example(decision);
+        newer_choice.choice.as_mut().unwrap().revision = 7;
+        assert_eq!(step(&[newer_choice]), Step::Settled);
+    }
+    assert_eq!(step(&[without_choice(example(Include))]), Step::Settled);
+}
+
+#[test]
+fn a_note_counts_only_for_what_it_was_read_for() {
+    let older_example = read(saved(chosen(1, KILN, Include), Include));
+    let example_that_left = read(chosen(1, KILN, Include));
+    let forget_before_it = saved(reason(chosen(1, KILN, Include), "forgotten"), Include);
+    for mut entry in [older_example, example_that_left, forget_before_it] {
+        entry.note.as_mut().unwrap().own = false;
+        assert_eq!(step(&[entry]), Step::Read(vec![0]));
+    }
 }
 
 #[test]

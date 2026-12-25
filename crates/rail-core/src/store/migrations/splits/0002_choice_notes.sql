@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS split_choice_notes (
     -- Three bits for each name in the question: the place of the mail that holds it.
     names INTEGER NOT NULL DEFAULT 0,
     features BLOB CHECK (features IS NULL OR length(features) BETWEEN 1 AND 512),
+    -- The ordinal of the saved example that the mail was read for. NULL: read for the choice.
+    example INTEGER,
     PRIMARY KEY (thread_id, split_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS split_choice_notes_by_split ON split_choice_notes(split_id);

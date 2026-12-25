@@ -60,11 +60,10 @@ fn write_notes(conn: &Connection, notes: &[ReadNote]) -> StoreResult<()> {
             accounts.insert(item.thread.account_id);
         }
         conn.prepare_cached(
-            "INSERT INTO split_choice_notes(thread_id,split_id,rule_revision,input_revision,
-                question_hash,reason,names,features) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(thread_id,split_id) DO UPDATE SET rule_revision=excluded.rule_revision,
-                input_revision=excluded.input_revision,question_hash=excluded.question_hash,
-                reason=excluded.reason,names=excluded.names,features=excluded.features",
+            "INSERT OR REPLACE INTO split_choice_notes(thread_id,split_id,rule_revision,
+                input_revision,question_hash,reason,names,features,example)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,(SELECT ordinal FROM split_personal_examples
+                WHERE thread_id=?1 AND split_id=?2 AND fact IS NOT 'choice'))",
         )?
         .execute(params![
             item.thread.thread_id,
@@ -83,18 +82,20 @@ fn write_notes(conn: &Connection, notes: &[ReadNote]) -> StoreResult<()> {
     Ok(())
 }
 
-/// Each comparison with a lesson reads the names of its note, as long as the note is for this
-/// question. Other names need another look at the Inbox. No trigger asks for it, because the
-/// lesson itself stays the same.
+/// Each comparison with a lesson reads the names of its note. Other names need another look at the
+/// Inbox. No trigger asks for it, because the lesson itself stays the same.
 fn changes_a_lesson(conn: &Connection, note: &ReadNote) -> StoreResult<bool> {
     let (thread, split) = (note.item.thread.thread_id, &note.item.split);
+    // Without words nobody knows the names. That is not the same as a mail without the names.
+    let names = note.reading.features.as_ref().map(|_| note.reading.names);
+    let today = personal::noted_names("?3");
     Ok(conn
-        .prepare_cached(
-            "SELECT 1 FROM split_personal_examples e LEFT JOIN split_choice_notes n
-                ON n.thread_id=e.thread_id AND n.split_id=e.split_id AND n.question_hash=?3
-             WHERE e.thread_id=?1 AND e.split_id=?2 AND n.names IS NOT ?4",
-        )?
-        .exists(params![thread, split, note.question, note.reading.names])?)
+        .prepare_cached(&format!(
+            "SELECT 1 FROM split_personal_examples e
+             LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
+             WHERE e.thread_id=?1 AND e.split_id=?2 AND {today} IS NOT ?4"
+        ))?
+        .exists(params![thread, split, note.question, names])?)
 }
 
 fn write_lessons(conn: &Connection, changes: &[LessonChange]) -> StoreResult<()> {
@@ -162,11 +163,7 @@ fn change_note(conn: &Connection, item: &Item, change: NoteChange) -> StoreResul
     let reason = match change {
         NoteChange::Keep => return Ok(()),
         NoteChange::Delete => {
-            conn.prepare_cached(
-                "DELETE FROM split_choice_notes WHERE thread_id=?1 AND split_id=?2",
-            )?
-            .execute(params![item.thread.thread_id, item.split])?;
-            return Ok(());
+            return personal::drop_note(conn, item.thread.thread_id, &item.split);
         }
         NoteChange::SetAside => Some(SET_ASIDE),
         NoteChange::Teach => None,
