@@ -307,6 +307,7 @@ fn a_list_can_hold_domains_and_addresses() {
         "Kiln mail from d.example,b.example,sales@c.example",
         "Kiln mail from sales@c.example,b.example,d.example",
         "Kiln mail from sales@c.example,d.example,b.example",
+        "Kiln mail of b.example=new:https://c.example",
     ] {
         assert!(names_both(asked), "{asked}");
     }
@@ -326,6 +327,15 @@ fn an_article_before_an_address_does_not_hide_it() {
     let asked = "Kiln mail from d'anna@b.example-related people";
     assert_eq!(seen(asked, "d'anna@b.example"), 1, "it can be the address");
     assert_eq!(seen(asked, "anna@b.example"), 1);
+    for (asked, person) in [
+        ("Kiln mail from sean.o'brien@b.example", "sean.o'brien"),
+        ("Kiln mail from sean.d'anna@b.example", "sean.d'anna"),
+    ] {
+        assert_eq!(seen(asked, &format!("{person}@b.example")), 1, "{asked}");
+        for other in ["brien", "o'brien", "anna", "d'anna"] {
+            assert_eq!(seen(asked, &format!("{other}@b.example")), 0, "{asked}");
+        }
+    }
 }
 
 #[test]
@@ -519,6 +529,8 @@ fn the_sign_of_a_footnote_does_not_hide_a_name() {
     for sign in "⁰¹²³⁴⁵⁶⁷⁸⁹".chars() {
         for (asked, text) in [
             ("Kiln order 4412", format!("Order 4412{sign} left.")),
+            ("Kiln order 4412", format!("It is order 4412.{sign}")),
+            ("Kiln order 4412", format!("Orders 4410{sign},4412 left.")),
             ("Mail about b.example", format!("See b.example{sign}.")),
             ("Mail about b.example", format!("{sign}b.example pays.")),
             (
@@ -574,11 +586,16 @@ fn a_scheme_is_no_word_of_the_question() {
         "sales@c.example<mailto:sales@c.example>",
         "https://c.example/@kiln",
         "@kiln,https://c.example",
+        "https://,sales@c.example",
+        "git+https://c.example",
+        "kiln=ask:https://c.example",
     ] {
         let asked = format!("Is this an active operational incident from {sender}");
         assert!(follows(&asked, &taught, &new), "{sender}");
     }
     for sender in [
+        "bowls:https://c.example",
+        "bowls:https://c.example,sales@c.example",
         "bowls,https://c.example/@kiln",
         "bowls,https://c.example,sales@c.example",
         "sales@c.example,bowls,https://c.example",

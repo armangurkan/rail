@@ -190,10 +190,16 @@ fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
     Ok(word.split(['/', ';']).flat_map(label_apart).collect())
 }
 
-/// The links of a word, each without its scheme.
+/// The links of a word, each without its scheme, and the words that stand directly before one:
+/// `orders:https://b.example`.
 fn sites(word: &str) -> impl Iterator<Item = &str> {
     let links = word.split(mark_except("._-/~:?#&=%+!$*"));
-    links.map(|link| link.find("://").map_or(link, |at| &link[at + 3..]))
+    links.flat_map(|link| {
+        let (before, site) = link.split_once("://").unwrap_or(("", link));
+        let words = before.rsplit_once(mark_except("._-+"));
+        let words = words.map_or("", |(words, _scheme)| words);
+        words.split(mark_except("._-+")).chain([site])
+    })
 }
 
 fn mark_except(part_of_a_name: &'static str) -> impl Fn(char) -> bool {
@@ -340,11 +346,13 @@ fn host(name: &str) -> usize {
     name.rfind('@').map_or(0, |at| at + 1)
 }
 
-/// The end of the article in `d'anna@b.example`. The `o'` of `o'brien@b.example` is none.
+/// The end of the article in `d'anna@b.example`. The `o'` of `o'brien@b.example` is none, and
+/// `sean.d'anna@b.example` begins with a name.
 fn article(name: &str) -> usize {
-    let mut marks = name.match_indices('\'');
-    let last = marks.rfind(|&(at, _)| name[..at].rsplit('\'').next() != Some("o"));
-    last.map_or(0, |(at, _)| at + 1)
+    match name.split_once('\'') {
+        Some((word, _)) if word != "o" && word.chars().all(letter) => word.len() + 1,
+        _ => 0,
+    }
 }
 
 /// The end of `b.example` in `b.example-related`. The last label of a domain holds no hyphen,
@@ -452,7 +460,7 @@ impl Kind {
             Self::Dotted => before.trim_end_matches(['_', '-']),
             Self::Number => {
                 let number = before.strip_suffix(['.', ',']);
-                if number.is_some_and(|number| number.ends_with(char::is_numeric)) {
+                if number.is_some_and(|number| number.ends_with(digit)) {
                     return false;
                 }
                 before
@@ -472,7 +480,7 @@ impl Kind {
             Self::Address | Self::Dotted => {
                 matches!(beside, '.' | '-') && next.is_some_and(|next| continues(next, edge))
             }
-            Self::Number => matches!(beside, '.' | ',') && next.is_some_and(char::is_numeric),
+            Self::Number => matches!(beside, '.' | ',') && next.is_some_and(digit),
         };
         !longer && !continues(beside, edge)
     }
@@ -485,6 +493,15 @@ fn last_letter(text: &str) -> Option<char> {
 
 /// Whether a character beside the edge of a name belongs to the same word.
 fn continues(beside: char, edge: char) -> bool {
-    let footnote = matches!(beside, '¹' | '²' | '³' | '⁰' | '⁴'..='⁹');
-    letter(beside) && !footnote && !parted(beside, edge)
+    letter(beside) && !footnote(beside) && !parted(beside, edge)
+}
+
+/// Whether a character goes on with a number after a full stop or a comma: `4412.50`.
+fn digit(c: char) -> bool {
+    c.is_numeric() && !footnote(c)
+}
+
+/// The sign of a footnote ends the word before it.
+fn footnote(c: char) -> bool {
+    matches!(c, '¹' | '²' | '³' | '⁰' | '⁴'..='⁹')
 }
