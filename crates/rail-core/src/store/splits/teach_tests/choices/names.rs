@@ -21,7 +21,7 @@ fn taught() -> (Connection, SplitSnapshot) {
 }
 
 /// The mail of `similar_mail`, from another sender.
-fn arrive_from(db: &mut Connection, id: i64, sender: &str) {
+pub(super) fn arrive_from(db: &mut Connection, id: i64, sender: &str) {
     seed(db, 1, id);
     contents(db, id, &format!("Pager alert 010{id}"), ALERT);
     let from = format!(r#"[{{"address":"{sender}"}}]"#);

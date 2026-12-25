@@ -2,6 +2,7 @@
 //! its sender would decide what the choice of the person teaches.
 
 use super::job::{ask, names};
+use super::names::arrive_from;
 use super::*;
 
 pub(super) const BILLING: &str =
@@ -79,14 +80,20 @@ fn a_text_that_loads_after_the_choice_teaches() {
     assert_eq!(lessons(&db, &config), [(1, 0, 1, true)]);
 }
 
-/// Nobody knows when the example was saved, so all of its mail counts.
+/// Without its choice nobody knows when the example was saved, so all of its mail counts.
 #[test]
 fn a_saved_example_without_a_choice_has_the_names_of_all_its_mail() {
-    let (mut db, mut config) = readable();
-    ask(&mut db, &mut config, "Incidents from sender@example.test");
-    save(&mut db, &config, 1, Include, true, false);
-    reset(&mut db, &config, 1);
-    teach_choices(&mut db, &config);
-    review(&mut db);
-    assert_eq!(inside(&db, &config, &[3]), [3]);
+    for (is_reset, follower) in [(false, 3), (true, 4)] {
+        let (mut db, mut config) = readable();
+        ask(&mut db, &mut config, "Incidents from other@example.test");
+        save(&mut db, &config, 1, Include, true, false);
+        if is_reset {
+            reset(&mut db, &config, 1);
+        }
+        later_reply(&mut db, ALERT);
+        arrive_from(&mut db, 4, "other@example.test");
+        teach_choices(&mut db, &config);
+        review(&mut db);
+        assert_eq!(inside(&db, &config, &[3, 4]), [follower]);
+    }
 }
