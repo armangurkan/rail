@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, TransactionBehavior};
 
-use super::super::{install_foundation_for_test, install_split_schema, uninstall_split_schema};
+use super::super::{
+    ensure_choice_notes, install_foundation_for_test, install_split_schema, uninstall_split_schema,
+};
 use crate::store::filter::Filter;
 use crate::store::splits::test_support::{dump, persisted_fixture};
 use crate::store::view::{AccountFilter, ListQuery, PageAt, Scope};
@@ -102,6 +104,18 @@ fn a_mail_store_without_splits_stays_without_the_table() {
     for _ in 0..2 {
         assert!(notes(Store::open(&path).unwrap().conn()).is_empty());
     }
+}
+
+/// Another process can remove split storage between the check of the open and the write.
+#[test]
+fn the_table_is_not_added_after_split_storage_is_gone() {
+    let mut conn = Store::open_in_memory().unwrap().into_connection();
+    install(&mut conn, install_split_schema);
+    install(&mut conn, uninstall_split_schema);
+    ensure_choice_notes(&mut conn).unwrap();
+    assert!(notes(&conn).is_empty());
+    install(&mut conn, install_split_schema);
+    assert_eq!(notes(&conn), NOTES);
 }
 
 #[test]

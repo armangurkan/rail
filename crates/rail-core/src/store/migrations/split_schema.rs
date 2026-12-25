@@ -129,7 +129,10 @@ pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(),
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(CHOICE_NOTES)?;
+    // Another process can have removed split storage since the check of the open.
+    if splits_installed(&tx)? {
+        tx.execute_batch(CHOICE_NOTES)?;
+    }
     Ok(tx.commit()?)
 }
 
