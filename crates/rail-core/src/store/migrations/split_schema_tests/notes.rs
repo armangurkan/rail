@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 use super::super::{
     ensure_choice_notes, install_foundation_for_test, install_split_schema, uninstall_split_schema,
@@ -10,7 +10,7 @@ use super::super::{
 use crate::store::filter::Filter;
 use crate::store::splits::test_support::{dump, persisted_fixture};
 use crate::store::view::{AccountFilter, ListQuery, PageAt, Scope};
-use crate::store::{Store, StoreError, splits::view};
+use crate::store::{BUSY_TIMEOUT, Store, StoreError, splits::view};
 
 const NOTES: [&str; 3] = [
     "split_choice_notes",
@@ -99,7 +99,7 @@ fn an_open_adds_an_index_that_is_missing_beside_the_table_of_notes() {
     }
 }
 
-/// The person's mail does not wait for a repair. Split sorting reports the damage when it starts.
+/// The person's mail does not wait for a repair. The next approval of split sorting reports it.
 #[test]
 fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
     let damages = [
@@ -128,6 +128,54 @@ fn a_damaged_split_schema_keeps_split_sorting_off_but_not_mail() {
             );
         }
     }
+}
+
+/// The counts of the sidebar are only a cache. The daemon's writer repairs them when it has time.
+#[test]
+fn a_store_opens_while_another_program_writes_although_its_counts_must_wait() {
+    let (_dir, path) = older_split_storage_with_counts();
+    drop(Store::open(&path).unwrap());
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("CREATE TABLE another (x); DROP TABLE another; BEGIN IMMEDIATE")
+        .unwrap();
+
+    let opened = Store::open(&path);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    let mut store = opened.unwrap();
+    let wait: i64 = store
+        .conn
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(u128::try_from(wait).unwrap(), BUSY_TIMEOUT.as_millis());
+    assert!(!counts_know_the_schema(&store.conn));
+    while store.count_projection_step().unwrap() {}
+    assert!(counts_know_the_schema(&store.conn));
+}
+
+/// Only another writer is a reason to leave the counts for later.
+#[test]
+fn a_restore_of_the_counts_reports_each_other_fault_of_the_store() {
+    let (_dir, path) = older_split_storage_with_counts();
+    let mut conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "query_only", "ON").unwrap();
+
+    let restored = view::count_projection::restore_on_open(&mut conn);
+
+    let error = restored.unwrap_err();
+    assert_eq!(error.sqlite_error_code(), Some(ErrorCode::ReadOnly));
+}
+
+/// Rail shows numbers from the cache only while it knows the present schema.
+fn counts_know_the_schema(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT cookie=(SELECT schema_version FROM pragma_schema_version)
+         FROM rail_count_v1_state",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 
 /// Rail writes a row for each conversation and split. Only a few of them hold a lesson, and the

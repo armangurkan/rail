@@ -119,7 +119,7 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
 /// Split storage of an earlier Rail has no table of notes and no index for what a lesson filed.
 /// The daemon adds them before it reads split state. `IF NOT EXISTS` in the script makes a second
 /// writer harmless. Without the column of that index the script would stop, and mail would not
-/// open. Such a damaged schema stays as it is; the start of split sorting reports the damage.
+/// open. Such a damaged schema stays as it is; the next approval of split sorting reports it.
 pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
     // With everything there, an open of the store must not wait for another writer.
     let complete: bool = conn.query_row(
@@ -150,8 +150,9 @@ fn can_hold_choice_notes(conn: &Connection) -> Result<bool, StoreError> {
     )?)
 }
 
-/// Whether every object of the installed split schema is there and has its shape. Only then can
-/// Rail build something over it that is not needed for mail, such as the cache of the counts.
+/// Whether every object of the installed split schema is there, and the tables and indexes have
+/// their shape. Only then can Rail build something over it that mail does not need, such as the
+/// cache of the counts.
 pub(in crate::store) fn split_schema_is_sound(conn: &Connection) -> Result<bool, StoreError> {
     match super::foundation::validate_product(conn) {
         Ok(()) => Ok(true),

@@ -19,7 +19,7 @@ mod reward_tests;
 use super::{CURRENT_INCLUDED, consented_sql};
 use crate::store::Store;
 pub(crate) use budget::budget_only_update;
-use rusqlite::{Connection, OptionalExtension, Result, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Result, TransactionBehavior};
 
 fn eligible(c: &Connection) -> Result<bool> {
     let consent = crate::store::splits::consent::current_sql("a");
@@ -353,13 +353,21 @@ fn restore(c: &Connection) -> Result<bool> {
     Ok(true)
 }
 
+/// An open does not wait for another writer because of this cache, and it does not fail because of
+/// one. The numbers stay out of use, and the daemon's writer restores them later.
 pub(crate) fn restore_on_open(c: &mut Connection) -> Result<()> {
     if !installed(c) || dormant(c) || (!disabled(c)? && !schema_changed(c)?) {
         return Ok(());
     }
     c.busy_timeout(std::time::Duration::ZERO)?;
     let result = (|| {
-        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = match c.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                tracing::debug!(%error, "optional count worker deferred");
+                return Ok(());
+            }
+            begun => begun?,
+        };
         if !installed(&tx) {
             return Ok(());
         }
