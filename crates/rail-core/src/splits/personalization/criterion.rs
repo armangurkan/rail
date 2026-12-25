@@ -45,7 +45,7 @@ impl Scope {
         if contains_unstored_value(criterion) {
             return None;
         }
-        Self::of((query, 0), &Question::of(criterion).ok()?, owner)
+        Self::of((query, 0), &Question::of_words(criterion)?, owner)
     }
 
     /// `None` for a blank question, or for an account address that is empty or too long.

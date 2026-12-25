@@ -494,6 +494,79 @@ fn a_number_keeps_its_comma_and_its_dot() {
 }
 
 #[test]
+fn a_slash_or_a_semicolon_divides_two_numbers() {
+    for asked in ["Kiln errors 500/502", "Kiln errors (500;502)"] {
+        let asked = question(asked);
+        let held = |text| asked.has_every_number(asked.seen_in(&telling(1, text)));
+        assert!(held("It says 500, then 502."));
+        assert!(held("It says 500/502."));
+        assert!(!held("It says 500."));
+    }
+}
+
+#[test]
+fn small_and_wide_digits_are_digits() {
+    let asked = question("Kiln rooms of 50m²");
+    let held = |text| asked.has_every_number(asked.seen_in(&telling(1, text)));
+    assert!(held("A room of 50m² is free."));
+    assert!(!held("A room is 50m long. The other one has 20m²."));
+    let asked = question("Kiln order 第４４１２号");
+    assert!(asked.has_every_number(asked.seen_in(&telling(1, "See ４４１２ for it."))));
+}
+
+/// Unicode gives the long vowel sign `ー` to no script of its own.
+#[test]
+fn a_word_of_another_script_stays_whole() {
+    let report = |id, word: &str| {
+        let body = format!("{} The {word} is down.", OUTAGE.1);
+        about(id, "sales@c.example", (OUTAGE.0, &body))
+    };
+    let asked = "Active operational incidents with サーバー";
+    let (taught, new) = (report(1, "サーバー"), report(2, "サーバー"));
+    assert!(follows(asked, &taught, &new));
+    assert!(!follows(asked, &taught, &report(2, "バーサー")));
+}
+
+#[test]
+fn an_address_inside_a_link_is_a_name_beside_the_site() {
+    assert!(names_both("https://c.example/?from=studio@b.example"));
+    assert!(names_both(
+        "https://c.example/list?to=studio@b.example&all=1"
+    ));
+}
+
+/// Links in a message carry `mailto:` or `https://` before an address.
+#[test]
+fn a_scheme_is_no_word_of_the_question() {
+    let plan = |id, text: (&str, &str)| {
+        let body = format!("{} Ask the kiln at c.example.", text.1);
+        about(id, "sales@c.example", (text.0, &body))
+    };
+    let (taught, new) = (plan(1, OUTAGE), plan(2, OTHER_OUTAGE));
+    for sender in [
+        "sales@c.example",
+        "mailto:sales@c.example",
+        "sales@c.example<mailto:sales@c.example>",
+        "https://c.example/@kiln",
+        "@kiln,https://c.example",
+    ] {
+        let asked = format!("Is this an active operational incident from {sender}");
+        assert!(follows(&asked, &taught, &new), "{sender}");
+    }
+    for sender in [
+        "bowls,https://c.example/@kiln",
+        "bowls,https://c.example,sales@c.example",
+        "sales@c.example,bowls,https://c.example",
+    ] {
+        let asked = format!("Is this an active operational incident from {sender}");
+        assert!(
+            !follows(&asked, &taught, &new),
+            "no mail holds a bowl: {sender}"
+        );
+    }
+}
+
+#[test]
 fn a_dot_beside_another_mark_ties_no_words() {
     for asked in ["C/.net", "St.-Martin", "Fri./Sat.", "kiln-.glaze"] {
         assert!(!question(asked).has_names(), "{asked}");

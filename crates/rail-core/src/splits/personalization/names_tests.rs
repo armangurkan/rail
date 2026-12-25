@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 mod places;
 mod spelling;
+mod words;
 
 const OWNER: &str = "reader@example.test";
 const NOTICE: (&str, &str) = (

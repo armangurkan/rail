@@ -85,6 +85,22 @@ impl Question {
         })
     }
 
+    /// The question for a comparison that does not read names. For it each part of a name is a
+    /// word. `None` for a question with more bytes or words than Rail compares.
+    pub(super) fn of_words(question: &str) -> Option<Self> {
+        if question.len() > MAX_QUESTION_BYTES {
+            return None;
+        }
+        let question = question.to_lowercase();
+        let mut words: Vec<_> = question.split(|c: char| !c.is_alphanumeric()).collect();
+        words.retain(|word| !word.is_empty());
+        Some(Self {
+            names: Vec::new(),
+            subjects: Subjects::of(&words)?,
+            blank: question.trim().is_empty(),
+        })
+    }
+
     /// Whether the question holds an address, a domain or a number. Two mails that such a
     /// question compares must agree in them.
     #[must_use]
@@ -162,9 +178,7 @@ fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
         return Ok(addresses(word));
     }
     if word.contains("://") {
-        let site = |link: &str| link.find("://").map_or(0, |at| at + 3);
-        let links = word.split(mark_except("._-/~:?#&=%+!$*"));
-        return Ok(links.map(|link| &link[site(link)..]).collect());
+        return Ok(sites(word).collect());
     }
     if word.contains(sign_of_an_amount) {
         return Err(QuestionProblem::Amount);
@@ -173,7 +187,13 @@ fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
         let names = word.split(mark_except("._-/")).flat_map(links);
         return Ok(names.flat_map(label_apart).collect());
     }
-    Ok(label_apart(word))
+    Ok(word.split(['/', ';']).flat_map(label_apart).collect())
+}
+
+/// The links of a word, each without its scheme.
+fn sites(word: &str) -> impl Iterator<Item = &str> {
+    let links = word.split(mark_except("._-/~:?#&=%+!$*"));
+    links.map(|link| link.find("://").map_or(link, |at| &link[at + 3..]))
 }
 
 fn mark_except(part_of_a_name: &'static str) -> impl Fn(char) -> bool {
@@ -203,14 +223,18 @@ fn addresses(mut word: &str) -> Vec<&str> {
         let host = word[at + 1..].split(mark_except("._-")).next();
         let start = at - person.map_or(0, str::len);
         let end = at + 1 + host.map_or(0, str::len);
-        let text = word[..start].split(mark_except("._-+"));
-        found.extend(text.flat_map(label_apart));
+        found.extend(beside(word[..start].trim_end_matches("mailto:")));
         found.push(&word[start..end]);
         word = &word[end..];
     }
-    let text = word.split(mark_except("._-+"));
-    found.extend(text.flat_map(label_apart));
+    found.extend(beside(word));
     found
+}
+
+/// The parts of a text that stands beside an address.
+fn beside(text: &str) -> impl Iterator<Item = &str> {
+    let parts = sites(text).flat_map(|site| site.split(mark_except("._-+")));
+    parts.flat_map(label_apart)
 }
 
 /// `b.example/orders` is one link. `orders/b.example` and `b.example/c.example` are lists.
@@ -273,9 +297,14 @@ fn sign(c: char) -> bool {
     GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
-/// Whether the script changes between two letters. Digits count as Latin.
+/// Whether the script changes between two letters. The digits that all scripts share count as
+/// Latin, also the small ones of `m²` and the wide ones of Chinese text.
 fn parted(left: char, right: char) -> bool {
-    let latin = |c: char| c.is_ascii() || CodePointMapData::<Script>::new().get(c) == Script::Latin;
+    let latin = |c: char| match CodePointMapData::<Script>::new().get(c) {
+        Script::Latin => true,
+        Script::Common => c.is_numeric(),
+        _ => false,
+    };
     left.is_alphanumeric() && right.is_alphanumeric() && latin(left) != latin(right)
 }
 
