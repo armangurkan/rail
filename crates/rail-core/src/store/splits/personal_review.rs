@@ -168,7 +168,15 @@ pub(super) fn apply_page(tx: &Transaction<'_>, page: &PersonalReviewPage) -> Sto
     })
 }
 
-/// Moves with every lesson that is saved or removed.
+/// Say that a lesson now speaks for other mail. A vote that was compared with the lessons before
+/// that is computed again.
+pub(super) fn move_lesson_clock(conn: &Connection) -> StoreResult<()> {
+    conn.prepare_cached("UPDATE split_personal_clock SET revision=revision+1 WHERE id=1")?
+        .execute([])?;
+    Ok(())
+}
+
+/// Moves with every lesson that is saved or removed, and when a saved example gets its names.
 pub(crate) fn lesson_clock(conn: &Connection) -> StoreResult<i64> {
     Ok(conn
         .prepare_cached("SELECT revision FROM split_personal_clock WHERE id=1")?

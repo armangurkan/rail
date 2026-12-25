@@ -77,6 +77,7 @@ fn write_notes(conn: &Connection, notes: &[ReadNote]) -> StoreResult<()> {
         ])?;
     }
     for account in accounts {
+        personal_review::move_lesson_clock(conn)?;
         personal_review::request(conn, account)?;
     }
     Ok(())

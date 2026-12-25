@@ -714,7 +714,11 @@ pub(super) fn voted_with_a_lesson() -> (Connection, SplitSnapshot, PreparedInput
     assert!(write(&mut db, |tx| prepare(tx, &input)));
     review(&mut db);
     assert_eq!(third(&db, &config), (ResolutionSource::Personal, false));
-    assert_eq!(recorded_vote(&db), Some(1), "a vote wins over a lesson");
+    assert_eq!(
+        recorded_vote(&db),
+        Some(1),
+        "a vote takes the record of a lesson that agrees"
+    );
     (db, config, input)
 }
 

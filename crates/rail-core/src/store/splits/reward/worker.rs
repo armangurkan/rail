@@ -302,6 +302,8 @@ fn vote_is_current(tx: &Transaction<'_>, thread: &ThreadRef, vote: &Vote) -> Sto
 pub struct Point {
     id: i64,
     nonce: Vec<u8>,
+    /// The state of the lessons that the votes were compared with.
+    lessons: i64,
     scores: Option<Scores>,
 }
 
@@ -322,11 +324,21 @@ pub(crate) fn pending_point(conn: &Connection) -> StoreResult<Option<Point>> {
         } else {
             None
         };
-        Ok(Some(Point { id, nonce, scores }))
+        Ok(Some(Point {
+            id,
+            nonce,
+            lessons: personal_review::lesson_clock(conn)?,
+            scores,
+        }))
     })
 }
 
+/// `false`: the mail or a lesson changed meanwhile. The point stays, and the worker computes it
+/// again.
 pub(crate) fn apply_point(tx: &Transaction<'_>, point: &Point) -> StoreResult<bool> {
+    if personal_review::lesson_clock(tx)? != point.lessons {
+        return Ok(false);
+    }
     if tx
         .prepare_cached(
             "DELETE FROM split_reward_recheck WHERE thread_id=?1 AND nonce=?2

@@ -287,3 +287,57 @@ fn the_suggestion_keeps_the_opinion_of_the_model() {
     assert_eq!(shown.action, SplitTeachAction::Include);
     assert_eq!(shown.source, SplitTeachProposalSource::Learned);
 }
+
+/// The person saves a lesson while the worker computes the vote for one new mail.
+#[test]
+fn a_vote_from_before_a_lesson_is_computed_again() {
+    let (mut db, config) = answered();
+    similar_mail(&mut db, 4);
+    let old = reward::pending_point(&db).unwrap().unwrap();
+    similar_mail(&mut db, 10);
+    save(&mut db, &config, 10, Exclude, true, false);
+    teach_choices(&mut db, &config);
+    review(&mut db);
+    let out = Some(ResolutionKind::Excluded);
+    assert_eq!(verdict(&db, &config, 4), out, "the lesson");
+    write(&mut db, |tx| reward::apply_point(tx, &old));
+    train_and_file(&mut db);
+    assert_eq!(verdict(&db, &config, 4), out, "the old vote");
+    assert!(!voted(&db, &config, 4));
+}
+
+/// The job writes down which names the mail of a saved example has. Until then the lesson is silent
+/// for a question with names.
+#[test]
+fn a_vote_from_before_the_names_of_a_lesson_is_computed_again() {
+    let (mut db, mut config) = readable();
+    ask(&mut db, &mut config, "Incidents from sender@example.test");
+    answer_in(&mut db, &config, 1, EARLY);
+    similar_mail(&mut db, 10);
+    settle(&mut db, &config);
+    save(&mut db, &config, 10, Exclude, true, false);
+    assert!(reward::pending_point(&db).unwrap().is_none());
+    similar_mail(&mut db, 4);
+    let old = reward::pending_point(&db).unwrap().unwrap();
+    teach_choices(&mut db, &config);
+    review(&mut db);
+    let out = Some(ResolutionKind::Excluded);
+    assert_eq!(verdict(&db, &config, 4), out, "the lesson");
+    write(&mut db, |tx| reward::apply_point(tx, &old));
+    train_and_file(&mut db);
+    assert_eq!(verdict(&db, &config, 4), out, "the old vote");
+    assert!(!voted(&db, &config, 4));
+}
+
+/// A lesson of another account asks for no look at this Inbox. The vote still comes.
+#[test]
+fn a_vote_is_not_lost_when_any_lesson_changes() {
+    let (mut db, config) = answered();
+    similar_mail(&mut db, 4);
+    let old = reward::pending_point(&db).unwrap().unwrap();
+    let clock = "UPDATE split_personal_clock SET revision=revision+1";
+    db.execute(clock, []).unwrap();
+    write(&mut db, |tx| reward::apply_point(tx, &old));
+    train_and_file(&mut db);
+    assert!(voted(&db, &config, 4));
+}
