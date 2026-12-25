@@ -11,6 +11,8 @@ use crate::splits::{RuleDecision, SplitDefinition, SplitScope, ThreadRef, hosted
 
 #[path = "split_key_question_tests.rs"]
 mod key_question;
+#[path = "split_learned_tests.rs"]
+mod learned;
 #[path = "split_overtaken_settings_tests.rs"]
 mod overtaken_settings;
 
@@ -103,8 +105,22 @@ impl Session {
         writer.hold_the_store().await
     }
 
+    /// The list can say that the splits are ready a moment before the worker takes over the
+    /// settings.
+    async fn wait_for_settings(&self) {
+        let runtime = &self.daemon.runtime;
+        tokio::time::timeout(LIMIT, async {
+            while !runtime.has_taken_over(&self.listed.revision).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the worker takes over the settings");
+    }
+
     /// Keep the split worker on one pass until the returned sender drops.
     async fn hold_the_worker(&self) -> tokio::sync::oneshot::Sender<()> {
+        self.wait_for_settings().await;
         let worker = self.daemon.runtime.actor().await;
         let (busy, go_on) = worker.pause_before_pass();
         worker.notify();

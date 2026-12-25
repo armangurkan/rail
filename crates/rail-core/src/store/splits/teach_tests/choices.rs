@@ -17,6 +17,7 @@ mod later_mail;
 mod left_out;
 mod names;
 mod paths;
+mod report;
 mod states;
 mod undo;
 mod votes;

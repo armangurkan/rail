@@ -32,7 +32,7 @@ pub(in crate::splits) async fn choose(
 }
 
 /// Rail has new text of these conversations.
-async fn changed(fixture: &Fixture, threads: Vec<i64>) {
+pub(in crate::splits) async fn changed(fixture: &Fixture, threads: Vec<i64>) {
     let reason = DirtyReason::Semantic;
     let command = SplitWrite::MarkDirty { threads, reason };
     fixture.writer.split_at(command, NOW).await.unwrap();
@@ -45,7 +45,7 @@ async fn wake(fixture: &Fixture, passes: usize) {
 }
 
 /// The lessons that come from choices: the conversation and the ordinal.
-fn lessons(fixture: &Fixture) -> Vec<(i64, i64)> {
+pub(in crate::splits) fn lessons(fixture: &Fixture) -> Vec<(i64, i64)> {
     fixture.read(|conn| {
         conn.prepare(
             "SELECT thread_id,ordinal FROM split_personal_examples

@@ -1,7 +1,8 @@
 //! The background job of the choices, in the order of one cycle.
 
-use super::{Actor, PendingWork, SplitWrite, repository};
+use super::{Actor, PendingWork, Reported, SplitWrite, repository};
 use crate::ops::OpError;
+use crate::ops::splits::SplitLearnedNotice;
 use crate::store::splits::{RuntimeState, SplitStoreError};
 use repository::choices::{ChoicePage, Stamp};
 use rusqlite::Connection;
@@ -27,10 +28,11 @@ pub(super) enum Choices {
 /// What the actor knows about the choices before it looks.
 #[derive(Clone, Copy)]
 pub(super) struct Known {
-    teach_similar: bool,
-    settled: Option<Stamp>,
+    pub teach_similar: bool,
+    pub settled: Option<Stamp>,
+    pub reported: Reported,
     /// The pages that this cycle can still write.
-    pages: usize,
+    pub pages: usize,
 }
 
 impl Known {
@@ -51,6 +53,16 @@ impl Known {
             Choices::Wait(Box::new(page))
         }))
     }
+
+    pub(super) fn report(
+        self,
+        conn: &Connection,
+        runtime: &RuntimeState,
+        learning: bool,
+    ) -> Result<Option<SplitLearnedNotice>, SplitStoreError> {
+        self.reported
+            .next(conn, runtime, self.teach_similar, learning)
+    }
 }
 
 impl Actor {
@@ -60,6 +72,7 @@ impl Actor {
         Some(Known {
             teach_similar: settings.teach_similar,
             settled: self.settled_choices,
+            reported: self.reported?,
             pages,
         })
     }
@@ -75,6 +88,7 @@ impl Actor {
             match work.choices {
                 Choices::Wait(page) => {
                     self.write(SplitWrite::TeachChoices { page }).await?;
+                    self.learned_something();
                     pages -= 1;
                     continue;
                 }

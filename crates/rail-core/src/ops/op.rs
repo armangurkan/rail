@@ -229,6 +229,7 @@ pub mod names {
     pub const SPLIT_CHANGED: &str = "split.changed";
     pub const SPLIT_STATUS: &str = "split.status";
     pub const SPLIT_TRAINING: &str = "split.training";
+    pub const SPLIT_LEARNED: &str = "split.learned";
 }
 
 /// One operation: its wire name and the types it takes and returns.

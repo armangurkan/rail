@@ -276,3 +276,57 @@ fn split_cleanup_warning_identifies_only_the_temporary_reference() {
     let response: SplitSetupCancelResponse = serde_json::from_value(sample.clone()).unwrap();
     assert_eq!(serde_json::to_value(response).unwrap(), sample);
 }
+
+#[test]
+fn split_choice_waits_for_nothing_while_the_switch_is_off() {
+    use SplitTeachingState::{
+        Amount, Disagrees, Filter, Forgotten, LongQuestion, NoText, Number, Off, Older, OwnMessage,
+        Pending, SavedExample, SetAside, Teaches, TooLong, TooShort, Trains,
+    };
+    let with = |state, teach_similar, saved_example| {
+        let teaching = SplitTeaching {
+            state,
+            followers: 3,
+        };
+        let shown = teaching.with_switch(teach_similar, saved_example);
+        assert_eq!(shown.followers, 3);
+        shown.state
+    };
+    for waits in [Pending, Older] {
+        assert_eq!(with(waits, false, false), Off);
+        assert_eq!(with(waits, false, true), waits, "a saved example");
+        assert_eq!(with(waits, true, false), waits);
+    }
+    for known in [
+        Teaches,
+        Trains,
+        Disagrees,
+        SetAside,
+        SavedExample,
+        Forgotten,
+        Off,
+        Filter,
+        NoText,
+        TooLong,
+        OwnMessage,
+        TooShort,
+        Number,
+        Amount,
+        LongQuestion,
+    ] {
+        assert_eq!(with(known, false, false), known);
+    }
+}
+
+#[test]
+fn split_learned_notice_names_the_range_and_the_effect() {
+    let done = json!({"since":4,"through":9,"effect":{"state":"teaches","followers":12},"teaches_similar":true});
+    let without = json!({"since":9,"through":9,"effect":null,"teaches_similar":false});
+    for sample in [done, without] {
+        let notice: SplitLearnedNotice = serde_json::from_value(sample.clone()).unwrap();
+        assert_eq!(serde_json::to_value(notice).unwrap(), sample);
+        let mut unknown = sample;
+        unknown["subject"] = json!("a subject");
+        assert!(serde_json::from_value::<SplitLearnedNotice>(unknown).is_err());
+    }
+}

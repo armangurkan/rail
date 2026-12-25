@@ -18,7 +18,7 @@ use crate::splits::{
 };
 
 mod teaching;
-pub use teaching::{SplitTeaching, SplitTeachingState};
+pub use teaching::{SplitLearnedNotice, SplitTeaching, SplitTeachingState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

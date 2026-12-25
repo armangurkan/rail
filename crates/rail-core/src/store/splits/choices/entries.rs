@@ -1,8 +1,8 @@
 //! What the job knows about one conversation in one split.
 
 use super::plan::{Owners, Questions};
-use crate::splits::RuleDecision;
 use crate::splits::personalization::{Question, noted_hash};
+use crate::splits::{RuleDecision, RulesRevision};
 use crate::store::splits::{consent, personal, types::StoreResult};
 use rusqlite::{Connection, Params, Row};
 
@@ -60,6 +60,15 @@ pub(super) fn chosen(conn: &Connection, thread: i64) -> StoreResult<Vec<Entry>> 
     read(conn, &list_for_one(), [thread])
 }
 
+/// The standing choices with a revision after `since`, up to `through`.
+pub(super) fn chosen_between(
+    conn: &Connection,
+    since: RulesRevision,
+    through: RulesRevision,
+) -> StoreResult<Vec<Entry>> {
+    read(conn, &list_between(), [since.0, through.0])
+}
+
 fn read(conn: &Connection, list: &str, params: impl Params) -> StoreResult<Vec<Entry>> {
     let mut statement = conn.prepare_cached(list)?;
     let mut rows = statement.query(params)?;
@@ -83,6 +92,12 @@ pub(super) fn list() -> String {
 
 pub(super) fn list_for_one() -> String {
     list_of(&format!("{STANDING_CHOICES} AND thread_id=?1"))
+}
+
+pub(super) fn list_between() -> String {
+    list_of(&format!(
+        "{STANDING_CHOICES} AND revision>?1 AND revision<=?2"
+    ))
 }
 
 /// `CROSS JOIN` makes SQLite start at the choices. By itself it starts at all conversations.

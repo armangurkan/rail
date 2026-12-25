@@ -6,7 +6,7 @@ async fn admit_selection<'a>(
     ctx: &Arc<DaemonContext>,
     revision: &ConfigRevision,
     threads: impl ExactSizeIterator<Item = &'a ThreadRef>,
-) -> Result<u64, OpError> {
+) -> Result<Admitted, OpError> {
     if !(2..=MAX_TEACH_BULK_THREADS).contains(&threads.len()) {
         return Err(OpError::invalid_input(format!(
             "select between 2 and {MAX_TEACH_BULK_THREADS} conversations"

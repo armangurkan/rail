@@ -24,6 +24,7 @@ use crate::store::Store;
 use crate::store::splits::{self as repository, DispatchPause, DispatchStatus, SplitWrite};
 use crate::sync::writer::WriterHandle;
 
+mod observer;
 mod repair;
 mod revoke;
 pub(super) use revoke::revoke_locked;
@@ -140,6 +141,15 @@ impl SplitRuntime {
     pub(super) async fn actor(&self) -> SplitService {
         let running = self.running.lock().await;
         running.as_ref().expect("the actor runs").service.clone()
+    }
+
+    /// True when the actor has taken over these settings. Until then a save waits for them.
+    #[cfg(test)]
+    pub(super) async fn has_taken_over(&self, revision: &ConfigRevision) -> bool {
+        let running = self.running.lock().await;
+        running
+            .as_ref()
+            .is_some_and(|active| active.ready && active.revision.as_ref() == Some(revision))
     }
 
     pub(super) fn control_epoch(&self) -> u64 {
@@ -482,35 +492,7 @@ impl SplitRuntime {
             }),
             self.clock.clone(),
         );
-        let mut commits = writer.subscribe_changes();
-        let mut status = service.subscribe_status();
-        let mut training = service.subscribe_training();
-        *lock(&self.training) = Some(training.clone());
-        self.publish_training();
-        let notify = service.clone();
-        let runtime = Arc::downgrade(self);
-        let db = ctx.paths.db_file();
-        let observer = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    result = training.changed() => {
-                        if result.is_err() { break; }
-                        let Some(runtime) = runtime.upgrade() else { break };
-                        runtime.publish_training();
-                        continue;
-                    }
-                    result = commits.changed() => {
-                        if result.is_err() { break; }
-                        notify.notify();
-                    }
-                    result = status.changed() => if result.is_err() { break; },
-                }
-                let Some(runtime) = runtime.upgrade() else {
-                    break;
-                };
-                runtime.publish(db.clone()).await;
-            }
-        });
+        let observer = self.observe(&writer, service.clone(), ctx.paths.db_file());
         Ok(Running {
             writer,
             service,

@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::{Epoch, Reply, TrainingProgress};
 use crate::auth::jev_key::JevApiKey;
 use crate::error::ErrorClass;
-use crate::ops::splits::{SplitPauseReason, SplitServiceStatus};
+use crate::ops::splits::{SplitLearnedNotice, SplitPauseReason, SplitServiceStatus};
 use crate::ops::{ErrorCode, OpError};
 use crate::splits::jev::{JevClient, JevError, JevErrorKind, JevTransport};
 use crate::splits::{
@@ -85,6 +85,7 @@ pub struct SplitService {
     pub(super) commands: mpsc::Sender<Command>,
     pub(super) status: watch::Receiver<SplitServiceStatus>,
     pub(super) training: watch::Receiver<TrainingProgress>,
+    pub(super) learned: broadcast::Sender<SplitLearnedNotice>,
     pub(super) epoch: Arc<Epoch>,
     pub(super) withdrawn: watch::Receiver<u64>,
     #[cfg(test)]
@@ -100,12 +101,14 @@ impl SplitService {
         commands: mpsc::Sender<Command>,
         status: watch::Receiver<SplitServiceStatus>,
         training: watch::Receiver<TrainingProgress>,
+        learned: broadcast::Sender<SplitLearnedNotice>,
         withdrawn: watch::Receiver<u64>,
     ) -> Self {
         Self {
             commands,
             status,
             training,
+            learned,
             epoch: Arc::new(Epoch::new()),
             withdrawn,
             #[cfg(test)]
@@ -119,6 +122,11 @@ impl SplitService {
 
     pub(crate) fn subscribe_training(&self) -> watch::Receiver<TrainingProgress> {
         self.training.clone()
+    }
+
+    /// Each report from now on, in order.
+    pub(crate) fn subscribe_learned(&self) -> broadcast::Receiver<SplitLearnedNotice> {
+        self.learned.subscribe()
     }
 
     #[cfg(test)]

@@ -7,13 +7,13 @@ use futures_util::stream::FuturesUnordered;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::jev::JevError;
 use super::{ClaimedEvaluation, SplitSnapshot, ValidatedBatch};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
-use crate::ops::splits::{SplitPauseReason, SplitServiceStatus};
+use crate::ops::splits::{SplitLearnedNotice, SplitPauseReason, SplitServiceStatus};
 use crate::store::splits::{
     self as repository, DispatchPause, DispatchStatus, ReconcileProgress, RuntimeState, SplitWrite,
     SplitWriteOutcome,
@@ -23,12 +23,14 @@ use crate::sync::writer::WriterHandle;
 mod choices;
 mod dispatch;
 mod gate;
+mod learned;
 #[path = "reward_worker.rs"]
 mod reward_worker;
 #[path = "service_support.rs"]
 mod support;
 use choices::{Choices, Known};
 use gate::Epoch;
+use learned::Reported;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
     Command, ReconcileStart, activation_pause, empty_status, read, stopped, superseded, unexpected,
@@ -39,6 +41,8 @@ pub use support::{
 
 const CONCURRENCY: usize = 2;
 const COMMANDS: usize = 32;
+/// Reports that wait while the daemon is busy.
+const REPORTS: usize = 32;
 const ACCOUNT_PAGE: usize = 100;
 type Reply<T> = oneshot::Sender<Result<T, OpError>>;
 type AttemptResult = (ClaimedEvaluation, Option<Result<ValidatedBatch, JevError>>);
@@ -54,8 +58,9 @@ pub fn spawn_service(
     let (training_tx, training) = watch::channel(TrainingProgress::default());
     let (reward_wake, reward_task) =
         reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), training_tx);
+    let (learned, _) = broadcast::channel(REPORTS);
     let (withdrawn, proof) = watch::channel(0);
-    let service = SplitService::new(commands, observer, training, proof);
+    let service = SplitService::new(commands, observer, training, learned.clone(), proof);
     let actor = Actor {
         db,
         writer,
@@ -82,6 +87,8 @@ pub fn spawn_service(
         cycle_requested: false,
         settled_lessons: None,
         settled_choices: None,
+        learned,
+        reported: None,
         #[cfg(test)]
         admission: service.admission.clone(),
         #[cfg(test)]
@@ -121,6 +128,21 @@ struct PendingWork {
     moved: Option<i64>,
     /// Choices that no training run has read yet.
     learning: bool,
+    /// What the windows do not know yet.
+    learned: Option<SplitLearnedNotice>,
+}
+
+impl PendingWork {
+    fn none(state: DispatchStatus, choices: Choices) -> Self {
+        Self {
+            state,
+            choices,
+            personal: None,
+            moved: None,
+            learning: false,
+            learned: None,
+        }
+    }
 }
 
 /// Read the pending work. `None` before the first index: there is no work then, and nothing
@@ -146,20 +168,24 @@ async fn pending_work(
         if !on || matches!(choices, Choices::Wait(_) | Choices::Later) {
             let last = matches!(choices, Choices::Later);
             return Ok(Some(PendingWork {
-                state,
-                choices,
-                personal: None,
-                moved: None,
                 learning: last && repository::reward::has_work(conn)?,
+                ..PendingWork::none(state, choices)
             }));
         }
         let lessons = repository::personal_review::lesson_clock(conn)?;
+        let personal = repository::personal_review::next_page(conn, state.runtime.generation)?;
+        let learning = repository::reward::has_work(conn)?;
+        let learned = match known {
+            Some(known) if personal.is_none() => known.report(conn, &state.runtime, learning)?,
+            _ => None,
+        };
         Ok(Some(PendingWork {
-            personal: repository::personal_review::next_page(conn, state.runtime.generation)?,
-            moved: (settled != Some(lessons)).then_some(lessons),
-            learning: repository::reward::has_work(conn)?,
-            choices,
             state,
+            choices,
+            personal,
+            moved: (settled != Some(lessons)).then_some(lessons),
+            learning,
+            learned,
         }))
     })
     .await
@@ -196,6 +222,9 @@ struct Actor {
     settled_lessons: Option<i64>,
     /// The state in which each choice had its lesson.
     settled_choices: Option<repository::choices::Stamp>,
+    learned: broadcast::Sender<SplitLearnedNotice>,
+    /// What the windows know. `None` before the first settings.
+    reported: Option<Reported>,
     #[cfg(test)]
     admission: Arc<support::AdmissionLatch>,
     #[cfg(test)]
@@ -417,6 +446,7 @@ impl Actor {
         self.snapshot = Some(rebuild.snapshot);
         self.key = rebuild.key;
         self.permit_epoch = rebuild.automatic.then_some(rebuild.epoch);
+        self.begin_reports(&runtime);
         let result = self.cycle().await;
         if let Err(error) = &result {
             self.storage_failed(error);
@@ -508,6 +538,7 @@ impl Actor {
             personal,
             moved,
             learning,
+            learned,
             ..
         }) = self.teach_choices(now).await?
         else {
@@ -516,11 +547,15 @@ impl Actor {
         if learning {
             let _ = self.reward_wake.try_send(());
         }
+        if let Some(notice) = learned {
+            self.report(notice);
+        }
         if let Some(page) = personal {
             self.write(SplitWrite::ApplyPersonalReview {
                 page: Box::new(page),
             })
             .await?;
+            self.learned_something();
             self.cycle_requested = true;
         }
         if let Some(lessons) = moved {

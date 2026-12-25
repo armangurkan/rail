@@ -370,18 +370,30 @@ async fn lock_teach<'a>(
     Ok((edit, ctx.splits.teach_permit(revision).await?))
 }
 
+/// What a read of selected mail was admitted with.
+#[derive(Clone, Copy, PartialEq)]
+struct Admitted {
+    /// Tells the caller later if an account was fenced in the meantime.
+    epoch: u64,
+    /// Whether the settings let a choice teach Rail about similar mail.
+    teaches_similar: bool,
+}
+
 /// Admit a read of selected mail without the locks of the writes: a long read holds back no
-/// save. The epoch tells the caller later if an account was fenced in the meantime.
+/// save.
 async fn admit_read(
     ctx: &DaemonContext,
     revision: &ConfigRevision,
     threads: &[&ThreadRef],
-) -> Result<u64, OpError> {
+) -> Result<Admitted, OpError> {
     let (config, current) = readable_config(ctx).await?;
     check_participants(&config, &current, revision, threads)?;
     let epoch = ctx.splits.control_epoch();
     ctx.splits.check_teach_session(revision).await?;
-    Ok(epoch)
+    Ok(Admitted {
+        epoch,
+        teaches_similar: config.general.teach_similar,
+    })
 }
 
 fn check_participants(
@@ -421,7 +433,7 @@ pub(super) async fn teach_read(
     if admit_read(&call.ctx, &revision, &[&thread]).await? != admitted {
         return Err(conflict());
     }
-    Ok(answer)
+    Ok(answer.with_switch(admitted.teaches_similar))
 }
 
 pub(super) async fn teach_apply(

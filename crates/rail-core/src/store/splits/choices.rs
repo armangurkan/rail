@@ -18,6 +18,7 @@ use plan::{Change, NoteChange, Questions, Step};
 use rusqlite::Connection;
 
 pub(super) use apply::apply_page;
+pub(crate) use report::report;
 pub(super) use report::teaching;
 
 /// The state of the store in which the job looked for work. In the same state it finds the same.

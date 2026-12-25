@@ -10,7 +10,7 @@ use crate::ops::splits::SplitTeachingState::{self, *};
 use crate::ops::splits::{SplitTeachAction, SplitTeachFeedback};
 use crate::store::splits::personal_review;
 
-const LIBRARY: &str =
+pub(super) const LIBRARY: &str =
     "The reading room closes at noon on Friday. Return borrowed books before that.";
 
 /// The state of the choice for a conversation in the first split, and how many follow it.

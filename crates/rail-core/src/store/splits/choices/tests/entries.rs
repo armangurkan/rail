@@ -41,6 +41,18 @@ fn the_choices_for_one_conversation_are_found_by_its_number() {
     assert!(walks(&steps).is_empty(), "{steps:#?}");
 }
 
+/// A report asks for the choices of one action. It reads the small table of choices once.
+#[test]
+fn the_choices_of_an_action_are_found_without_a_walk_through_the_mail() {
+    let steps = steps(&entries::list_between());
+    let through_conversations = "SCAN split_rules USING INDEX split_rules_by_thread";
+    assert_eq!(walks(&steps), [through_conversations], "{steps:#?}");
+    for table in ["t", "s"] {
+        let by_number = format!("SEARCH {table} USING INTEGER PRIMARY KEY (rowid=?)");
+        assert!(steps.contains(&by_number), "{steps:#?}");
+    }
+}
+
 #[test]
 fn the_followers_of_a_choice_are_found_by_the_number_of_its_lesson() {
     let steps = steps(&view::filed_by_sql());

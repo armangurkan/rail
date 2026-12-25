@@ -1,5 +1,7 @@
 //! What the choices of the person do for similar mail.
 
+use super::SplitTeachReadResponse;
+use crate::splits::RulesRevision;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,54 @@ pub struct SplitTeaching {
     /// The other conversations in the Inbox that this choice files, together with each choice
     /// about similar mail.
     pub followers: u32,
+}
+
+impl SplitTeaching {
+    /// While `teach_similar` is off, a choice waits for nothing. A saved example acts without it.
+    #[must_use]
+    pub fn with_switch(self, teach_similar: bool, saved_example: bool) -> Self {
+        let waits = matches!(
+            self.state,
+            SplitTeachingState::Pending | SplitTeachingState::Older
+        );
+        if teach_similar || saved_example || !waits {
+            return self;
+        }
+        Self {
+            state: SplitTeachingState::Off,
+            ..self
+        }
+    }
+}
+
+impl SplitTeachReadResponse {
+    /// The store knows what each choice does, but only the settings know if choices teach.
+    #[must_use]
+    pub fn with_switch(self, teach_similar: bool) -> Self {
+        let lessons = self.lessons;
+        let teaching = self.teaching.into_iter().map(|(split, effect)| {
+            let saved_example = lessons.contains_key(&split);
+            (split, effect.with_switch(teach_similar, saved_example))
+        });
+        Self {
+            teaching: teaching.collect(),
+            teaches_similar: teach_similar,
+            lessons,
+            ..self
+        }
+    }
+}
+
+/// Rail finished learning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitLearnedNotice {
+    pub since: RulesRevision,
+    pub through: RulesRevision,
+    /// What the choices about conversations with a revision in `(since, through]` do.
+    pub effect: Option<SplitTeaching>,
+    /// The value of the switch for which the work is done.
+    pub teaches_similar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

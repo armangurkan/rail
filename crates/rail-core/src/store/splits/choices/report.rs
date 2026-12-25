@@ -4,8 +4,8 @@ use super::entries::{self, Entry};
 use super::plan::{self, Mail, Owners, Questions};
 use crate::ops::splits::{SplitTeaching, SplitTeachingState as State};
 use crate::splits::personalization::{self, Features, Lesson, Question, QuestionProblem};
-use crate::splits::{SplitId, ThreadRef};
-use crate::store::splits::common::runtime;
+use crate::splits::{RuleDecision, RulesRevision, SplitId, ThreadRef};
+use crate::store::splits::common::{runtime, snapshot_read};
 use crate::store::splits::types::{SplitStoreError, StoreResult};
 use crate::store::splits::{personal, view};
 use rusqlite::types::FromSql;
@@ -36,6 +36,67 @@ pub(in crate::store::splits) fn teaching(
             Ok((split.map_err(|_| SplitStoreError::InvalidInput)?, teaching))
         })
         .collect()
+}
+
+/// What the choices about conversations with a revision in `(since, through]` do together.
+/// `None` without such a choice. A choice after `through` is not learned yet, and the next report
+/// speaks about it.
+pub(crate) fn report(
+    conn: &Connection,
+    since: RulesRevision,
+    through: RulesRevision,
+    teach_similar: bool,
+) -> StoreResult<Option<SplitTeaching>> {
+    snapshot_read(conn, |conn| {
+        let choices = entries::chosen_between(conn, since, through)?;
+        together(conn, choices, teach_similar)
+    })
+}
+
+/// A Move also says "out" for the split that it leaves. The person looks at the split that the
+/// mail goes to, so a choice that says "out" counts only when none says "in".
+fn together(
+    conn: &Connection,
+    mut choices: Vec<Entry>,
+    teach_similar: bool,
+) -> StoreResult<Option<SplitTeaching>> {
+    let says_in = |choice: &Entry| choice.decision_of_choice() == Some(RuleDecision::Include);
+    if choices.iter().any(says_in) {
+        choices.retain(says_in);
+    }
+    let (mut states, mut lessons) = (Vec::new(), Vec::new());
+    for (choice, effect) in effects(conn, &choices)? {
+        let teaching = SplitTeaching {
+            state: effect.state,
+            followers: 0,
+        };
+        let saved_example = choice.is_saved_example();
+        states.push(teaching.with_switch(teach_similar, saved_example).state);
+        lessons.extend(effect.lessons);
+    }
+    let Some(state) = spoken(&states) else {
+        return Ok(None);
+    };
+    let filed = match state {
+        State::Teaches | State::Trains => view::filed_by(conn, &lessons)?,
+        _ => Vec::new(),
+    };
+    let followers: BTreeSet<_> = filed.into_iter().map(|(_, thread)| thread).collect();
+    Ok(Some(SplitTeaching {
+        state,
+        followers: u32::try_from(followers.len()).unwrap_or(u32::MAX),
+    }))
+}
+
+/// The state that speaks for several choices, the newest one first. A report is complete when no
+/// choice waits. The count of an older choice says nothing about a move into a filter split.
+fn spoken(states: &[State]) -> Option<State> {
+    let first = |wanted: &[State]| states.iter().find(|state| wanted.contains(state)).copied();
+    let newest = states.first().copied();
+    first(&[State::Pending])
+        .or_else(|| newest.filter(|state| *state == State::Filter))
+        .or_else(|| first(&[State::Teaches, State::Trains]))
+        .or(newest)
 }
 
 struct Effect {

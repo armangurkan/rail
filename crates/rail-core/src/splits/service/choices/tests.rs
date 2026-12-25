@@ -2,7 +2,8 @@
 
 use super::{Choices, Known};
 use crate::splits::RuleDecision::Include;
-use crate::splits::service::{PendingWork, pending_work};
+use crate::splits::RulesRevision;
+use crate::splits::service::{PendingWork, Reported, pending_work};
 use crate::splits::service_test_support::{Fixture, NOW};
 use crate::splits::service_tests::choices::{choose, incidents};
 use rusqlite::Connection;
@@ -12,6 +13,8 @@ async fn look(fixture: &Fixture, pages: usize) -> PendingWork {
     let known = Known {
         teach_similar: true,
         settled: None,
+        // The windows know nothing, so each choice is news.
+        reported: Reported::new(RulesRevision(0), false),
         pages,
     };
     let work = pending_work(fixture.db.clone(), NOW, None, Some(known)).await;
@@ -30,7 +33,7 @@ async fn both_wait() -> Fixture {
 }
 
 fn asks_for_nothing_else(work: &PendingWork) -> bool {
-    work.personal.is_none() && work.moved.is_none()
+    work.personal.is_none() && work.moved.is_none() && work.learned.is_none()
 }
 
 /// The look at the Inbox needs each lesson. Its mail would be read again after each page.
