@@ -123,12 +123,14 @@ impl Walk {
         self.last = Some(Last::Rules(token));
     }
 
-    /// Moves a conversation out of the first split, or only adds it to the second.
+    /// Moves a conversation from the first split to the second, or does one half of it.
     fn file(&mut self) {
         let (id, now) = (self.dice.conversation(), self.now);
         let mut change = request(&self.db, &self.config, &[id]);
-        if self.dice.roll(2) == 0 {
-            change.source_split_id = None;
+        match self.dice.roll(3) {
+            0 => change.source_split_id = None,
+            1 => change.destination_split_id = None,
+            _ => {}
         }
         if let Some(filed) = self.request(|tx| route(tx, &change, now)) {
             self.last = Some(Last::Rules(filed.undo_token));
