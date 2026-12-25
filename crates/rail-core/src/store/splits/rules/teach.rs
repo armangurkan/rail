@@ -358,11 +358,7 @@ impl Context {
                 .map(|rule| rule.1),
             revision: self.runtime.revision.clone(),
             epoch: self.epoch,
-            before: BeforeImage {
-                change: change.clone(),
-                previous: previous.and_then(|rule| rule.0),
-                previous_at: time_of_choice(tx, &change)?,
-            },
+            before: BeforeImage::of(tx, &change)?,
         };
         let revision = if request.forget_example {
             next_rule_revision(tx)?
@@ -379,7 +375,7 @@ impl Context {
         let after = AfterImage { change, revision };
         let token = store_undo(tx, now, &before, &after)?;
         if before.changed_lesson {
-            crate::store::splits::personal::remember(tx, request, token, feedback)?;
+            personal::remember(tx, request, token, feedback)?;
         }
         Ok((after, token))
     }
@@ -409,13 +405,9 @@ pub(in crate::store::splits) fn teach_undo(
             write_rule(tx, &restore, before.before.previous_at.unwrap_or(now))?;
         }
         if before.changed_lesson {
-            crate::store::splits::personal::restore(
-                tx,
-                &request.thread,
-                request.split_id,
-                request.undo_token,
-            )?;
+            personal::restore(tx, &request.thread, request.split_id, request.undo_token)?;
         }
+        before.before.forget_again(tx)?;
         tx.execute(
             "DELETE FROM split_undo WHERE token=?1",
             [request.undo_token.to_string()],

@@ -131,7 +131,7 @@ pub(super) fn remember(
     // example or the displaced oldest example share one compact, expiring slot.
     conn.execute("DELETE FROM split_personal_undo", [])?;
     if request.forget_example {
-        mark_forgotten(conn, &request.thread, &split)?;
+        mark_forgotten(conn, thread, &split)?;
     }
     let displaced = if previous.is_some() || features.is_none() {
         previous
@@ -167,22 +167,17 @@ pub(super) fn remember(
 
 /// A Forget also ends what the standing choice teaches, with or without a lesson. The mark holds
 /// until the choice changes.
-fn mark_forgotten(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<()> {
+pub(super) fn mark_forgotten(conn: &Connection, thread: i64, split: &str) -> StoreResult<()> {
     conn.prepare_cached(
         "INSERT OR REPLACE INTO split_choice_notes
             (thread_id,split_id,rule_revision,input_revision,question_hash,reason)
          SELECT s.thread_id,?2,coalesce((SELECT r.revision FROM split_rules r
-                JOIN threads t ON t.remote_id=r.subject AND t.id=r.thread_id
-                WHERE r.account_id=?3 AND r.split_id=?2 AND r.scope='conversation'
-                  AND r.thread_id=?1 AND r.decision<>'cleared'),0),s.dirty_revision,'',?4
-         FROM split_thread_state s WHERE s.thread_id=?1",
+                WHERE r.account_id=t.account_id AND r.split_id=?2 AND r.scope='conversation'
+                  AND r.subject=t.remote_id AND r.thread_id=t.id AND r.decision<>'cleared'),0),
+            s.dirty_revision,'',?3
+         FROM split_thread_state s JOIN threads t ON t.id=s.thread_id WHERE s.thread_id=?1",
     )?
-    .execute(params![
-        thread.thread_id,
-        split,
-        thread.account_id,
-        FORGOTTEN
-    ])?;
+    .execute(params![thread, split, FORGOTTEN])?;
     Ok(())
 }
 

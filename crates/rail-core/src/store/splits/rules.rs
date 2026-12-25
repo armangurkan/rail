@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::common::{atomic, bump_view, check_thread, next_rule_revision, runtime, snapshot_read};
 use super::schema::refresh_job;
 use super::types::StoreResult;
-use super::{RuleChange, RuntimeState, SplitStoreError, view};
+use super::{RuleChange, RuntimeState, SplitStoreError, personal, view};
 use crate::ops::splits::{
     SplitRoutePreviewResponse, SplitRouteRequest, SplitRouteResponse, SplitRulesListResponse,
     SplitRulesResetRequest, SplitRulesResetResponse, SplitUndoResponse,
@@ -35,14 +35,18 @@ struct RouteAnalysis {
     selected: Vec<RouteOutcome>,
 }
 
+/// The choice that stood before a change. The Undo brings back all of it. An older Rail stored
+/// the decision alone.
 #[derive(Serialize, Deserialize)]
 struct BeforeImage {
     change: RuleChange,
     previous: Option<RuleDecision>,
-    /// The time of the choice that stood before. A choice is about the mail of its time, so the
-    /// Undo gives the time back.
+    /// A choice is about the mail of its time.
     #[serde(default)]
     previous_at: Option<i64>,
+    /// The person made Rail forget it.
+    #[serde(default)]
+    previous_forgotten: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct AfterImage {
@@ -264,26 +268,67 @@ fn existing_rule(
         .transpose()
 }
 
-/// When the person made the choice that this change replaces.
-fn time_of_choice(conn: &Connection, change: &RuleChange) -> StoreResult<Option<i64>> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT updated_at FROM split_rules
-                WHERE account_id=?1 AND split_id=?2 AND scope=?3 AND subject=?4",
-        )?
-        .query_row(
-            params![
-                change.account_id,
-                change.split_id.to_string(),
-                scope_word(change.scope),
-                change.subject
-            ],
-            |row| row.get(0),
-        )
-        .optional()?)
+impl BeforeImage {
+    /// The choice that this change replaces.
+    fn of(conn: &Connection, change: &RuleChange) -> StoreResult<Self> {
+        let row: Option<(String, i64, bool)> = conn
+            .prepare_cached(
+                "SELECT r.decision,r.updated_at,EXISTS(SELECT 1 FROM split_choice_notes n
+                        WHERE n.thread_id=r.thread_id AND n.split_id=r.split_id
+                          AND n.rule_revision=r.revision AND n.reason=?5)
+                    FROM split_rules r
+                    WHERE r.account_id=?1 AND r.split_id=?2 AND r.scope=?3 AND r.subject=?4",
+            )?
+            .query_row(
+                params![
+                    change.account_id,
+                    change.split_id.to_string(),
+                    scope_word(change.scope),
+                    change.subject,
+                    personal::FORGOTTEN
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let mut before = Self {
+            change: change.clone(),
+            previous: None,
+            previous_at: None,
+            previous_forgotten: false,
+        };
+        if let Some((decision, at, forgotten)) = row {
+            before.previous = parse_decision(&decision)?;
+            before.previous_at = Some(at);
+            before.previous_forgotten = forgotten;
+        }
+        Ok(before)
+    }
+
+    fn put_back(&self, conn: &Connection, now: i64) -> StoreResult<()> {
+        let change = RuleChange {
+            decision: self.previous,
+            ..self.change.clone()
+        };
+        write_rule(conn, &change, self.previous_at.unwrap_or(now))?;
+        self.forget_again(conn)
+    }
+
+    /// The mark of a Forget holds for one revision of the choice, and a lesson that comes back
+    /// takes it away. So the Undo writes it again.
+    fn forget_again(&self, conn: &Connection) -> StoreResult<()> {
+        match self.change.thread_id {
+            Some(thread) if self.previous_forgotten => {
+                personal::mark_forgotten(conn, thread, &self.change.split_id.to_string())
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
-fn affected_threads(conn: &Connection, changes: &[RuleChange]) -> StoreResult<Vec<i64>> {
+fn affected_threads<'a>(
+    conn: &Connection,
+    changes: impl IntoIterator<Item = &'a RuleChange>,
+) -> StoreResult<Vec<i64>> {
     let mut ids = BTreeSet::new();
     for change in changes {
         // Separate shapes let SQLite use the primary key for a conversation correction or undo.
@@ -312,11 +357,7 @@ fn write_action(conn: &Connection, changes: &[RuleChange], now: i64) -> StoreRes
     let mut before = Vec::new();
     let mut after = Vec::new();
     for change in changes {
-        before.push(BeforeImage {
-            change: change.clone(),
-            previous: existing_rule(conn, change)?.and_then(|row| row.0),
-            previous_at: time_of_choice(conn, change)?,
-        });
+        before.push(BeforeImage::of(conn, change)?);
     }
     for change in changes {
         after.push(AfterImage {
@@ -456,13 +497,14 @@ fn reset_changes(
 
 pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<SplitUndoResponse> {
     atomic(tx, || {
-        let (changes, times) = undo_changes(tx, token, now)?;
-        let affected = affected_threads(tx, &changes)?;
-        for (change, at) in changes.iter().zip(times) {
+        let before = undo_images(tx, token, now)?;
+        let affected = affected_threads(tx, before.iter().map(|image| &image.change))?;
+        for image in &before {
+            let change = &image.change;
             if !super::lifecycle::current_rule_target(tx, change.account_id, change.split_id)? {
                 return Err(SplitStoreError::UndoConflict);
             }
-            write_rule(tx, change, at)?;
+            image.put_back(tx, now)?;
         }
         tx.execute("DELETE FROM split_undo WHERE token=?1", [token.to_string()])?;
         reproject_action(tx, &affected)?;
@@ -474,12 +516,8 @@ pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Spl
     })
 }
 
-/// The choices that stood before, and when the person made each of them.
-fn undo_changes(
-    tx: &Transaction<'_>,
-    token: UndoToken,
-    now: i64,
-) -> StoreResult<(Vec<RuleChange>, Vec<i64>)> {
+/// The choices that stood before. Nothing has changed them since the action.
+fn undo_images(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Vec<BeforeImage>> {
     let row: Option<(i64, String, String)> = tx
         .query_row(
             "SELECT expires_at,before_json,expected_after_json
@@ -509,16 +547,7 @@ fn undo_changes(
             return Err(SplitStoreError::UndoConflict);
         }
     }
-    Ok(before
-        .into_iter()
-        .map(|before| {
-            let change = RuleChange {
-                decision: before.previous,
-                ..before.change
-            };
-            (change, before.previous_at.unwrap_or(now))
-        })
-        .unzip())
+    Ok(before)
 }
 
 pub fn rules_list(conn: &Connection, thread: &ThreadRef) -> StoreResult<SplitRulesListResponse> {

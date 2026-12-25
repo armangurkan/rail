@@ -164,14 +164,24 @@ fn undo_answer(db: &mut Connection, answer: &SplitTeachUndoRequest) {
 }
 
 fn reset(db: &mut Connection, config: &SplitSnapshot, id: i64) {
+    reset_at(db, config, (id, 0), NOW + 21);
+}
+
+/// Ends the choice about a conversation in one split, given by its place in the settings.
+fn reset_at(
+    db: &mut Connection,
+    config: &SplitSnapshot,
+    (id, place): (i64, usize),
+    now: i64,
+) -> UndoToken {
     let reset = SplitRulesResetRequest {
         thread: thread_ref(db, id).unwrap().unwrap(),
-        split_id: Some(config.definitions[0].id),
+        split_id: Some(config.definitions[place].id),
         scope: SplitScope::Conversation,
         expected_rules_revision: runtime(db).unwrap().rules_revision,
         expected_revision: config.revision.clone(),
     };
-    write(db, |tx| reset_rules(tx, &reset, NOW + 21));
+    write(db, |tx| reset_rules(tx, &reset, now)).undo_token
 }
 
 /// Two splits with plain questions. Conversations 1 and 3 have a text that can teach.

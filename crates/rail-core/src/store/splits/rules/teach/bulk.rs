@@ -8,7 +8,7 @@ use crate::ops::splits::{
 };
 use crate::splits::{InputHash, MailEvidence, PreparedInput, personalization};
 use crate::store::splits::common::{ReviewedMail, reviewed_mail};
-use crate::store::splits::{mail_evidence, personal};
+use crate::store::splits::mail_evidence;
 
 mod examples;
 mod undo;
@@ -328,7 +328,7 @@ fn project(tx: &Transaction<'_>, targets: &[Target]) -> StoreResult<()> {
 
 struct BulkChanges {
     targets: Vec<Target>,
-    previous: Vec<undo::Previous>,
+    previous: Vec<BeforeImage>,
     selected_outcomes: Vec<RouteOutcome>,
     affected_conversations: u64,
 }
@@ -354,11 +354,9 @@ fn bulk_changes(
             selected.route_effect(tx, &item.thread, &change, request.decision)?;
         affected_conversations += count;
         selected_outcomes.push(outcome);
-        previous.push(undo::Previous {
-            thread: item.thread.thread_id,
-            decision: selected_rule(tx, &change)?.and_then(|r| r.0),
-            at: time_of_choice(tx, &change)?,
-        });
+        // This refuses the choice of another conversation that had the same remote id.
+        selected_rule(tx, &change)?;
+        previous.push(BeforeImage::of(tx, &change)?);
         targets.push(Target { selected, change });
     }
     Ok(BulkChanges {
@@ -399,7 +397,7 @@ pub(in crate::store::splits) fn teach_bulk_apply(
             &scope,
             request.decision,
             revision,
-            changes.previous,
+            &changes.previous,
             examples,
             now,
         )?;
