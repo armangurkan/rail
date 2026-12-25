@@ -185,16 +185,8 @@ pub(crate) fn lesson_clock(conn: &Connection) -> StoreResult<i64> {
 /// their number grows with each month of use.
 pub(super) fn settle_jobs(tx: &Transaction<'_>) -> StoreResult<()> {
     atomic(tx, || {
-        let sql = format!(
-            "SELECT DISTINCT m.thread_id FROM split_memberships m JOIN threads t ON t.id=m.thread_id
-            JOIN split_definitions d ON d.id=m.split_id AND d.enabled=1
-            WHERE m.personal_revision IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM split_personal_reviews q WHERE q.account_id=t.account_id)
-            AND (EXISTS(SELECT 1 FROM split_jobs j WHERE j.thread_id=m.thread_id AND j.suspended=0)
-              OR (NOT {CURRENT_DECISION} AND {IN_INBOX}))"
-        );
         let recorded = tx
-            .prepare_cached(&sql)?
+            .prepare_cached(&to_settle())?
             .query_map([], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in recorded {
@@ -202,6 +194,21 @@ pub(super) fn settle_jobs(tx: &Transaction<'_>) -> StoreResult<()> {
         }
         Ok(())
     })
+}
+
+/// The conversations that `settle_jobs` visits. The index holds only what a lesson or an answer
+/// filed. SQLite would read each conversation of each split instead, because that order is sorted.
+pub(super) fn to_settle() -> String {
+    format!(
+        "SELECT DISTINCT m.thread_id
+        FROM split_memberships m INDEXED BY split_memberships_by_lesson
+        JOIN threads t ON t.id=m.thread_id
+        JOIN split_definitions d ON d.id=m.split_id AND d.enabled=1
+        WHERE m.personal_revision IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM split_personal_reviews q WHERE q.account_id=t.account_id)
+        AND (EXISTS(SELECT 1 FROM split_jobs j WHERE j.thread_id=m.thread_id AND j.suspended=0)
+          OR (NOT {CURRENT_DECISION} AND {IN_INBOX}))"
+    )
 }
 
 fn advance_cursor(tx: &Transaction<'_>, page: &PersonalReviewPage) -> StoreResult<bool> {
