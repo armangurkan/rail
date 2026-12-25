@@ -8,10 +8,12 @@ use std::cmp::Ordering;
 
 mod bandit;
 mod criterion;
+mod habit;
 mod names;
 mod text;
 
 pub use bandit::{BanditFeedback, BanditModel, HumanReward};
+pub use habit::{Choice, set_aside};
 pub use names::{Question, QuestionProblem};
 
 pub const MAX_TERMS: usize = 64;
@@ -243,6 +245,8 @@ fn strongly_matches(left: &Features, right: &Features, scope: Option<&criterion:
     false
 }
 
+#[cfg(test)]
+mod habit_tests;
 #[cfg(test)]
 mod names_tests;
 #[cfg(test)]
