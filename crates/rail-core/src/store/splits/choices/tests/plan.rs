@@ -391,9 +391,13 @@ fn a_choice_that_ends_takes_its_lesson_and_its_note_away() {
         step(&[without_choice(taught(chosen(1, KILN, Include)))]),
         gone
     );
-    let only_a_note = without_choice(reason(chosen(1, KILN, Include), "no_text"));
     let gone = Step::Change(vec![note(0, NoteChange::Delete)]);
-    assert_eq!(step(&[only_a_note]), gone);
+    for word in ["no_text", "forgotten"] {
+        let read_for_it = without_choice(reason(chosen(1, KILN, Include), word));
+        let read_without_it = reason(without_choice(chosen(1, KILN, Include)), word);
+        assert_eq!(step(&[read_for_it]), gone, "{word}");
+        assert_eq!(step(&[read_without_it]), gone, "{word}");
+    }
     let example = read(saved(without_choice(chosen(1, KILN, Include)), Include));
     assert_eq!(step(&[example]), Step::Settled, "a saved example stays");
 }
@@ -591,13 +595,19 @@ fn the_switch_leaves_only_saved_examples_and_forget_marks() {
     assert_eq!(with_switch_off(&entries[..3]), Step::Change(wanted));
 }
 
+/// It has no place in the window, so its notes would come on top of the limit.
 #[test]
-fn a_split_that_cannot_be_compared_keeps_its_notes_without_lessons() {
+fn a_split_that_cannot_be_compared_keeps_only_its_forget_marks() {
     let mut splits = questions(&[KILN]);
     splits.get_mut(KILN).unwrap().1 = Err(QuestionProblem::Amount);
     for splits in [splits, questions(&[])] {
-        let entries = [taught(chosen(2, KILN, Include)), chosen(1, KILN, Include)];
-        let wanted = vec![remove(0, NoteChange::Keep)];
+        let entries = [
+            taught(chosen(4, KILN, Include)),
+            read(chosen(3, KILN, Include)),
+            reason(chosen(2, KILN, Include), "forgotten"),
+            chosen(1, KILN, Include),
+        ];
+        let wanted = vec![note(1, NoteChange::Delete), remove(0, NoteChange::Delete)];
         let step = next(&entries, &splits, &owners(), true);
         assert_eq!(step, Step::Change(wanted));
     }

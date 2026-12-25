@@ -102,16 +102,7 @@ pub(super) fn next(
     let aside = exceptions(entries, &mail, &inside, splits, owners);
     let mut changes: Vec<_> = (0..entries.len())
         .rev()
-        .map(|at| {
-            change(
-                at,
-                &entries[at],
-                &mail[at],
-                inside[at],
-                aside[at],
-                teach_similar,
-            )
-        })
+        .map(|at| change(at, &entries[at], &mail[at], inside[at], aside[at]))
         .filter(|change| change.remove || change.put || change.note != NoteChange::Keep)
         .collect();
     if changes.is_empty() {
@@ -243,14 +234,7 @@ fn exceptions(
         .collect()
 }
 
-fn change(
-    at: usize,
-    entry: &Entry,
-    mail: &Mail,
-    inside: bool,
-    aside: bool,
-    teach_similar: bool,
-) -> Change {
+fn change(at: usize, entry: &Entry, mail: &Mail, inside: bool, aside: bool) -> Change {
     let can_teach = inside && matches!(mail, Mail::Words(_));
     let teaches = can_teach && !aside && !entry.is_saved_example();
     let derived = entry.lesson.as_ref().filter(|lesson| lesson.derived);
@@ -263,7 +247,7 @@ fn change(
         put: teaches && (remove || derived.is_none()),
         note: if can_teach {
             entry.note_for(aside)
-        } else if entry.keeps_note(mail, inside, teach_similar) {
+        } else if entry.keeps_note(inside) {
             NoteChange::Keep
         } else {
             NoteChange::Delete
@@ -331,12 +315,11 @@ impl Entry {
         }
     }
 
-    /// A note stays for a saved example, for a Forget mark, for a split that cannot be compared
-    /// today, and inside the window.
-    fn keeps_note(&self, mail: &Mail, inside: bool, teach_similar: bool) -> bool {
+    /// A note stays for a saved example, for a Forget mark and inside the window. Any other note
+    /// would come on top of the limit of the window.
+    fn keeps_note(&self, inside: bool) -> bool {
         self.note.is_none()
             || self.is_saved_example()
-            || self.choice.is_some()
-                && (self.is_forgotten() || teach_similar && (inside || matches!(mail, Mail::Apart)))
+            || self.choice.is_some() && (self.is_forgotten() || inside)
     }
 }

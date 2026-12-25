@@ -1,5 +1,6 @@
 //! Choices that teach nothing: the split is off or has a filter, or the consent is an old one.
 
+use super::later_mail::{BILLING, words};
 use super::*;
 
 /// Conversation 1 stands in the first split. The job has not looked at it yet.
@@ -34,6 +35,26 @@ fn a_disabled_split_learns_nothing_until_it_is_enabled() {
         change(&mut db, &mut config, |split| split.enabled = enabled);
         assert_eq!(teaches(&mut db, &config), enabled);
     }
+}
+
+/// Rail does not store the words of mail for a split that is off.
+#[test]
+fn a_split_that_was_off_teaches_the_same_again() {
+    let (mut db, mut config) = chosen();
+    choose(&mut db, &config, 3, Include);
+    teach_choices(&mut db, &config);
+    save(&mut db, &config, 3, Include, false, true);
+    teach_choices(&mut db, &config);
+    let (before, mark) = (words(&db), (3, Some("forgotten".to_owned())));
+    assert_eq!(before.len(), 1);
+    change(&mut db, &mut config, |split| split.enabled = false);
+    teach_choices(&mut db, &config);
+    assert_eq!(notes(&db), std::slice::from_ref(&mark));
+    reply(&mut db, 1, 100, "other@example.test", NOW + 80, BILLING);
+    change(&mut db, &mut config, |split| split.enabled = true);
+    teach_choices(&mut db, &config);
+    assert_eq!(words(&db), before);
+    assert_eq!(notes(&db), [(1, None), mark]);
 }
 
 #[test]

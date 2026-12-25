@@ -4,14 +4,15 @@
 use super::job::{ask, names};
 use super::*;
 
-const BILLING: &str = "The billing database is slow. Restart it before noon and tell the team.";
+pub(super) const BILLING: &str =
+    "The billing database is slow. Restart it before noon and tell the team.";
 
 /// Somebody answers in conversation 1 one minute after the choices of these tests.
 fn later_reply(db: &mut Connection, body: &str) {
     reply(db, 1, 100, "other@example.test", NOW + 80, body);
 }
 
-fn words(db: &Connection) -> Vec<Vec<u8>> {
+pub(super) fn words(db: &Connection) -> Vec<Vec<u8>> {
     saved(db).into_iter().map(|lesson| lesson.5).collect()
 }
 
