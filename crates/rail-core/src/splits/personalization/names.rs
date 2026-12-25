@@ -1,6 +1,6 @@
 //! Names in a split question: addresses, domains, other dotted words, and numbers. The stored
 //! form of a lesson drops all of them, so Rail looks for each name in the mail itself and keeps
-//! one bit for each name beside the lesson.
+//! two bits for each name beside the lesson.
 
 use super::criterion::Subjects;
 use crate::splits::CanonicalInput;
@@ -8,8 +8,8 @@ use crate::splits::normalize::normalize_domain;
 use serde_json::Value;
 
 const MAX_QUESTION_BYTES: usize = 2000;
-/// The store keeps the bits of all names in one signed 64-bit column.
-const MAX_NAMES: usize = 63;
+/// The store keeps the two bits of all names in one signed 64-bit column.
+const MAX_NAMES: usize = 31;
 
 /// A question divided into the names that a lesson cannot store and its subject words.
 pub struct Question {
@@ -82,18 +82,22 @@ impl Question {
     }
 
     /// One bit for each name that the mail holds: as an address of a received message, or in the
-    /// subject or the body of the newest message.
+    /// subject or the body of the newest message. A second bit says that only this text holds the
+    /// name, because a person whom a mail mentions or quotes did not send it.
     #[must_use]
     pub fn seen_in(&self, input: &CanonicalInput) -> i64 {
         if self.names.is_empty() {
             return 0;
         }
-        let texts = texts(input);
-        self.bits(|name| texts.iter().any(|text| name.stands_in(text)))
+        let held =
+            |texts: &[String]| self.bits(|name| texts.iter().any(|text| name.stands_in(text)));
+        let (people, text) = (held(&people(input)), held(&newest_text(input)));
+        let mentioned = text & !people & !self.numbers();
+        people | text | mentioned << MAX_NAMES
     }
 
-    /// Each name stands in both mails or in neither. A number must stand in both, because two
-    /// mails without it say nothing about each other's number.
+    /// Each name stands in the same place of both mails or in neither. A number must stand in
+    /// both, because two mails without it say nothing about each other's number.
     #[must_use]
     pub fn agree(&self, left: i64, right: i64) -> bool {
         left == right && self.has_every_number(left)
@@ -102,8 +106,12 @@ impl Question {
     /// False when the mail lacks a number of the question: such a mail can never teach.
     #[must_use]
     pub fn has_every_number(&self, seen: i64) -> bool {
-        let numbers = self.bits(|name| name.kind == Kind::Number);
+        let numbers = self.numbers();
         seen & numbers == numbers
+    }
+
+    fn numbers(&self) -> i64 {
+        self.bits(|name| name.kind == Kind::Number)
     }
 
     pub(super) fn has_every_name(&self, seen: i64) -> bool {
@@ -197,24 +205,28 @@ fn abbreviation(part: &str) -> bool {
     part.contains('.') && part.split('.').all(letter)
 }
 
-/// The places of a mail that can hold a name, in lower case. The header fields hold plain
-/// addresses, so a display name cannot stand for one.
-fn texts(input: &CanonicalInput) -> Vec<String> {
-    let Some(messages) = input.state["messages"].as_array() else {
-        return Vec::new();
-    };
-    let people = messages
-        .iter()
-        .filter(|message| message["direction"] == "received")
-        .flat_map(|message| {
-            let lists = [&message["to"], &message["cc"]].into_iter();
-            let listed = lists.filter_map(Value::as_array).flatten();
-            listed.chain([&message["from"]])
-        });
-    let newest = messages.last().into_iter();
-    let written = newest.flat_map(|message| [&message["subject"], &message["body_text"]]);
-    people
-        .chain(written)
+/// The senders and recipients of the received messages. The header fields hold plain addresses,
+/// so a display name cannot stand for one.
+fn people(input: &CanonicalInput) -> Vec<String> {
+    let received = messages(input).filter(|message| message["direction"] == "received");
+    lower_case(received.flat_map(|message| {
+        let lists = [&message["to"], &message["cc"]].into_iter();
+        let listed = lists.filter_map(Value::as_array).flatten();
+        listed.chain([&message["from"]])
+    }))
+}
+
+fn newest_text(input: &CanonicalInput) -> Vec<String> {
+    let newest = messages(input).last().into_iter();
+    lower_case(newest.flat_map(|message| [&message["subject"], &message["body_text"]]))
+}
+
+fn messages(input: &CanonicalInput) -> impl DoubleEndedIterator<Item = &Value> {
+    input.state["messages"].as_array().into_iter().flatten()
+}
+
+fn lower_case<'a>(texts: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    texts
         .filter_map(Value::as_str)
         .map(str::to_lowercase)
         .collect()

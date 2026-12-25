@@ -525,19 +525,19 @@ fn a_number_must_stand_in_both_mails() {
 }
 
 #[test]
-fn sixty_three_names_fit_and_sixty_four_do_not() {
+fn thirty_one_names_fit_and_thirty_two_do_not() {
     let list = |count: usize| -> String {
         let names: Vec<_> = (0..count).map(|i| format!("s{i}@b.example")).collect();
         format!("Kiln mail from {}", names.join(" "))
     };
-    let taught = from(1, "s62@b.example");
-    assert!(follows(&list(63), &taught, &from(2, "s62@b.example")));
-    assert!(!follows(&list(63), &taught, &from(2, "s61@b.example")));
+    let taught = from(1, "s30@b.example");
+    assert!(follows(&list(31), &taught, &from(2, "s30@b.example")));
+    assert!(!follows(&list(31), &taught, &from(2, "s29@b.example")));
     assert_eq!(
-        Question::of(&list(64)).err(),
+        Question::of(&list(32)).err(),
         Some(QuestionProblem::TooLong)
     );
-    let repeated = format!("{} s62@b.example S62@b.example", list(63));
+    let repeated = format!("{} s30@b.example S30@b.example", list(31));
     assert!(
         question(&repeated).has_names(),
         "a repeated name counts once"

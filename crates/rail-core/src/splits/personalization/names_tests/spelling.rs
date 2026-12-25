@@ -113,3 +113,46 @@ fn letters_outside_a_to_z_make_a_name_too() {
         assert!(!question(asked).has_names(), "{asked}");
     }
 }
+
+/// A person can quote or name the sender of the question in a mail with the same words.
+#[test]
+fn a_mention_is_not_a_sender() {
+    let asked = "Kiln mail from studio@b.example";
+    let quoting = |id| {
+        let body = format!("{}\n\nOn Monday studio@b.example wrote:\n> Hi", NOTICE.1);
+        mail(id, "sales@c.example", NOTICE.0, &body)
+    };
+    let naming = |id, sender: &str| {
+        let body = format!("{} Write to studio@b.example.", NOTICE.1);
+        mail(id, sender, NOTICE.0, &body)
+    };
+    let taught = from(1, "studio@b.example");
+    assert!(!follows(asked, &taught, &quoting(2)));
+    assert!(!follows(asked, &quoting(1), &from(2, "studio@b.example")));
+    assert!(!follows(asked, &taught, &naming(2, "sales@c.example")));
+    assert!(follows(asked, &quoting(1), &naming(2, "sales@c.example")));
+    assert!(
+        follows(asked, &taught, &naming(2, "studio@b.example")),
+        "the sender counts, whatever the text says"
+    );
+}
+
+#[test]
+fn a_number_counts_wherever_it_stands() {
+    let asked = "Kiln mail about order 4412";
+    let address = from(1, "4412@b.example");
+    let text = telling(2, "The shelf is 4412.");
+    assert!(follows(asked, &address, &text));
+    assert!(follows(asked, &text, &address));
+}
+
+#[test]
+fn the_last_of_the_names_keeps_its_place_too() {
+    let names: Vec<_> = (0..31).map(|i| format!("s{i}@b.example")).collect();
+    let asked = format!("Kiln mail from {}", names.join(" "));
+    let taught = from(1, "s30@b.example");
+    let mention = telling(2, "Write to s30@b.example.");
+    assert!(follows(&asked, &taught, &from(2, "s30@b.example")));
+    assert!(!follows(&asked, &taught, &mention));
+    assert!(follows(&asked, &mention, &telling(3, "Ask s30@b.example.")));
+}

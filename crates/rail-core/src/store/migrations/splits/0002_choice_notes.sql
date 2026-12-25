@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS split_choice_notes (
     question_hash TEXT NOT NULL,
     -- NULL: this choice can teach. No CHECK on the words: a later version can add one.
     reason TEXT,
-    -- One bit for each name in the question that stands in the mail.
+    -- Two bits for each name in the question: the mail holds it, and only its text holds it.
     names INTEGER NOT NULL DEFAULT 0,
     features BLOB CHECK (features IS NULL OR length(features) BETWEEN 1 AND 512),
     PRIMARY KEY (thread_id, split_id)
