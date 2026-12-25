@@ -1,5 +1,37 @@
-use super::{Features, MAX_TERMS, text};
-use std::collections::BTreeMap;
+use super::{Features, MAX_TERMS, names::Question, text};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the words of a question restrict.
+#[derive(Default)]
+pub(super) struct Subjects {
+    words: BTreeSet<String>,
+    operational: bool,
+    destination: bool,
+}
+
+impl Subjects {
+    /// `None` for more than `MAX_TERMS` subject words. The words stand in lower case.
+    pub(super) fn of<'a>(mut words: &'a [&'a str]) -> Option<Self> {
+        let mut subjects = Self::default();
+        while let Some((&word, rest)) = words.split_first() {
+            words = rest;
+            if let Some(after) = after_destination(word, rest) {
+                subjects.destination = true;
+                words = after;
+                continue;
+            }
+            if operational_word(word) {
+                subjects.operational = true;
+            } else if !text::stop_word(word) && !general_word(word) {
+                subjects.words.insert(word.to_owned());
+                if subjects.words.len() > MAX_TERMS {
+                    return None;
+                }
+            }
+        }
+        Some(subjects)
+    }
+}
 
 /// Specific subjects in the criterion restrict which examples can transfer.
 /// A first-person filing preference can take its subject from a taught example.
@@ -10,45 +42,34 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn new(query: &Features, criterion: &str, owner: &str) -> Option<Self> {
-        if criterion.len() > 2000
-            || criterion.trim().is_empty()
-            || owner.is_empty()
-            || owner.len() > 512
-        {
-            return None;
-        }
         if contains_unstored_value(criterion) {
             return None;
         }
-        let namespace = text::namespace(owner);
-        let mut anchors = BTreeMap::new();
-        let mut operational = false;
-        let mut destination = false;
-        let lowercase = criterion.to_lowercase();
-        let words: Vec<_> = lowercase
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .collect();
-        let mut words = words.as_slice();
-        while let Some((&word, rest)) = words.split_first() {
-            words = rest;
-            if let Some(after) = after_destination(word, rest) {
-                destination = true;
-                words = after;
-                continue;
-            }
-            if operational_word(word) {
-                operational = true;
-            } else if !text::stop_word(word) && !general_word(word) {
-                let term = text::term(&namespace, word);
-                anchors.insert(term, query.words.binary_search(&term).is_ok());
-                if anchors.len() > MAX_TERMS {
-                    return None;
-                }
-            }
+        Self::of((query, 0), &Question::of(criterion).ok()?, owner)
+    }
+
+    /// `None` for a blank question, or for an account address that is empty or too long.
+    pub(super) fn of(
+        (query, seen): (&Features, i64),
+        question: &Question,
+        owner: &str,
+    ) -> Option<Self> {
+        if question.blank || owner.is_empty() || owner.len() > 512 {
+            return None;
         }
-        let covers_incident = (operational && anchors.values().all(|present| *present))
-            || (destination && anchors.is_empty());
+        let namespace = text::namespace(owner);
+        let subjects = &question.subjects;
+        let anchors: BTreeMap<_, _> = subjects
+            .words
+            .iter()
+            .map(|word| {
+                let term = text::term(&namespace, word);
+                (term, query.words.binary_search(&term).is_ok())
+            })
+            .collect();
+        let named = question.has_every_name(seen);
+        let covers_incident = (subjects.operational && named && anchors.values().all(|p| *p))
+            || (subjects.destination && anchors.is_empty() && !question.has_names());
         Some(Self {
             anchors,
             covers_incident,

@@ -8,9 +8,11 @@ use std::cmp::Ordering;
 
 mod bandit;
 mod criterion;
+mod names;
 mod text;
 
 pub use bandit::{BanditFeedback, BanditModel, HumanReward};
+pub use names::{Question, QuestionProblem};
 
 pub const MAX_TERMS: usize = 64;
 pub const MAX_EXAMPLES_PER_SCOPE: usize = 128;
@@ -152,6 +154,33 @@ pub fn decide_for_criterion_with_witness(
     vote(query, examples, Some(&scope))
 }
 
+/// One lesson for the comparison. `names` is `None` until its mail was read for today's question.
+pub struct Lesson {
+    pub decision: RuleDecision,
+    pub features: Features,
+    pub names: Option<i64>,
+}
+
+/// `lessons` stand newest first. The witness is the first lesson that supports the decision.
+#[must_use]
+pub fn decide_named(
+    query: (&Features, i64),
+    lessons: &[Lesson],
+    question: &Question,
+    account_address: &str,
+) -> Option<(RuleDecision, usize)> {
+    if lessons.len() > MAX_EXAMPLES_PER_SCOPE {
+        return None;
+    }
+    let scope = criterion::Scope::of(query, question, account_address)?;
+    let supporting = lessons.iter().enumerate().filter(|(_, lesson)| {
+        lesson.names.map_or(!question.has_names(), |names| {
+            question.agree(query.1, names)
+        }) && strongly_matches(query.0, &lesson.features, Some(&scope))
+    });
+    unanimous(supporting.map(|(index, lesson)| (lesson.decision, index)))
+}
+
 fn vote(
     query: &Features,
     examples: &[(RuleDecision, Features)],
@@ -160,16 +189,21 @@ fn vote(
     if examples.len() > MAX_EXAMPLES_PER_SCOPE {
         return None;
     }
-    let mut witness = None;
-    for (index, (label, example)) in examples.iter().enumerate() {
-        if strongly_matches(query, example, scope) {
-            if witness.is_some_and(|(previous, _)| previous != *label) {
-                return None;
-            }
-            witness.get_or_insert((*label, index));
-        }
-    }
-    witness
+    let supporting = examples
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, example))| strongly_matches(query, example, scope));
+    unanimous(supporting.map(|(index, (decision, _))| (*decision, index)))
+}
+
+/// The first of the decisions, when no other one is the opposite.
+fn unanimous(
+    mut decisions: impl Iterator<Item = (RuleDecision, usize)>,
+) -> Option<(RuleDecision, usize)> {
+    let first = decisions.next()?;
+    decisions
+        .all(|(decision, _)| decision == first.0)
+        .then_some(first)
 }
 
 fn strongly_matches(left: &Features, right: &Features, scope: Option<&criterion::Scope>) -> bool {
@@ -209,5 +243,7 @@ fn strongly_matches(left: &Features, right: &Features, scope: Option<&criterion:
     false
 }
 
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod tests;
