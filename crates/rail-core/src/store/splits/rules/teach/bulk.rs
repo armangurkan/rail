@@ -328,7 +328,7 @@ fn project(tx: &Transaction<'_>, targets: &[Target]) -> StoreResult<()> {
 
 struct BulkChanges {
     targets: Vec<Target>,
-    previous: Vec<(i64, Option<RuleDecision>)>,
+    previous: Vec<undo::Previous>,
     selected_outcomes: Vec<RouteOutcome>,
     affected_conversations: u64,
 }
@@ -354,10 +354,11 @@ fn bulk_changes(
             selected.route_effect(tx, &item.thread, &change, request.decision)?;
         affected_conversations += count;
         selected_outcomes.push(outcome);
-        previous.push((
-            item.thread.thread_id,
-            selected_rule(tx, &change)?.and_then(|r| r.0),
-        ));
+        previous.push(undo::Previous {
+            thread: item.thread.thread_id,
+            decision: selected_rule(tx, &change)?.and_then(|r| r.0),
+            at: time_of_choice(tx, &change)?,
+        });
         targets.push(Target { selected, change });
     }
     Ok(BulkChanges {

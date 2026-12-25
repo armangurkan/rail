@@ -1,6 +1,8 @@
 //! The background job that keeps one lesson for each standing choice.
 
-use super::filings::{NOW, ask_for_incidents, restore_together, review, save, teach_together};
+use super::filings::{
+    NOW, ask_for_incidents, restore_together, restore_together_at, review, save, teach_together,
+};
 use super::*;
 use crate::ops::splits::SplitRulesResetRequest;
 use crate::splits::RuleDecision::{Exclude, Include};
@@ -15,6 +17,7 @@ mod later_mail;
 mod left_out;
 mod names;
 mod paths;
+mod undo;
 mod walk;
 mod window;
 

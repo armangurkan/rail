@@ -39,6 +39,10 @@ struct RouteAnalysis {
 struct BeforeImage {
     change: RuleChange,
     previous: Option<RuleDecision>,
+    /// The time of the choice that stood before. A choice is about the mail of its time, so the
+    /// Undo gives the time back.
+    #[serde(default)]
+    previous_at: Option<i64>,
 }
 #[derive(Serialize, Deserialize)]
 struct AfterImage {
@@ -260,6 +264,25 @@ fn existing_rule(
         .transpose()
 }
 
+/// When the person made the choice that this change replaces.
+fn time_of_choice(conn: &Connection, change: &RuleChange) -> StoreResult<Option<i64>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT updated_at FROM split_rules
+                WHERE account_id=?1 AND split_id=?2 AND scope=?3 AND subject=?4",
+        )?
+        .query_row(
+            params![
+                change.account_id,
+                change.split_id.to_string(),
+                scope_word(change.scope),
+                change.subject
+            ],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn affected_threads(conn: &Connection, changes: &[RuleChange]) -> StoreResult<Vec<i64>> {
     let mut ids = BTreeSet::new();
     for change in changes {
@@ -292,6 +315,7 @@ fn write_action(conn: &Connection, changes: &[RuleChange], now: i64) -> StoreRes
         before.push(BeforeImage {
             change: change.clone(),
             previous: existing_rule(conn, change)?.and_then(|row| row.0),
+            previous_at: time_of_choice(conn, change)?,
         });
     }
     for change in changes {
@@ -326,23 +350,24 @@ fn store_undo(
     Ok(token)
 }
 
-fn write_rule(conn: &Connection, change: &RuleChange, now: i64) -> StoreResult<i64> {
+/// `at` is the time at which the person made this choice.
+fn write_rule(conn: &Connection, change: &RuleChange, at: i64) -> StoreResult<i64> {
     let revision = next_rule_revision(conn)?;
-    write_rule_at(conn, change, now, revision)?;
+    write_rule_at(conn, change, at, revision)?;
     Ok(revision)
 }
 
 fn write_rule_at(
     conn: &Connection,
     change: &RuleChange,
-    now: i64,
+    at: i64,
     revision: i64,
 ) -> StoreResult<()> {
     conn.execute("INSERT INTO split_rules(id,account_id,split_id,scope,subject,thread_id,decision,revision,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(account_id,split_id,scope,subject)
         DO UPDATE SET decision=excluded.decision,revision=excluded.revision,updated_at=excluded.updated_at",
         params![Uuid::new_v4().to_string(),change.account_id,change.split_id.to_string(),scope_word(change.scope),
-            change.subject,change.thread_id,decision_word(change.decision),revision,now])?;
+            change.subject,change.thread_id,decision_word(change.decision),revision,at])?;
     Ok(())
 }
 
@@ -431,13 +456,13 @@ fn reset_changes(
 
 pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<SplitUndoResponse> {
     atomic(tx, || {
-        let changes = undo_changes(tx, token, now)?;
+        let (changes, times) = undo_changes(tx, token, now)?;
         let affected = affected_threads(tx, &changes)?;
-        for change in &changes {
+        for (change, at) in changes.iter().zip(times) {
             if !super::lifecycle::current_rule_target(tx, change.account_id, change.split_id)? {
                 return Err(SplitStoreError::UndoConflict);
             }
-            write_rule(tx, change, now)?;
+            write_rule(tx, change, at)?;
         }
         tx.execute("DELETE FROM split_undo WHERE token=?1", [token.to_string()])?;
         reproject_action(tx, &affected)?;
@@ -449,7 +474,12 @@ pub fn undo(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Spl
     })
 }
 
-fn undo_changes(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult<Vec<RuleChange>> {
+/// The choices that stood before, and when the person made each of them.
+fn undo_changes(
+    tx: &Transaction<'_>,
+    token: UndoToken,
+    now: i64,
+) -> StoreResult<(Vec<RuleChange>, Vec<i64>)> {
     let row: Option<(i64, String, String)> = tx
         .query_row(
             "SELECT expires_at,before_json,expected_after_json
@@ -479,14 +509,16 @@ fn undo_changes(tx: &Transaction<'_>, token: UndoToken, now: i64) -> StoreResult
             return Err(SplitStoreError::UndoConflict);
         }
     }
-    let changes: Vec<_> = before
+    Ok(before
         .into_iter()
-        .map(|before| RuleChange {
-            decision: before.previous,
-            ..before.change
+        .map(|before| {
+            let change = RuleChange {
+                decision: before.previous,
+                ..before.change
+            };
+            (change, before.previous_at.unwrap_or(now))
         })
-        .collect();
-    Ok(changes)
+        .unzip())
 }
 
 pub fn rules_list(conn: &Connection, thread: &ThreadRef) -> StoreResult<SplitRulesListResponse> {

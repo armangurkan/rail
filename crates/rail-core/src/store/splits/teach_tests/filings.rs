@@ -95,8 +95,12 @@ pub(super) fn teach_together(
 }
 
 pub(super) fn restore_together(db: &mut Connection, undo: &SplitTeachBulkUndoRequest) {
+    restore_together_at(db, undo, NOW + 26);
+}
+
+pub(super) fn restore_together_at(db: &mut Connection, undo: &SplitTeachBulkUndoRequest, now: i64) {
     let proof = prepare_bulk_undo(db, undo).unwrap();
-    write(db, |tx| rules::teach_bulk_undo(tx, undo, &proof, NOW + 26));
+    write(db, |tx| rules::teach_bulk_undo(tx, undo, &proof, now));
 }
 
 /// The group never leaves its split: not before the review of the Inbox, and not after it.

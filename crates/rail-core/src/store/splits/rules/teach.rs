@@ -361,6 +361,7 @@ impl Context {
             before: BeforeImage {
                 change: change.clone(),
                 previous: previous.and_then(|rule| rule.0),
+                previous_at: time_of_choice(tx, &change)?,
             },
         };
         let revision = if request.forget_example {
@@ -405,7 +406,7 @@ pub(in crate::store::splits) fn teach_undo(
         if before.forget_only {
             next_rule_revision(tx)?;
         } else {
-            write_rule(tx, &restore, now)?;
+            write_rule(tx, &restore, before.before.previous_at.unwrap_or(now))?;
         }
         if before.changed_lesson {
             crate::store::splits::personal::restore(

@@ -17,6 +17,13 @@ pub(crate) fn expire_bulk_undo(tx: &Transaction<'_>, now: i64) -> StoreResult<bo
         != 0)
 }
 
+/// The choice that stood for one conversation before the group action.
+pub(super) struct Previous {
+    pub(super) thread: i64,
+    pub(super) decision: Option<RuleDecision>,
+    pub(super) at: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Image {
     selection: ConfigRevision,
@@ -25,6 +32,9 @@ struct Image {
     after: i64,
     decision: RuleDecision,
     previous: BTreeMap<i64, Option<RuleDecision>>,
+    /// The time of each choice that stood before. The Undo gives it back.
+    #[serde(default)]
+    times: BTreeMap<i64, i64>,
     examples: examples::Delta,
 }
 
@@ -33,7 +43,7 @@ pub(super) fn save(
     scope: &Scope,
     decision: RuleDecision,
     after: i64,
-    previous: Vec<(i64, Option<RuleDecision>)>,
+    previous: Vec<Previous>,
     examples: examples::Delta,
     now: i64,
 ) -> StoreResult<UndoToken> {
@@ -44,7 +54,14 @@ pub(super) fn save(
         epoch: scope.epoch,
         after,
         decision,
-        previous: previous.into_iter().collect(),
+        times: previous
+            .iter()
+            .filter_map(|rule| Some((rule.thread, rule.at?)))
+            .collect(),
+        previous: previous
+            .into_iter()
+            .map(|rule| (rule.thread, rule.decision))
+            .collect(),
         examples,
     };
     let token = UndoToken::new();
@@ -156,8 +173,9 @@ pub(in crate::store::splits) fn teach_bulk_undo(
         image.examples.restore(tx, scope.split, &proof.restored)?;
         // This increment consumes the singleton Undo through its supersession trigger.
         let revision = next_rule_revision(tx)?;
-        for t in &targets {
-            write_rule_at(tx, &t.change, now, revision)?;
+        for (thread, target) in request.threads.iter().zip(&targets) {
+            let at = image.times.get(&thread.thread_id).copied();
+            write_rule_at(tx, &target.change, at.unwrap_or(now), revision)?;
         }
         project(tx, &targets)?;
         let state = runtime(tx)?;

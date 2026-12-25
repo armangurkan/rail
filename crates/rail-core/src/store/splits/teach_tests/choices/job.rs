@@ -188,7 +188,7 @@ fn habit() -> (Connection, SplitSnapshot) {
     (db, config)
 }
 
-fn similar_mail(db: &mut Connection, id: i64) {
+pub(super) fn similar_mail(db: &mut Connection, id: i64) {
     arrive(db, 1, id, &format!("Pager alert {id}"), ALERT);
 }
 

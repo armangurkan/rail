@@ -62,6 +62,8 @@ pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
 }
 
 /// `CROSS JOIN` makes SQLite start at the choices. By itself it starts at all conversations.
+///
+/// The time comes before the revision: an Undo gives an old choice a new revision and its old time.
 pub(super) fn list() -> String {
     let consent = consent::current_sql("a");
     let own = personal::OWN_NOTE;
@@ -85,7 +87,8 @@ pub(super) fn list() -> String {
             AND r.decision<>'cleared'
          LEFT JOIN split_personal_examples e ON e.thread_id=p.thread_id AND e.split_id=p.split_id
          LEFT JOIN split_choice_notes n ON n.thread_id=p.thread_id AND n.split_id=p.split_id
-         ORDER BY coalesce(r.revision,0) DESC,coalesce(e.ordinal,0) DESC,p.thread_id DESC"
+         ORDER BY coalesce(r.updated_at,0) DESC,coalesce(r.revision,0) DESC,
+            coalesce(e.ordinal,0) DESC,p.thread_id DESC"
     )
 }
 
