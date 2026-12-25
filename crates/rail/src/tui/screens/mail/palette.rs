@@ -233,7 +233,7 @@ impl MailScreen {
     }
 
     /// Display settings, each saying what it will do next.
-    fn toggles(&self) -> [(&'static str, &'static str, Target); 10] {
+    fn toggles(&self) -> [(&'static str, &'static str, Target); 11] {
         let hints = if self.hints {
             "Turn the key hints off"
         } else {
@@ -293,6 +293,11 @@ impl MailScreen {
             (rich, "rich-html", Target::RichHtml),
             (images, "images", Target::Images),
             (remote, "remote-images", Target::RemoteImages),
+            (
+                self.teach_similar.row(),
+                "teach-similar",
+                Target::TeachSimilar,
+            ),
         ]
     }
 

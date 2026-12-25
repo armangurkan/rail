@@ -58,6 +58,7 @@ pub(crate) mod splits;
 #[cfg(test)]
 mod splits_tests;
 pub(in crate::tui::screens) mod status;
+mod teach_similar_toggle;
 #[cfg(test)]
 mod tests;
 mod themes;
@@ -92,6 +93,7 @@ pub use list::MAX_WINDOW;
 pub use list::{ListWindow, Place};
 pub use sidebar::Sidebar;
 pub use status::{DaemonState, StatusBar, Summary, error_line};
+use teach_similar_toggle::TeachSimilar;
 pub(crate) use themes::{Saved, write_general};
 pub use view::Glyphs;
 pub(crate) use view::visible_offset;
@@ -137,6 +139,8 @@ pub struct MailContext {
     pub bulk_confirm: u32,
     /// `general.hints`: the key hints in the bottom bar.
     pub hints: bool,
+    /// `general.teach_similar`: a split choice also files similar mail.
+    pub teach_similar: bool,
     /// `general.clock`: the time of day at the right edge of the header.
     pub show_clock: bool,
     /// `general.thread_order`: how the reader runs a thread's older messages; `:thread-order`
@@ -245,6 +249,7 @@ pub struct MailScreen {
     pub(crate) themes: themes::ThemeState,
     /// The key hints are shown: from the config, then whatever `:hints` chose this session.
     hints: bool,
+    teach_similar: TeachSimilar,
     /// The header's clock is shown: from the config, then whatever `:clock` chose this session.
     show_clock: bool,
     /// The saved searches, from the config and then from every `SavedSearchesChanged`.
@@ -302,6 +307,7 @@ impl MailScreen {
         let open_files = OpenFiles::new(&ctx.paths.cache_dir);
         let themes = themes::ThemeState::new(ctx.theme_choice);
         let hints = ctx.hints;
+        let teach_similar = TeachSimilar::new(ctx.teach_similar);
         let show_clock = ctx.show_clock;
         let saved = ctx.saved_searches.clone();
         let search_counts = ctx.saved_search_counts;
@@ -333,6 +339,7 @@ impl MailScreen {
             bulk: bulk::BulkState::default(),
             themes,
             hints,
+            teach_similar,
             show_clock,
             saved,
             search_counts,

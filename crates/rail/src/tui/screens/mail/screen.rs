@@ -49,6 +49,7 @@ impl Screen for MailScreen {
             Msg::Tick => {
                 self.tick = self.tick.wrapping_add(1);
                 self.status.tick(self.tick);
+                self.say_teach_similar();
                 self.opened_attachments.expire(self.tick);
                 let mut effects = self.keymap_trial_tick();
                 effects.extend(self.split_tick());

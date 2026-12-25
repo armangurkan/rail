@@ -44,6 +44,7 @@ mod snooze;
 #[path = "splits_acceptance_tests.rs"]
 mod splits_acceptance_tests;
 mod state;
+mod teach_similar;
 mod themes;
 mod unified;
 

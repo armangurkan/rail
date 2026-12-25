@@ -30,9 +30,14 @@ struct Choice {
     said: String,
 }
 
-impl Choice {
-    fn is_in(&self, report: &SplitLearnedNotice) -> bool {
-        report.since < self.revision && self.revision <= report.through
+impl Learned {
+    /// The newest choice with what it does, once, when `report` is about it.
+    fn take(&mut self, report: &SplitLearnedNotice) -> Option<(Choice, SplitTeaching)> {
+        let effect = report.effect?;
+        let choice = self.choice.take_if(|choice| {
+            report.since < choice.revision && choice.revision <= report.through
+        })?;
+        Some((choice, effect))
     }
 }
 
@@ -40,12 +45,13 @@ impl MailScreen {
     /// The newest split action of this window is saved. `revision` is `None` for one that is
     /// no choice, and `said` is what the status line says about it.
     pub(super) fn choice_saved(&mut self, revision: Option<RulesRevision>, said: Option<String>) {
-        let early = self.split.learned.early.take();
-        self.split.learned.choice = revision
+        let learned = &mut self.split.learned;
+        learned.choice = revision
             .zip(said.filter(|said| stem(said).is_some()))
             .map(|(revision, said)| Choice { revision, said });
-        if let Some(report) = early {
-            self.say_what_it_teaches(&report);
+        let early = learned.early.take();
+        if let Some((choice, effect)) = early.and_then(|report| learned.take(&report)) {
+            self.say_what_it_teaches(&choice, effect);
         }
     }
 
@@ -54,39 +60,36 @@ impl MailScreen {
         self.split.learned = Learned::default();
     }
 
-    /// Rail has learned from choices: the status line speaks about the newest one of this
-    /// window, and an open Teach me page reads again.
+    /// Rail has learned: the status line speaks about the newest choice of this window or
+    /// about the switch, and an open Teach me page reads again.
     pub(super) fn split_learned(&mut self, report: SplitLearnedNotice) -> Vec<Effect> {
-        // Without a choice on its way an early report could only match a later one by accident:
-        // the numbers start again after "Delete saved split data".
-        if !self.say_what_it_teaches(&report) && report.effect.is_some() && self.split_choice_sent()
-        {
+        if let Some((choice, effect)) = self.split.learned.take(&report) {
+            self.say_what_it_teaches(&choice, effect);
+        } else if report.effect.is_some() && self.split_choice_sent() {
+            // Without a choice on its way an early report could only match a later one by
+            // accident: the numbers start again after "Delete saved split data".
             self.split.learned.early = Some(report);
         }
+        self.teach_similar_reported(report.teaches_similar);
         self.read_teach_again(SplitUi::learned)
     }
 
-    /// Whether `report` was about the newest choice, which then has its answer.
-    fn say_what_it_teaches(&mut self, report: &SplitLearnedNotice) -> bool {
-        let Some(effect) = report.effect else {
-            return false;
-        };
-        let newest = &mut self.split.learned.choice;
-        let Some(choice) = newest.take_if(|choice| choice.is_in(report)) else {
-            return false;
-        };
+    /// Add to the standing notice of `choice` what it does. Another notice stays as it is.
+    fn say_what_it_teaches(&mut self, choice: &Choice, effect: SplitTeaching) {
         let standing = self.status.notice();
-        let stands = standing.is_none_or(|text| text == choice.said);
-        if stands && let Some((stem, sentence)) = stem(&choice.said).zip(sentence(effect)) {
-            let undo = if self.split_undo_available() {
-                UNDO
-            } else {
-                ""
-            };
-            self.status
-                .notify(format!("{stem} {sentence}{undo}"), self.tick);
+        if standing.is_some_and(|text| text != choice.said) {
+            return;
         }
-        true
+        let Some((stem, sentence)) = stem(&choice.said).zip(sentence(effect)) else {
+            return;
+        };
+        let undo = if self.split_undo_available() {
+            UNDO
+        } else {
+            ""
+        };
+        self.status
+            .notify(format!("{stem} {sentence}{undo}"), self.tick);
     }
 }
 

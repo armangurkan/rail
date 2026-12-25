@@ -190,6 +190,11 @@ pub enum MailEvent {
     HintsSaved {
         result: Result<(), String>,
     },
+    /// `config.toml` was written for `:teach-similar`; the error is a config or IO error's text.
+    TeachSimilarSaved {
+        on: bool,
+        result: Result<(), String>,
+    },
     /// `config.toml` was written for `:clock`; the error is a config or IO error's text.
     ClockSaved {
         result: Result<(), String>,
@@ -438,6 +443,11 @@ impl fmt::Debug for MailEvent {
                 .finish(),
             Self::HintsSaved { result } => f
                 .debug_struct("HintsSaved")
+                .field("ok", &result.is_ok())
+                .finish(),
+            Self::TeachSimilarSaved { on, result } => f
+                .debug_struct("TeachSimilarSaved")
+                .field("on", on)
                 .field("ok", &result.is_ok())
                 .finish(),
             Self::ClockSaved { result } => f

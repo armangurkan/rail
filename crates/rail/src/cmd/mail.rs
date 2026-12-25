@@ -100,6 +100,7 @@ fn context(
             Vec::new()
         }),
         hints: config.general.hints,
+        teach_similar: config.general.teach_similar,
         show_clock: config.general.clock,
         thread_order: config.general.thread_order,
         rich_html: config.general.rich_html,

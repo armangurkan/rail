@@ -4,6 +4,7 @@ use rail_core::ops::splits::{SplitLearnedNotice, SplitTeaching, SplitTeachingSta
 
 use super::*;
 use crate::tui::screens::mail::split_learned::sentence;
+use crate::tui::screens::mail::status::NOTICE_TICKS;
 
 const CLOSED: &str = "Split choices saved. Undo";
 
@@ -196,6 +197,38 @@ async fn a_late_report_shows_without_undo_when_undo_ended() {
         pass(screen, ticks);
         assert_eq!(screen.status.notice(), None, "the first notice has ended");
         assert_eq!(after(screen, report(1, 2, TWELVE)).as_deref(), Some(then));
+        fixture.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_choice_speaks_before_the_end_of_the_switch() {
+    for (state, first) in [
+        (
+            State::Teaches,
+            "Split choices saved. 12 similar conversations follow. Undo",
+        ),
+        (State::Pending, CLOSED),
+    ] {
+        let (mut fixture, commit) = moving(Window::Closed).await;
+        let screen = &mut fixture.screen;
+        let off = SplitLearnedNotice {
+            teaches_similar: false,
+            ..report(1, 1, None)
+        };
+        let ended = after(screen, off);
+        assert_eq!(
+            ended.as_deref(),
+            Some("Your choices teach no similar mail now.")
+        );
+        assert_eq!(save(screen, commit), CLOSED);
+        let both = after(screen, report(1, 2, Some((state, 12))));
+        assert_eq!(both.as_deref(), Some(first));
+        for _ in 0..=NOTICE_TICKS {
+            drop(screen.update(Msg::Tick));
+        }
+        let then = screen.status.notice();
+        assert_eq!(then, Some("Your choices teach similar mail now."));
         fixture.stop().await;
     }
 }

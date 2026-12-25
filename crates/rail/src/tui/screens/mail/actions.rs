@@ -585,6 +585,7 @@ impl MailScreen {
             MailEvent::KeymapBuilt { preset, result } => self.keymap_built(preset, result),
             MailEvent::KeymapSaved { result } => self.setting_saved("key preset", result),
             MailEvent::HintsSaved { result } => self.setting_saved("hints setting", result),
+            MailEvent::TeachSimilarSaved { on, result } => self.teach_similar_saved(on, result),
             MailEvent::ClockSaved { result } => self.setting_saved("clock setting", result),
             MailEvent::SearchCountsSaved { result } => {
                 self.setting_saved("saved-search counts setting", result)

@@ -39,6 +39,8 @@ pub enum Target {
     Keymap,
     /// `:hints`: turn the key hints off or on.
     Hints,
+    /// `:teach-similar`: a split choice also files similar mail, or not.
+    TeachSimilar,
     /// `:clock`: show or hide the time of day in the header.
     Clock,
     /// `:time`: 24-hour or 12-hour times.

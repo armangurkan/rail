@@ -671,6 +671,7 @@ impl MailScreen {
             Target::Accent => self.open_accent_picker(),
             Target::Keymap => self.open_keymap_picker(),
             Target::Hints => self.toggle_hints(),
+            Target::TeachSimilar => self.toggle_teach_similar(),
             Target::Clock => self.toggle_clock(),
             Target::Time => self.toggle_time(),
             Target::ThreadOrder => self.toggle_thread_order(),

@@ -514,6 +514,7 @@ pub fn mail_ctx(paths: &Paths, fake: Arc<FakeDaemon>) -> MailContext {
         split_threshold: SPLIT_THRESHOLD,
         bulk_confirm: 50,
         hints: true,
+        teach_similar: true,
         show_clock: true,
         thread_order: ThreadOrder::Oldest,
         rich_html: true,
