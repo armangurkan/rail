@@ -103,6 +103,18 @@ fn a_reset_takes_the_lesson_back_and_keeps_a_saved_example() {
     assert_eq!(lessons(&db, &config), [(3, 0, 1, false)]);
 }
 
+/// The person pressed `t` and took the choice back.
+#[test]
+fn a_saved_example_without_a_choice_does_not_file_its_own_conversation() {
+    let (mut db, config) = readable();
+    save(&mut db, &config, 1, Include, true, false);
+    reset(&mut db, &config, 1);
+    teach_choices(&mut db, &config);
+    write(&mut db, |tx| mark_dirty(tx, &[1, 3], DirtyReason::Semantic));
+    review(&mut db);
+    assert_eq!(inside(&db, &config, &[1, 3]), [3]);
+}
+
 /// The person pressed `t` and took the choice back before the job looked at it.
 #[test]
 fn a_saved_example_without_a_choice_gets_its_note() {

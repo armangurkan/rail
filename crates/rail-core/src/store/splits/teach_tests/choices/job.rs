@@ -105,7 +105,7 @@ fn only_a_changed_lesson_gives_a_new_view() {
     assert_ne!(view(&db), before, "a lesson");
 }
 
-fn ask(db: &mut Connection, config: &mut SplitSnapshot, question: &str) {
+pub(super) fn ask(db: &mut Connection, config: &mut SplitSnapshot, question: &str) {
     config.definitions[0].question = question.into();
     config.revision = ConfigRevision::from_bytes(question.as_bytes());
     write(db, |tx| reconcile(tx, config));

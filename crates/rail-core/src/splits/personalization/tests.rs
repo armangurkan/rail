@@ -136,6 +136,35 @@ fn one_lesson_transfers_both_choices_across_identifiers_and_distinct_incident_wo
     );
 }
 
+/// What the lessons of a split with this question decide. Here a lesson holds its words only.
+fn decide_for_criterion_with_witness(
+    query: &Features,
+    examples: &[(RuleDecision, Features)],
+    criterion: &str,
+    account_address: &str,
+) -> Option<(RuleDecision, usize)> {
+    let lessons: Vec<Lesson> = examples
+        .iter()
+        .map(|(decision, features)| Lesson {
+            decision: *decision,
+            features: features.clone(),
+            names: None,
+        })
+        .collect();
+    let question = Question::of(criterion).ok()?;
+    decide_named((query, 0), &lessons, &question, account_address)
+}
+
+fn decide_for_criterion(
+    query: &Features,
+    examples: &[(RuleDecision, Features)],
+    criterion: &str,
+    account_address: &str,
+) -> Option<RuleDecision> {
+    decide_for_criterion_with_witness(query, examples, criterion, account_address)
+        .map(|(decision, _)| decision)
+}
+
 fn for_split(
     query: &Features,
     examples: &[(RuleDecision, Features)],

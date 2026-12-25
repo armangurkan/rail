@@ -125,35 +125,13 @@ pub fn extract_with_evidence(input: &CanonicalInput, evidence: MailEvidence) -> 
 /// Compare recurring text templates when no criterion is supplied.
 #[must_use]
 pub fn decide(query: &Features, examples: &[(RuleDecision, Features)]) -> Option<RuleDecision> {
-    vote(query, examples, None).map(|(decision, _)| decision)
-}
-
-/// A single strong example can vote either way. A paraphrased operational
-/// incident also needs affirmative current evidence and scope from the user's
-/// criterion. Hash specific criterion terms with the canonical account address.
-/// A disagreement among eligible examples always leaves the decision open.
-#[must_use]
-pub fn decide_for_criterion(
-    query: &Features,
-    examples: &[(RuleDecision, Features)],
-    criterion: &str,
-    account_address: &str,
-) -> Option<RuleDecision> {
-    decide_for_criterion_with_witness(query, examples, criterion, account_address)
-        .map(|(decision, _)| decision)
-}
-
-/// Also return the index of the first supporting example in the supplied
-/// order. The witness is valid for this exact collection of lessons.
-#[must_use]
-pub fn decide_for_criterion_with_witness(
-    query: &Features,
-    examples: &[(RuleDecision, Features)],
-    criterion: &str,
-    account_address: &str,
-) -> Option<(RuleDecision, usize)> {
-    let scope = criterion::Scope::new(query, criterion, account_address)?;
-    vote(query, examples, Some(&scope))
+    if examples.len() > MAX_EXAMPLES_PER_SCOPE {
+        return None;
+    }
+    let supporting = examples
+        .iter()
+        .filter(|(_, example)| strongly_matches(query, example, None));
+    unanimous(supporting.map(|(decision, _)| (*decision, 0))).map(|(decision, _)| decision)
 }
 
 /// One lesson for the comparison. `names` is `None` until its mail was read for today's question.
@@ -163,7 +141,12 @@ pub struct Lesson {
     pub names: Option<i64>,
 }
 
-/// `lessons` stand newest first. The witness is the first lesson that supports the decision.
+/// A single strong lesson can vote either way. A paraphrased operational incident also needs
+/// affirmative current evidence and scope from the user's question. A disagreement among the
+/// supporting lessons always leaves the decision open.
+///
+/// `lessons` stand newest first. The witness is the first lesson that supports the decision, and
+/// it is valid for this exact collection of lessons.
 #[must_use]
 pub fn decide_named(
     query: (&Features, i64),
@@ -181,21 +164,6 @@ pub fn decide_named(
         }) && strongly_matches(query.0, &lesson.features, Some(&scope))
     });
     unanimous(supporting.map(|(index, lesson)| (lesson.decision, index)))
-}
-
-fn vote(
-    query: &Features,
-    examples: &[(RuleDecision, Features)],
-    scope: Option<&criterion::Scope>,
-) -> Option<(RuleDecision, usize)> {
-    if examples.len() > MAX_EXAMPLES_PER_SCOPE {
-        return None;
-    }
-    let supporting = examples
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, example))| strongly_matches(query, example, scope));
-    unanimous(supporting.map(|(index, (decision, _))| (*decision, index)))
 }
 
 /// The first of the decisions, when no other one is the opposite.

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::types::StoreResult;
 use super::{SplitStoreError, input, thread_ref};
 use crate::ops::splits::SplitTeachApplyRequest;
-use crate::splits::personalization::{self, Features};
+use crate::splits::personalization::{self, Features, Lesson, Question, noted_hash};
 use crate::splits::{
     CanonicalInput, MailEvidence, PreparedInput, RuleDecision, SplitId, ThreadRef, UndoToken,
 };
@@ -510,22 +510,39 @@ pub(super) fn classify_open(
         .filter(|(_, resolution)| resolution.is_open())
         .map(|(split, _)| split.to_string())
         .collect();
-    scopes.retain(|(split, _)| open.contains(split));
+    scopes.retain(|scope| open.contains(&scope.split));
     decide(conn, thread, input, &scopes)
 }
 
-/// The enabled question splits that have a lesson of this account, each with its question.
-fn lesson_scopes(conn: &Connection, account: i64) -> StoreResult<Vec<(String, String)>> {
-    let mut scopes = conn.prepare_cached(
-        "SELECT p.split_id,d.question FROM split_personal_scopes p
+/// An enabled question split that has a lesson of one account.
+struct LessonScope {
+    split: String,
+    question: Question,
+    /// Stands in each note whose names were read for this question.
+    hash: String,
+}
+
+/// A split whose question a comparison of words cannot check is left out.
+fn lesson_scopes(conn: &Connection, account: i64) -> StoreResult<Vec<LessonScope>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT p.split_id,d.question,d.question_hash FROM split_personal_scopes p
         JOIN split_definitions d ON d.id=p.split_id AND d.enabled=1 AND d.question_hash<>''
         WHERE p.account_id=?1 AND EXISTS(SELECT 1 FROM split_personal_examples e
           WHERE e.account_id=p.account_id AND e.split_id=p.split_id AND e.shown IS NULL)
         ORDER BY p.split_id LIMIT 20",
     )?;
-    Ok(scopes
-        .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut rows = statement.query([account])?;
+    let mut scopes = Vec::new();
+    while let Some(row) = rows.next()? {
+        if let Ok(question) = Question::of(&row.get::<_, String>(1)?) {
+            scopes.push(LessonScope {
+                split: row.get(0)?,
+                question,
+                hash: noted_hash(&row.get::<_, String>(2)?),
+            });
+        }
+    }
+    Ok(scopes)
 }
 
 /// Let the lessons of these splits decide, and return whether one of them did.
@@ -533,12 +550,12 @@ fn decide(
     conn: &Connection,
     thread: &ThreadRef,
     input: &CanonicalInput,
-    scopes: &[(String, String)],
+    scopes: &[LessonScope],
 ) -> StoreResult<bool> {
     if scopes.is_empty() {
         return Ok(false);
     }
-    let Some(query) = personalization::extract(input) else {
+    let Some(words) = personalization::extract(input) else {
         return Ok(false);
     };
     conn.prepare_cached(
@@ -547,8 +564,14 @@ fn decide(
     )?
     .execute([thread.thread_id])?;
     let mut decided = false;
-    for (split, criterion) in scopes {
-        if let Some((choice, ordinal)) = classify_scope(conn, thread, split, criterion, &query)? {
+    for LessonScope {
+        split,
+        question,
+        hash,
+    } in scopes
+    {
+        let found = classify_scope(conn, thread, split, question, hash, (&words, input))?;
+        if let Some((choice, ordinal)) = found {
             apply_scope_choice(conn, thread, split, choice, ordinal)?;
             decided = true;
         }
@@ -556,19 +579,26 @@ fn decide(
     Ok(decided)
 }
 
+/// What the lessons of one split say about a mail, and the ordinal of the lesson that decides.
+/// `hash` belongs to `question`: the names in a note with another hash do not count.
 fn classify_scope(
     conn: &Connection,
     thread: &ThreadRef,
     split: &str,
-    criterion: &str,
-    query: &Features,
+    question: &Question,
+    hash: &str,
+    (words, input): (&Features, &CanonicalInput),
 ) -> StoreResult<Option<(RuleDecision, i64)>> {
     let mut statement = conn.prepare_cached(
-            "SELECT decision,features,ordinal FROM split_personal_examples
-            WHERE account_id=?1 AND split_id=?2 AND thread_id<>?3 AND shown IS NULL ORDER BY ordinal DESC LIMIT 128",
-        )?;
-    let mut records = statement.query(params![thread.account_id, split, thread.thread_id])?;
-    let mut examples = Vec::new();
+        "SELECT e.decision,e.features,e.ordinal,
+          CASE WHEN n.features IS NOT NULL AND n.question_hash=?4 THEN n.names END
+        FROM split_personal_examples e
+        LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
+        WHERE e.account_id=?1 AND e.split_id=?2 AND e.thread_id<>?3 AND e.shown IS NULL
+        ORDER BY e.ordinal DESC LIMIT 128",
+    )?;
+    let mut records = statement.query(params![thread.account_id, split, thread.thread_id, hash])?;
+    let mut lessons = Vec::new();
     let mut ordinals = Vec::new();
     while let Some(record) = records.next()? {
         let bytes = record
@@ -578,16 +608,16 @@ fn classify_scope(
         let Some(features) = Features::decode(bytes) else {
             return Ok(None);
         };
-        examples.push((decision(record.get(0)?)?, features));
+        lessons.push(Lesson {
+            decision: decision(record.get(0)?)?,
+            features,
+            names: record.get(3)?,
+        });
         ordinals.push(record.get::<_, i64>(2)?);
     }
-    Ok(personalization::decide_for_criterion_with_witness(
-        query,
-        &examples,
-        criterion,
-        &thread.account_address,
-    )
-    .map(|(choice, index)| (choice, ordinals[index])))
+    let query = (words, question.seen_in(input));
+    let found = personalization::decide_named(query, &lessons, question, &thread.account_address);
+    Ok(found.map(|(choice, index)| (choice, ordinals[index])))
 }
 
 fn apply_scope_choice(

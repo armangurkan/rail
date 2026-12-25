@@ -1,20 +1,19 @@
-//! The comparisons that do not read names. For them each part of a name is a word.
+//! Sites in letters of another alphabet, and questions that hold no usable words.
 
-use super::super::decide_for_criterion;
 use super::*;
 
 /// Whether a choice about the first mail decides the second one. Both hold the notice and a
-/// sentence of their own.
+/// sentence of their own. A split whose question cannot be compared takes no part.
 fn decides(asked: &str, taught: &str, new: &str) -> bool {
     let [taught, new] = [taught, new].map(|sentence| {
         let body = format!("{} {sentence}", NOTICE.1);
-        extract(&about(1, "sales@c.example", (NOTICE.0, &body))).unwrap()
+        about(1, "sales@c.example", (NOTICE.0, &body))
     });
-    decide_for_criterion(&new, &[(RuleDecision::Include, taught)], asked, OWNER).is_some()
+    Question::of(asked).is_ok() && follows(asked, &taught, &new)
 }
 
 #[test]
-fn a_comparison_without_names_looks_for_each_part_of_a_name() {
+fn a_site_in_another_alphabet_must_stand_in_both_mails() {
     for site in ["café.example", "пример.рф"] {
         let asked = format!("Kiln mail from {site}");
         let named = format!("Read {site} first.");
@@ -25,7 +24,7 @@ fn a_comparison_without_names_looks_for_each_part_of_a_name() {
 }
 
 #[test]
-fn a_comparison_without_names_is_silent_for_a_blank_or_a_very_long_question() {
+fn a_blank_or_a_very_long_question_decides_nothing() {
     let asked = |text: &str| decides(text, "Read it first.", "Read it first.");
     assert!(asked("Kiln mail"));
     assert!(!asked(" \n"));

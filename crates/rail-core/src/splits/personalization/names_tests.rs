@@ -4,8 +4,8 @@
 use super::names::{Question, QuestionProblem};
 use super::tests::mail;
 use super::{
-    Features, Lesson, MAX_EXAMPLES_PER_SCOPE, MAX_TERMS, decide_for_criterion_with_witness,
-    decide_named, extract,
+    Features, Lesson, MAX_EXAMPLES_PER_SCOPE, MAX_TERMS, criterion, decide_named, extract,
+    strongly_matches,
 };
 use crate::splits::{
     CanonicalInput, RawConversation, RawMessage, RuleDecision, ThreadRef, canonical_input,
@@ -755,7 +755,7 @@ fn the_wide_comparison_of_incidents_needs_each_name() {
 }
 
 #[test]
-fn a_question_without_names_decides_as_the_plain_comparison() {
+fn a_question_without_names_compares_the_words_alone() {
     let (taught, new) = (from(1, "studio@b.example"), from(2, "shop@c.example"));
     let query = extract(&new).unwrap();
     for asked in [
@@ -766,12 +766,13 @@ fn a_question_without_names_decides_as_the_plain_comparison() {
         "Glazed bowls and nothing else",
     ] {
         let question = question(asked);
+        let scope = criterion::Scope::new(&query, asked, OWNER).unwrap();
+        let similar = strongly_matches(&query, &extract(&taught).unwrap(), Some(&scope));
         for decision in [RuleDecision::Include, RuleDecision::Exclude] {
-            let plain = [(decision, extract(&taught).unwrap())];
             let named = [lesson(decision, &taught, &question)];
             assert_eq!(
                 decide_named((&query, question.seen_in(&new)), &named, &question, OWNER),
-                decide_for_criterion_with_witness(&query, &plain, asked, OWNER),
+                similar.then_some((decision, 0)),
                 "{asked}"
             );
         }
