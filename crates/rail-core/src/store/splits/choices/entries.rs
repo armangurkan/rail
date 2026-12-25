@@ -50,8 +50,19 @@ pub(super) struct Note {
 /// Each conversation with a standing choice, a lesson or a note, newest choice first. The mail of
 /// an account without a consent is left out.
 pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
+    let mut statement = conn.prepare_cached(&list())?;
+    let mut rows = statement.query([])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(entry(row)?);
+    }
+    Ok(entries)
+}
+
+/// `CROSS JOIN` makes SQLite start at the choices. By itself it starts at all conversations.
+pub(super) fn list() -> String {
     let consent = consent::current_sql("a");
-    let mut statement = conn.prepare_cached(&format!(
+    format!(
         "WITH pairs(thread_id,split_id) AS (
             SELECT thread_id,split_id FROM split_rules
                 WHERE scope='conversation' AND decision<>'cleared'
@@ -63,7 +74,7 @@ pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
             e.decision,e.fact IS 'choice',e.features IS n.features,
             n.rule_revision,n.input_revision,n.question_hash,n.reason,n.names,n.features
          FROM pairs p
-         JOIN threads t ON t.id=p.thread_id
+         CROSS JOIN threads t ON t.id=p.thread_id
          JOIN split_thread_state s ON s.thread_id=p.thread_id
          JOIN split_accounts a ON a.account_id=t.account_id AND {consent}
          LEFT JOIN split_rules r ON r.account_id=t.account_id AND r.split_id=p.split_id
@@ -72,13 +83,7 @@ pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
          LEFT JOIN split_personal_examples e ON e.thread_id=p.thread_id AND e.split_id=p.split_id
          LEFT JOIN split_choice_notes n ON n.thread_id=p.thread_id AND n.split_id=p.split_id
          ORDER BY coalesce(r.revision,0) DESC,coalesce(e.ordinal,0) DESC,p.thread_id DESC"
-    ))?;
-    let mut rows = statement.query([])?;
-    let mut entries = Vec::new();
-    while let Some(row) = rows.next()? {
-        entries.push(entry(row)?);
-    }
-    Ok(entries)
+    )
 }
 
 fn entry(row: &Row<'_>) -> StoreResult<Entry> {
