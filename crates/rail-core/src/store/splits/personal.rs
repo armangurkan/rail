@@ -28,10 +28,22 @@ pub(super) fn decision(value: i64) -> StoreResult<RuleDecision> {
     }
 }
 
-/// The lessons that the user gave with one conversation. The `+` keeps SQLite from walking every
+/// The `fact` of a lesson that the background job wrote for a standing choice. Such a lesson comes
+/// back from its choice, so no Undo keeps a copy of it, and it leaves a full split first.
+pub(super) const FROM_CHOICE: &str = "choice";
+
+/// The reason in the note of a choice that must not teach.
+pub(super) const FORGOTTEN: &str = "forgotten";
+
+/// Which lesson leaves a full split, account or store. A `WHERE` can follow.
+pub(super) const FIRST_TO_LEAVE: &str =
+    "SELECT coalesce(min(CASE WHEN fact='choice' THEN ordinal END),min(ordinal))
+     FROM split_personal_examples";
+
+/// The examples that the user saved with one conversation. The `+` keeps SQLite from walking every
 /// lesson of the account.
 pub(super) const LESSONS: &str = "SELECT split_id,decision FROM split_personal_examples
-     WHERE thread_id=?1 AND +account_id=?2";
+     WHERE thread_id=?1 AND +account_id=?2 AND fact IS NOT 'choice'";
 
 pub(super) fn lessons(
     conn: &Connection,
@@ -92,6 +104,9 @@ pub(super) fn remember(
     // The selected Undo CAS admits only the latest rules revision. Its previous
     // example or the displaced oldest example share one compact, expiring slot.
     conn.execute("DELETE FROM split_personal_undo", [])?;
+    if request.forget_example {
+        mark_forgotten(conn, &request.thread, &split)?;
+    }
     let displaced = if previous.is_some() || features.is_none() {
         previous
     } else {
@@ -99,14 +114,17 @@ pub(super) fn remember(
     };
     let mut gone = None;
     if let Some(ordinal) = displaced {
-        let (previous_bytes, previous_sign, previous_shown) = backup_example(conn, ordinal, token)?;
-        if previous == Some(ordinal)
-            && previous_sign == sign(request.decision)
-            && previous_shown == feedback.map(|f| sign(f.shown))
-            && features
-                .as_ref()
-                .is_some_and(|current| current.encode() == previous_bytes)
-        {
+        let example = stored(conn, ordinal)?;
+        if !example.from_choice {
+            backup_example(conn, ordinal, token, &example.words)?;
+        }
+        let answer = (sign(request.decision), feedback.map(|f| sign(f.shown)));
+        if previous == Some(ordinal) && example.has(answer, features.as_ref()) {
+            // The lesson of a choice becomes a saved example. The mail that it filed stays.
+            conn.execute(
+                "UPDATE split_personal_examples SET fact=NULL WHERE ordinal=?1 AND fact='choice'",
+                [ordinal],
+            )?;
             return Ok(());
         }
         gone = withdraw(conn, ordinal)?;
@@ -118,6 +136,27 @@ pub(super) fn remember(
                 feedback.map(|f| f.fact.key())])?;
     }
     gone.map_or(Ok(()), |gone| hand_over(conn, &gone))
+}
+
+/// A Forget also ends what the standing choice teaches, with or without a lesson. The mark holds
+/// until the choice changes.
+fn mark_forgotten(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<()> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO split_choice_notes
+            (thread_id,split_id,rule_revision,input_revision,question_hash,reason)
+         SELECT s.thread_id,?2,coalesce((SELECT r.revision FROM split_rules r
+                JOIN threads t ON t.remote_id=r.subject AND t.id=r.thread_id
+                WHERE r.account_id=?3 AND r.split_id=?2 AND r.scope='conversation'
+                  AND r.thread_id=?1 AND r.decision<>'cleared'),0),s.dirty_revision,'',?4
+         FROM split_thread_state s WHERE s.thread_id=?1",
+    )?
+    .execute(params![
+        thread.thread_id,
+        split,
+        thread.account_id,
+        FORGOTTEN
+    ])?;
+    Ok(())
 }
 
 fn lesson_of(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<Option<i64>> {
@@ -160,6 +199,23 @@ pub(super) fn withdraw(conn: &Connection, ordinal: i64) -> StoreResult<Option<Go
             })
         })
         .optional()?)
+}
+
+/// Delete the lesson that the job wrote for a choice after a saved example of the same conversation
+/// had left. The saved example can then come back.
+pub(super) fn withdraw_from_choice(
+    conn: &Connection,
+    thread: i64,
+    split: &str,
+) -> StoreResult<Option<Gone>> {
+    let lesson = conn
+        .prepare_cached(
+            "SELECT ordinal FROM split_personal_examples
+             WHERE thread_id=?1 AND split_id=?2 AND fact='choice'",
+        )?
+        .query_row(params![thread, split], |r| r.get(0))
+        .optional()?;
+    lesson.map_or(Ok(None), |ordinal| withdraw(conn, ordinal))
 }
 
 /// The newest plain lesson of the same account, split and decision takes the mail that a deleted
@@ -215,34 +271,63 @@ fn lesson_features(
     }
 }
 
+struct Stored {
+    words: Vec<u8>,
+    decision: i64,
+    shown: Option<i64>,
+    from_choice: bool,
+}
+
+impl Stored {
+    fn has(&self, (decision, shown): (i64, Option<i64>), words: Option<&Features>) -> bool {
+        self.decision == decision
+            && self.shown == shown
+            && words.is_some_and(|words| words.encode() == self.words)
+    }
+}
+
+fn stored(conn: &Connection, ordinal: i64) -> StoreResult<Stored> {
+    Ok(conn.query_row(
+        "SELECT features,decision,shown,fact IS 'choice'
+         FROM split_personal_examples WHERE ordinal=?1",
+        [ordinal],
+        |r| {
+            Ok(Stored {
+                words: r.get(0)?,
+                decision: r.get(1)?,
+                shown: r.get(2)?,
+                from_choice: r.get(3)?,
+            })
+        },
+    )?)
+}
+
 fn backup_example(
     conn: &Connection,
     ordinal: i64,
     token: UndoToken,
-) -> StoreResult<(Vec<u8>, i64, Option<i64>)> {
-    let (previous_bytes, previous_sign, previous_shown): (Vec<u8>, i64, Option<i64>) = conn
-        .query_row(
-            "SELECT features,decision,shown FROM split_personal_examples WHERE ordinal=?1",
-            [ordinal],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-    let fingerprint = Sha256::digest(&previous_bytes);
+    words: &[u8],
+) -> StoreResult<()> {
+    let fingerprint = Sha256::digest(words);
     conn.execute(
             "INSERT INTO split_personal_undo(id,token,thread_id,split_id,account_id,ordinal,decision,fingerprint,used,shown,fact)
             SELECT 1,?1,thread_id,split_id,account_id,ordinal,decision,?3,used,shown,fact
             FROM split_personal_examples WHERE ordinal=?2",
             params![token.to_string(), ordinal, &fingerprint[..]],
         )?;
-    Ok((previous_bytes, previous_sign, previous_shown))
+    Ok(())
 }
 
 fn oldest_at_capacity(conn: &Connection, account: i64, split: &str) -> StoreResult<Option<i64>> {
     // The narrowest saturated scope also frees one slot in every broader cap.
-    Ok(conn.prepare_cached("SELECT coalesce(
-        (SELECT min(ordinal) FROM split_personal_examples WHERE account_id=?1 AND split_id=?2 HAVING count(*)>=128),
-        (SELECT min(ordinal) FROM split_personal_examples WHERE account_id=?1 HAVING count(*)>=512),
-        (SELECT min(ordinal) FROM split_personal_examples HAVING count(*)>=2048))")?
-        .query_row(params![account,split], |r| r.get(0))?)
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT coalesce(
+                ({FIRST_TO_LEAVE} WHERE account_id=?1 AND split_id=?2 HAVING count(*)>=128),
+                ({FIRST_TO_LEAVE} WHERE account_id=?1 HAVING count(*)>=512),
+                ({FIRST_TO_LEAVE} HAVING count(*)>=2048))"
+        ))?
+        .query_row(params![account, split], |r| r.get(0))?)
 }
 
 pub(super) fn restore(
@@ -251,18 +336,24 @@ pub(super) fn restore(
     split: SplitId,
     token: UndoToken,
 ) -> StoreResult<()> {
-    let gone = match lesson_of(conn, thread, &split.to_string())? {
-        Some(ordinal) => withdraw(conn, ordinal)?,
-        None => None,
-    };
-    let prior: Option<(i64, Vec<u8>, Option<String>)> = conn
+    let key = split.to_string();
+    let mut gone = Vec::new();
+    if let Some(ordinal) = lesson_of(conn, thread, &key)? {
+        gone.extend(withdraw(conn, ordinal)?);
+    }
+    // The job reads the mail again for the choice that stands now. This also ends a Forget.
+    conn.execute(
+        "DELETE FROM split_choice_notes WHERE thread_id=?1 AND split_id=?2",
+        params![thread.thread_id, key],
+    )?;
+    let prior: Option<(i64, String, Vec<u8>, Option<String>)> = conn
         .query_row(
-            "SELECT thread_id,fingerprint,fact FROM split_personal_undo WHERE token=?1",
+            "SELECT thread_id,split_id,fingerprint,fact FROM split_personal_undo WHERE token=?1",
             [token.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    if let Some((id, fingerprint, fact)) = prior {
+    if let Some((id, prior_split, fingerprint, fact)) = prior {
         let original = thread_ref(conn, id)?.ok_or(SplitStoreError::UndoConflict)?;
         let features = bounded_input(conn, &original)?
             .and_then(|input| match fact.as_deref() {
@@ -277,6 +368,7 @@ pub(super) fn restore(
         if Sha256::digest(&features)[..] != fingerprint {
             return Err(SplitStoreError::UndoConflict);
         }
+        gone.extend(withdraw_from_choice(conn, id, &prior_split)?);
         conn.execute("INSERT INTO split_personal_examples(thread_id,split_id,account_id,ordinal,decision,features,used,shown,fact)
             SELECT thread_id,split_id,account_id,ordinal,decision,?2,used,shown,fact FROM split_personal_undo WHERE token=?1",
             params![token.to_string(),features])?;
@@ -285,7 +377,7 @@ pub(super) fn restore(
         "DELETE FROM split_personal_undo WHERE token=?1",
         [token.to_string()],
     )?;
-    gone.map_or(Ok(()), |gone| hand_over(conn, &gone))
+    gone.iter().try_for_each(|lesson| hand_over(conn, lesson))
 }
 
 pub(super) fn on_arrival(tx: &Transaction<'_>, id: i64) -> StoreResult<()> {

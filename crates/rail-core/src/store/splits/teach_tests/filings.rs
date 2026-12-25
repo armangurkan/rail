@@ -28,7 +28,7 @@ fn teach_a_group(db: &mut Connection, config: &mut SplitSnapshot) -> SplitTeachU
     undo
 }
 
-fn taught_group() -> (Connection, SplitSnapshot, SplitTeachUndoRequest) {
+pub(super) fn taught_group() -> (Connection, SplitSnapshot, SplitTeachUndoRequest) {
     let (mut db, mut config) = fixture();
     let undo = teach_a_group(&mut db, &mut config);
     (db, config, undo)
@@ -55,7 +55,7 @@ fn forget(db: &mut Connection, config: &SplitSnapshot, id: i64) {
     save(db, config, id, Include, false, true);
 }
 
-fn review(db: &mut Connection) {
+pub(super) fn review(db: &mut Connection) {
     let generation = runtime(db).unwrap().generation;
     while let Some(page) = personal_review::next_page(db, generation).unwrap() {
         write(db, |tx| personal_review::apply_page(tx, &page));
@@ -63,7 +63,7 @@ fn review(db: &mut Connection) {
 }
 
 /// Teaches several conversations as the window does it: each row with the suggestion that it shows.
-fn teach_together(
+pub(super) fn teach_together(
     db: &mut Connection,
     config: &SplitSnapshot,
     ids: &[i64],
@@ -78,8 +78,13 @@ fn teach_together(
     bulk::reverse_request(&read, &result)
 }
 
+pub(super) fn restore_together(db: &mut Connection, undo: &SplitTeachBulkUndoRequest) {
+    let proof = prepare_bulk_undo(db, undo).unwrap();
+    write(db, |tx| rules::teach_bulk_undo(tx, undo, &proof, 26));
+}
+
 /// The group never leaves its split: not before the review of the Inbox, and not after it.
-fn assert_in_place(db: &mut Connection, config: &SplitSnapshot, after: &str) {
+pub(super) fn assert_in_place(db: &mut Connection, config: &SplitSnapshot, after: &str) {
     assert_eq!(followers(db, config), [4, 5], "after {after}");
     review(db);
     assert_eq!(followers(db, config), [4, 5], "{after}, after the review");
@@ -99,7 +104,7 @@ fn has_no_lesson(db: &Connection, config: &SplitSnapshot, id: i64) -> bool {
 }
 
 /// Newer lessons with the words and the decision of one conversation, until there are 128.
-fn fill_the_split(db: &mut Connection, like: i64) {
+pub(super) fn fill_the_split(db: &mut Connection, like: i64) {
     let count = |db: &Connection| -> i64 {
         db.query_row("SELECT count(*) FROM split_personal_examples", [], |r| {
             r.get(0)
@@ -177,9 +182,7 @@ fn a_group_action_and_its_undo_leave_the_filed_mail_in_place() {
     arrive(&mut db, 1, 6, "Pager alert 0106", ALERT);
     let undo = teach_together(&mut db, &config, &[3, 6]);
     assert_in_place(&mut db, &config, "a group action");
-
-    let proof = prepare_bulk_undo(&db, &undo).unwrap();
-    write(&mut db, |tx| rules::teach_bulk_undo(tx, &undo, &proof, 26));
+    restore_together(&mut db, &undo);
     assert_in_place(&mut db, &config, "the Undo of a group action");
 }
 

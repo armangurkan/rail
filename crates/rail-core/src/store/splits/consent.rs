@@ -145,6 +145,13 @@ pub(super) fn record(
 pub(super) fn forget_withdrawn_examples(conn: &Connection) -> StoreResult<()> {
     conn.execute("DELETE FROM split_personal_examples WHERE account_id NOT IN (SELECT account_id FROM split_accounts)", [])?;
     conn.execute("DELETE FROM split_personal_undo WHERE account_id NOT IN (SELECT account_id FROM split_accounts)", [])?;
+    // The mark of a Forget holds nothing about the mail. It stays, because its choice stays too.
+    conn.execute(
+        "DELETE FROM split_choice_notes WHERE reason IS NOT ?1 AND NOT EXISTS(
+            SELECT 1 FROM threads t JOIN split_accounts a ON a.account_id=t.account_id
+            WHERE t.id=split_choice_notes.thread_id)",
+        [super::personal::FORGOTTEN],
+    )?;
     Ok(())
 }
 

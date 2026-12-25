@@ -468,7 +468,7 @@ fn reject(db: &mut Connection, config: &SplitSnapshot, id: i64) {
     write(db, |tx| rules::teach_feedback(tx, &request, &admission, 9));
 }
 
-fn train(db: &mut Connection) {
+pub(super) fn train(db: &mut Connection) {
     let trained = reward::candidate(db).unwrap().unwrap().train();
     assert!(write(db, |tx| reward::publish(tx, &trained)));
 }

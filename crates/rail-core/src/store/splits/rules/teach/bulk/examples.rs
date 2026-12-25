@@ -24,7 +24,8 @@ pub(super) struct Delta {
 }
 
 impl Delta {
-    fn remove(&mut self, tx: &Transaction<'_>, ordinal: i64) -> StoreResult<()> {
+    /// Deletes a lesson. The image keeps only a saved example.
+    fn remove(&mut self, tx: &Transaction<'_>, ordinal: i64) -> StoreResult<personal::Gone> {
         let mut statement = tx.prepare_cached(
             "SELECT thread_id,account_id,split_id,decision,shown,fact,used,features
              FROM split_personal_examples WHERE ordinal=?1",
@@ -37,28 +38,28 @@ impl Delta {
                     row.get::<_, String>(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
+                    row.get::<_, Option<String>>(5)?,
                     row.get(6)?,
                     row.get::<_, Vec<u8>>(7)?,
                 ))
             })?;
-        let identity = thread_ref(tx, thread)?.ok_or(SplitStoreError::Conflict)?;
-        let split = split.parse().map_err(|_| SplitStoreError::InvalidInput)?;
-        self.removed.push(Prior {
-            thread,
-            account,
-            split,
-            identity: digest(&identity)?,
-            ordinal,
-            decision: label,
-            shown,
-            fact,
-            used,
-            fingerprint: ConfigRevision::from_bytes(&bytes),
-        });
-        tx.prepare_cached("DELETE FROM split_personal_examples WHERE ordinal=?1")?
-            .execute([ordinal])?;
-        Ok(())
+        if fact.as_deref() != Some(personal::FROM_CHOICE) {
+            let identity = thread_ref(tx, thread)?.ok_or(SplitStoreError::Conflict)?;
+            let split = split.parse().map_err(|_| SplitStoreError::InvalidInput)?;
+            self.removed.push(Prior {
+                thread,
+                account,
+                split,
+                identity: digest(&identity)?,
+                ordinal,
+                decision: label,
+                shown,
+                fact,
+                used,
+                fingerprint: ConfigRevision::from_bytes(&bytes),
+            });
+        }
+        personal::withdraw(tx, ordinal)?.ok_or(SplitStoreError::Conflict)
     }
 
     pub(super) fn reconstruct(&self, conn: &Connection) -> StoreResult<Vec<Restored>> {
@@ -129,10 +130,12 @@ impl Delta {
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         )?;
         for (prior, restored) in self.removed.iter().zip(restored) {
+            let split = prior.split.to_string();
+            gone.extend(personal::withdraw_from_choice(tx, prior.thread, &split)?);
             insert.execute(params![
                 prior.thread,
                 prior.account,
-                prior.split.to_string(),
+                split,
                 prior.ordinal,
                 prior.decision,
                 prior.shown,
@@ -147,17 +150,6 @@ impl Delta {
 }
 
 impl Prior {
-    fn gone(&self) -> personal::Gone {
-        personal::Gone {
-            thread: self.thread,
-            account: self.account,
-            split: self.split.to_string(),
-            decision: self.decision,
-            ordinal: self.ordinal,
-            used: self.used,
-        }
-    }
-
     fn thread(&self, conn: &Connection) -> StoreResult<ThreadRef> {
         let thread = thread_ref(conn, self.thread)?.ok_or(SplitStoreError::UndoConflict)?;
         if self.account != thread.account_id
@@ -202,35 +194,34 @@ impl Capacity {
         Ok(Self { total, accounts })
     }
 
+    /// Makes room for one more lesson. Returns the lesson that had to leave.
     fn evict(
         &mut self,
         tx: &Transaction<'_>,
         account: i64,
         key: &str,
         delta: &mut Delta,
-    ) -> StoreResult<()> {
+    ) -> StoreResult<Option<personal::Gone>> {
         let (in_account, in_scope) = self.accounts.get(&account).copied().unwrap_or_default();
-        let victim = if in_scope >= 128 {
-            tx.prepare_cached(
-                "SELECT min(ordinal) FROM split_personal_examples WHERE account_id=?1 AND split_id=?2",
-            )?.query_row(params![account, key], |r| r.get(0))?
+        let first = personal::FIRST_TO_LEAVE;
+        let victim: Option<i64> = if in_scope >= 128 {
+            tx.prepare_cached(&format!("{first} WHERE account_id=?1 AND split_id=?2"))?
+                .query_row(params![account, key], |r| r.get(0))?
         } else if in_account >= 512 {
-            tx.prepare_cached(
-                "SELECT min(ordinal) FROM split_personal_examples WHERE account_id=?1",
-            )?
-            .query_row([account], |r| r.get(0))?
+            tx.prepare_cached(&format!("{first} WHERE account_id=?1"))?
+                .query_row([account], |r| r.get(0))?
         } else if self.total >= 2048 {
-            tx.prepare_cached("SELECT min(ordinal) FROM split_personal_examples")?
-                .query_row([], |r| r.get(0))?
+            tx.prepare_cached(first)?.query_row([], |r| r.get(0))?
         } else {
             None
         };
-        if let Some(ordinal) = victim {
-            delta.remove(tx, ordinal)?;
-            let removed = delta.removed.last().ok_or(SplitStoreError::Conflict)?;
-            if let Some((all, scope)) = self.accounts.get_mut(&removed.account) {
+        let gone = victim
+            .map(|ordinal| delta.remove(tx, ordinal))
+            .transpose()?;
+        if let Some(lesson) = &gone {
+            if let Some((all, scope)) = self.accounts.get_mut(&lesson.account) {
                 *all -= 1;
-                *scope -= i64::from(removed.split.to_string() == key);
+                *scope -= i64::from(lesson.split == key);
             }
             self.total -= 1;
         }
@@ -238,7 +229,7 @@ impl Capacity {
         let (all, scope) = self.accounts.entry(account).or_default();
         *all += 1;
         *scope += 1;
-        Ok(())
+        Ok(gone)
     }
 }
 
@@ -259,7 +250,7 @@ pub(super) fn apply(
     if capturing.is_empty() {
         return Ok(delta);
     }
-    remove_replaced(tx, &key, &capturing, &mut delta)?;
+    let mut gone = remove_replaced(tx, &key, &capturing, &mut delta)?;
     let mut capacity = Capacity::read(tx, &key, items)?;
     let mut insert = tx.prepare_cached(
         "INSERT INTO split_personal_examples
@@ -268,7 +259,7 @@ pub(super) fn apply(
          RETURNING ordinal",
     )?;
     for (thread, lesson) in capturing {
-        capacity.evict(tx, thread.account_id, &key, &mut delta)?;
+        gone.extend(capacity.evict(tx, thread.account_id, &key, &mut delta)?);
         let ordinal = insert.query_row(
             params![
                 thread.thread_id,
@@ -283,9 +274,8 @@ pub(super) fn apply(
         )?;
         delta.inserted.push((thread.thread_id, ordinal));
     }
-    for prior in &delta.removed {
-        personal::hand_over(tx, &prior.gone())?;
-    }
+    gone.iter()
+        .try_for_each(|lesson| personal::hand_over(tx, lesson))?;
     Ok(delta)
 }
 
@@ -294,7 +284,8 @@ fn remove_replaced(
     key: &str,
     capturing: &[(&ThreadRef, &Lesson)],
     delta: &mut Delta,
-) -> StoreResult<()> {
+) -> StoreResult<Vec<personal::Gone>> {
+    let mut gone = Vec::new();
     // Free all replacements before selecting capacity victims. This also keeps
     // the maximum number of digest-only before-images equal to the group limit.
     for (t, _) in capturing {
@@ -305,8 +296,8 @@ fn remove_replaced(
             .query_row(params![t.thread_id, key], |r| r.get(0))
             .optional()?
         {
-            delta.remove(tx, ordinal)?;
+            gone.push(delta.remove(tx, ordinal)?);
         }
     }
-    Ok(())
+    Ok(gone)
 }
