@@ -45,6 +45,17 @@ enum Kind {
     Number,
 }
 
+/// Raise it when a rule of this file gives a question other names or another order of them. The
+/// places that an older rule found in a mail then do not count any more.
+const RULES: u32 = 1;
+
+/// The hash of a question together with the rules that find its names. It stands beside the places
+/// that the store keeps for a mail.
+#[must_use]
+pub fn noted_hash(question_hash: &str) -> String {
+    format!("{question_hash}:{RULES}")
+}
+
 impl Question {
     /// `TooLong` for a question with more bytes, names or subject words than Rail compares,
     /// `Amount` for one with a sign of money or of a comparison.

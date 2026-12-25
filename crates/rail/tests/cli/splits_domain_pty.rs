@@ -54,6 +54,12 @@ async fn split_domain_routing_precedence_undo_use_built_binary() {
 
 fn seed(dir: &tempfile::TempDir) -> Paths {
     let paths = super::super::seed(dir);
+    // These mails have the same words, so with lessons from choices they would follow a Move.
+    let config = super::super::CONFIG.replace(
+        "secrets = \"file\"\n",
+        "secrets = \"file\"\nteach_similar = false\n",
+    );
+    crate::write_config(dir, &config);
     let mut store = Store::open(&paths.db_file()).unwrap();
     store
         .conn()

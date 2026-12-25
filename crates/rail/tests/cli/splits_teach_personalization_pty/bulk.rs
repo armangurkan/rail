@@ -134,7 +134,15 @@ async fn assert_published_practice(profile: &Profile, daemon: &Daemon, account: 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_bulk_teach_marks_real_rows_and_restores_unsigned_group() {
-    let mut profile = Profile::new();
+    marks_and_restores_a_group(Profile::new()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_bulk_teach_with_lessons_from_choices_restores_unsigned_group() {
+    marks_and_restores_a_group(Profile::learning()).await;
+}
+
+async fn marks_and_restores_a_group(mut profile: Profile) {
     let sender = "briefs@bridge.example.test";
     let body = "The office received the requested lunch choices and table numbers.";
     let first = profile.arrive(0, "Cafeteria planning", body, sender);

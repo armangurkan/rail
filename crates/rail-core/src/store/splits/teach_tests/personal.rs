@@ -4,6 +4,7 @@ use crate::store::Store;
 use rusqlite::{params, params_from_iter};
 
 mod choice_lessons;
+mod choices;
 mod filings;
 
 const ALERT: &str =

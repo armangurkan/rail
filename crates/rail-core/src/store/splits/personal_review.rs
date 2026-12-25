@@ -32,6 +32,18 @@ pub struct PersonalReviewPage {
     inputs: Vec<(PreparedInput, Option<reward::Scores>)>,
 }
 
+/// Look at the Inbox of an account again from the start.
+pub(super) fn request(conn: &Connection, account: i64) -> StoreResult<()> {
+    conn.prepare_cached(
+        "INSERT INTO split_personal_reviews(account_id,token,until_row)
+        VALUES(?1,randomblob(16),(SELECT coalesce(max(rowid),0) FROM message_folders))
+        ON CONFLICT(account_id) DO UPDATE SET token=excluded.token,folder=0,cursor=0,
+        until_row=excluded.until_row,pages=0",
+    )?
+    .execute([account])?;
+    Ok(())
+}
+
 pub(crate) fn next_page(
     conn: &Connection,
     generation: RuntimeGeneration,

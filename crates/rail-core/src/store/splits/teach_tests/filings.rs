@@ -7,7 +7,7 @@ use crate::splits::RuleDecision::{Exclude, Include};
 use crate::store::splits::personal_review;
 use rusqlite::OptionalExtension;
 
-fn ask_for_incidents(db: &mut Connection, config: &mut SplitSnapshot) {
+pub(super) fn ask_for_incidents(db: &mut Connection, config: &mut SplitSnapshot) {
     config.definitions[0].question = "Is this an active operational incident?".into();
     config.revision = ConfigRevision::from_bytes(b"filings");
     write(db, |tx| reconcile(tx, config));

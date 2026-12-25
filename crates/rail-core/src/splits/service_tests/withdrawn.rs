@@ -10,7 +10,7 @@ use crate::splits::{ResolutionSource, RuleDecision, SplitId};
 use crate::store::splits::{self as repository, DirtyReason, SplitWrite, SplitWriteOutcome};
 use crate::sync::batch::Batch;
 
-fn connection(fixture: &Fixture) -> rusqlite::Connection {
+pub(super) fn connection(fixture: &Fixture) -> rusqlite::Connection {
     let sql = rusqlite::Connection::open(&fixture.db).unwrap();
     sql.busy_timeout(Duration::from_secs(3)).unwrap();
     sql
@@ -63,7 +63,7 @@ async fn undo(fixture: &Fixture, request: SplitTeachUndoRequest) {
 
 /// Stores an incident like conversations 1 and 5 in the Inbox of account 1, with a number of
 /// drafts of the account in the same conversation.
-async fn incident_arrives(fixture: &Fixture, id: i64, messages: i64, drafts: i64) {
+pub(super) async fn incident_arrives(fixture: &Fixture, id: i64, messages: i64, drafts: i64) {
     let sql = connection(fixture);
     seed(&sql, 1, id);
     sql.execute(
@@ -86,7 +86,7 @@ async fn incident_arrives(fixture: &Fixture, id: i64, messages: i64, drafts: i64
     fixture.writer.split_at(dirty, NOW).await.unwrap();
 }
 
-fn filed_locally(fixture: &Fixture, split: SplitId, id: i64) -> bool {
+pub(super) fn filed_locally(fixture: &Fixture, split: SplitId, id: i64) -> bool {
     fixture.read(|conn| {
         repository::view::resolve_thread(conn, id, &[]).unwrap()[&split].source
             == ResolutionSource::Personal

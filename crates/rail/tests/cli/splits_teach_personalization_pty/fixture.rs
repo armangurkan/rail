@@ -29,6 +29,7 @@ const CONFIG: &str = r#"
 secrets='file'
 images=false
 remote_images=false
+teach_similar=false
 [keys]
 split_explain='f4'
 [[accounts]]
@@ -69,10 +70,20 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    /// Only the examples that the person saves with `t` teach similar mail.
     pub fn new() -> Self {
+        Self::with_config(CONFIG)
+    }
+
+    /// Each choice teaches similar mail, as in a new Rail.
+    pub fn learning() -> Self {
+        Self::with_config(&CONFIG.replace("teach_similar=false\n", ""))
+    }
+
+    fn with_config(text: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
-        let config_file = crate::write_config(&dir, CONFIG);
+        let config_file = crate::write_config(&dir, text);
         let config = rail_core::config::load(&config_file).unwrap();
         let mut sync_store = Store::open(&paths.db_file()).unwrap();
         let accounts: [i64; 2] = sync_store

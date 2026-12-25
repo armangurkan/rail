@@ -318,8 +318,16 @@ const ONE_OFF_SUBJECT: &str = "Individual action control";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_reward_frozen_accounts_pty() {
+    frozen_accounts(Profile::new()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_reward_frozen_accounts_with_lessons_from_choices_pty() {
+    frozen_accounts(Profile::learning()).await;
+}
+
+async fn frozen_accounts(mut profile: Profile) {
     let cases = cases();
-    let mut profile = Profile::new();
     let binary = binary();
     fingerprint(&profile, &binary).await;
     let learned = arrivals(&mut profile, &cases, &cases.teach);

@@ -1,5 +1,6 @@
 //! Split persistence. All writes are composed inside the existing store writer transaction.
 
+pub(crate) mod choices;
 mod common;
 mod consent;
 mod input;

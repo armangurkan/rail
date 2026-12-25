@@ -14,7 +14,7 @@ mod text;
 
 pub use bandit::{BanditFeedback, BanditModel, HumanReward};
 pub use habit::{Choice, set_aside};
-pub use names::{Question, QuestionProblem};
+pub use names::{Question, QuestionProblem, noted_hash};
 
 pub const MAX_TERMS: usize = 64;
 pub const MAX_EXAMPLES_PER_SCOPE: usize = 128;

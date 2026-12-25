@@ -20,12 +20,14 @@ use crate::store::splits::{
 };
 use crate::sync::writer::WriterHandle;
 
+mod choices;
 mod dispatch;
 mod gate;
 #[path = "reward_worker.rs"]
 mod reward_worker;
 #[path = "service_support.rs"]
 mod support;
+use choices::{Choices, Known};
 use gate::Epoch;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
@@ -79,6 +81,7 @@ pub fn spawn_service(
         undo_wake: None,
         cycle_requested: false,
         settled_lessons: None,
+        settled_choices: None,
         #[cfg(test)]
         admission: service.admission.clone(),
         #[cfg(test)]
@@ -110,6 +113,8 @@ struct Rebuild {
 /// What the store asks the actor to do in one cycle.
 struct PendingWork {
     state: DispatchStatus,
+    /// Choices whose lessons must change.
+    choices: Choices,
     /// Undecided mail to compare with the recorded choices.
     personal: Option<repository::personal_review::PersonalReviewPage>,
     /// The clock of the recorded choices, when it moved since the last cycle.
@@ -124,6 +129,7 @@ async fn pending_work(
     db: PathBuf,
     now: i64,
     settled: Option<i64>,
+    known: Option<Known>,
 ) -> Result<Option<PendingWork>, OpError> {
     read(db, move |conn| {
         let state = match repository::dispatch_status(conn, now) {
@@ -133,16 +139,21 @@ async fn pending_work(
         if !state.runtime.enabled || !state.runtime.ready {
             return Ok(Some(PendingWork {
                 state,
+                choices: Choices::Unknown,
                 personal: None,
                 moved: None,
                 learning: false,
             }));
         }
         let lessons = repository::personal_review::lesson_clock(conn)?;
+        let choices = known.map_or(Ok(Choices::Unknown), |known| {
+            known.look(conn, &state.runtime)
+        })?;
         Ok(Some(PendingWork {
             personal: repository::personal_review::next_page(conn, state.runtime.generation)?,
             moved: (settled != Some(lessons)).then_some(lessons),
             learning: repository::reward::has_work(conn)?,
+            choices,
             state,
         }))
     })
@@ -178,6 +189,8 @@ struct Actor {
     cycle_requested: bool,
     /// The lesson clock of the last check for withdrawn local decisions.
     settled_lessons: Option<i64>,
+    /// The state in which each choice had its lesson.
+    settled_choices: Option<repository::choices::Stamp>,
     #[cfg(test)]
     admission: Arc<support::AdmissionLatch>,
     #[cfg(test)]
@@ -472,6 +485,15 @@ impl Actor {
             .then(|| self.clock.now().saturating_add(30));
     }
 
+    /// The read borrows nothing of the actor, so the actor can move between threads.
+    fn pending_work(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<Option<PendingWork>, OpError>> + use<> {
+        let known = self.known_choices();
+        pending_work(self.db.clone(), now, self.settled_lessons, known)
+    }
+
     async fn cycle(&mut self) -> Result<(), OpError> {
         self.drain_ready().await?;
         let now = self.clock.now();
@@ -480,7 +502,8 @@ impl Actor {
             personal,
             moved,
             learning,
-        }) = pending_work(self.db.clone(), now, self.settled_lessons).await?
+            ..
+        }) = self.teach_choices(now).await?
         else {
             return Ok(());
         };

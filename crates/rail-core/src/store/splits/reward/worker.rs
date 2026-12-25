@@ -8,6 +8,7 @@ use crate::ops::daemon::SplitTrainingStatus;
 use crate::splits::PreparedInput;
 use crate::store::splits::{
     common::{bump_view, consented, current_input, snapshot_read},
+    personal_review,
     schema::{has_local_decision, refresh_background_job},
     thread_ref, view,
 };
@@ -96,17 +97,6 @@ pub(crate) fn candidate(conn: &Connection) -> StoreResult<Option<Batch>> {
     })
 }
 
-fn schedule_review(conn: &Connection, account: i64) -> StoreResult<()> {
-    conn.prepare_cached(
-        "INSERT INTO split_personal_reviews(account_id,token,until_row)
-        VALUES(?1,randomblob(16),(SELECT coalesce(max(rowid),0) FROM message_folders))
-        ON CONFLICT(account_id) DO UPDATE SET token=excluded.token,folder=0,cursor=0,
-        until_row=excluded.until_row,pages=0",
-    )?
-    .execute([account])?;
-    Ok(())
-}
-
 pub(crate) fn publish(tx: &Transaction<'_>, model: &Trained) -> StoreResult<bool> {
     let current = crate::store::splits::consent::current_sql("a");
     let changed =
@@ -124,7 +114,7 @@ pub(crate) fn publish(tx: &Transaction<'_>, model: &Trained) -> StoreResult<bool
             model.weights
         ])? != 0;
     if changed {
-        schedule_review(tx, model.account)?;
+        personal_review::request(tx, model.account)?;
         bump_view(tx)?;
     }
     Ok(changed)
@@ -164,7 +154,7 @@ pub(crate) fn evidence_available(tx: &Transaction<'_>, thread: &ThreadRef) -> St
             )?
             .execute([thread.account_id])?;
         } else {
-            schedule_review(tx, thread.account_id)?;
+            personal_review::request(tx, thread.account_id)?;
         }
     } else {
         tx.prepare_cached(
@@ -181,7 +171,7 @@ pub(crate) fn finish_overflow(conn: &Connection, account: i64) -> StoreResult<()
         .execute([account])?
         != 0
     {
-        schedule_review(conn, account)?;
+        personal_review::request(conn, account)?;
     }
     Ok(())
 }
