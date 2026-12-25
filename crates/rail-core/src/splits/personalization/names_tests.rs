@@ -275,6 +275,7 @@ fn slashes_and_abbreviations_are_words() {
         "Mail, e.g. kiln (i.e. pottery)",
         "Kiln mail of the evening, p.m.",
         "Kiln mail, e.g./i.e. pottery",
+        "Kiln mail, e.g./pottery",
     ] {
         assert!(!question(asked).has_names(), "{asked}");
     }
@@ -366,6 +367,8 @@ fn an_address_can_begin_with_an_underscore() {
     let asked = question("Kiln mail from _kiln@b.example.");
     assert_eq!(asked.seen_in(&from(1, "_kiln@b.example")), 1);
     assert_eq!(asked.seen_in(&from(1, "kiln@b.example")), 0);
+    let asked = question("Kiln mail of the _b.example shop_");
+    assert_eq!(asked.seen_in(&from(1, "studio@b.example")), 1);
 }
 
 /// The stored words of a forwarded mail stop before the forwarded part.
@@ -403,6 +406,12 @@ fn a_link_is_one_name() {
         &linked(3, "https://b.example/glazes/9")
     ));
     let asked = "Kiln mail about b.example/kilns/7";
+    let host_only = linked(1, "https://b.example/glazes and kilns 7");
+    assert_eq!(
+        question(asked).seen_in(&host_only),
+        0,
+        "one name, not three"
+    );
     let taught = linked(1, "https://b.example/kilns/7");
     assert!(follows(
         asked,

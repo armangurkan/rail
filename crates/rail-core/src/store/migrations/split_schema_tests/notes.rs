@@ -101,9 +101,16 @@ fn a_new_approval_adds_a_missing_table_of_notes() {
 fn a_mail_store_without_splits_stays_without_the_table() {
     let profile = tempfile::tempdir().unwrap();
     let path = profile.path().join("mail.sqlite");
-    for _ in 0..2 {
-        assert!(notes(Store::open(&path).unwrap().conn()).is_empty());
-    }
+    assert!(notes(Store::open(&path).unwrap().conn()).is_empty());
+    let mut other = Connection::open(&path).unwrap();
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+
+    let store = Store::open(&path).expect("the store is only read");
+
+    assert!(notes(store.conn()).is_empty());
+    drop(held);
 }
 
 /// Another process can remove split storage between the check of the open and the write.
