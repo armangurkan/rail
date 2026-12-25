@@ -62,6 +62,6 @@ mod projection_suspend_tests;
 #[cfg(test)]
 mod teach_tests;
 #[cfg(test)]
-mod test_support;
+pub(in crate::store) mod test_support;
 #[cfg(test)]
 mod transaction_tests;

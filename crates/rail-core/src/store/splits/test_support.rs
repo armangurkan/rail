@@ -114,7 +114,7 @@ pub(super) fn fixture() -> (Connection, SplitSnapshot) {
     (conn, snapshot)
 }
 
-pub(super) fn persisted_fixture() -> (tempfile::TempDir, Connection, SplitSnapshot) {
+pub(in crate::store) fn persisted_fixture() -> (tempfile::TempDir, Connection, SplitSnapshot) {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = Store::open(&dir.path().join("db"))
         .unwrap()
@@ -247,7 +247,7 @@ pub(super) fn kinds(conn: &Connection, thread: i64) -> BTreeMap<String, String> 
         .unwrap()
 }
 
-pub(super) fn dump(conn: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+pub(in crate::store) fn dump(conn: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
     let names:Vec<String>=conn.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'split_%' ORDER BY name").unwrap()
         .query_map([],|r|r.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
     names

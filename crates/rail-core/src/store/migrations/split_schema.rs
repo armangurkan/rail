@@ -1,9 +1,10 @@
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::{LATEST_VERSION, StoreError};
 
 const SCHEMA: &str = include_str!("splits/0001_initial.sql");
 const TEACH_ME: &str = include_str!("splits/teach_me.sql");
+const CHOICE_NOTES: &str = include_str!("splits/0002_choice_notes.sql");
 const ADOPT_FOUNDATION: &str = include_str!("splits/adopt_foundation.sql");
 const FOUNDATION: &str = include_str!("split_schema_tests/fixtures/foundation_0001.sql");
 const VERSION: i64 = 1;
@@ -115,6 +116,23 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
     }
 }
 
+/// Split storage of an earlier Rail has no table of notes. The daemon adds it before it reads
+/// split state. `IF NOT EXISTS` in the script makes a second writer harmless.
+pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
+    // Without a missing table, an open of the store must not wait for another writer.
+    let exists = conn
+        .prepare(
+            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='split_choice_notes'",
+        )?
+        .exists([])?;
+    if exists {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(CHOICE_NOTES)?;
+    Ok(tx.commit()?)
+}
+
 /// Install split storage in the caller's activation transaction. Roll back the
 /// transaction on error. The mail schema version is independent of this layout.
 pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
@@ -124,6 +142,7 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             // An older build's mail migration may have dropped the trigger; the layout
             // check expects it.
             tx.execute_batch(INVALIDATE_BODY)?;
+            tx.execute_batch(CHOICE_NOTES)?;
             super::foundation::validate_product(tx)
         }
         Some(SplitLayout::Foundation) => {
@@ -131,6 +150,7 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             super::foundation::validate(tx)?;
             tx.execute_batch(ADOPT_FOUNDATION)?;
             tx.execute_batch(TEACH_ME)?;
+            tx.execute_batch(CHOICE_NOTES)?;
             tx.execute_batch(
                 "ALTER TABLE main.rail_split_schema ADD COLUMN product_layout
                 INTEGER NOT NULL DEFAULT 1 CHECK (product_layout = 1)",
@@ -169,6 +189,7 @@ pub(super) fn install_objects(tx: &Transaction<'_>, layout: SplitLayout) -> Resu
         SplitLayout::Product => {
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(TEACH_ME)?;
+            tx.execute_batch(CHOICE_NOTES)?;
         }
     }
     tx.execute_batch(INVALIDATE_BODY)?;

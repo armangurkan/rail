@@ -4,6 +4,7 @@ use super::{LATEST_VERSION, install_split_schema, splits_installed};
 use crate::store::Store;
 
 mod lifecycle;
+mod notes;
 mod upgrade;
 
 fn split_table_count(conn: &Connection) -> i64 {
