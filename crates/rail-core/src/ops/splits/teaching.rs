@@ -16,14 +16,15 @@ pub struct SplitTeaching {
 }
 
 impl SplitTeaching {
-    /// While `teach_similar` is off, a choice waits for nothing. A saved example acts without it.
+    /// While `teach_similar` is off, a choice waits for nothing, and a forgotten one teaches
+    /// nothing again. A saved example acts without it.
     #[must_use]
     pub fn with_switch(self, teach_similar: bool, saved_example: bool) -> Self {
-        let waits = matches!(
+        let needs_switch = matches!(
             self.state,
-            SplitTeachingState::Pending | SplitTeachingState::Older
+            SplitTeachingState::Pending | SplitTeachingState::Older | SplitTeachingState::Forgotten
         );
-        if teach_similar || saved_example || !waits {
+        if teach_similar || saved_example || !needs_switch {
             return self;
         }
         Self {

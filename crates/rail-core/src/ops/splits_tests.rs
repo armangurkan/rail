@@ -297,13 +297,15 @@ fn split_choice_waits_for_nothing_while_the_switch_is_off() {
         assert_eq!(with(waits, false, true), waits, "a saved example");
         assert_eq!(with(waits, true, false), waits);
     }
+    // The person can press the key again, but the choice then teaches nothing.
+    assert_eq!(with(Forgotten, false, false), Off);
+    assert_eq!(with(Forgotten, true, false), Forgotten);
     for known in [
         Teaches,
         Trains,
         Disagrees,
         SetAside,
         SavedExample,
-        Forgotten,
         Off,
         Filter,
         NoText,
