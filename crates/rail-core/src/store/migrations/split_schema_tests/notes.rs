@@ -68,6 +68,37 @@ fn an_open_adds_the_table_of_notes_to_older_split_storage() {
     assert_eq!(after, before);
 }
 
+/// The statements that read an index by its name need it in each store.
+#[test]
+fn an_open_adds_an_index_that_is_missing_beside_the_table_of_notes() {
+    for missing in &NOTES[1..] {
+        let (dir, conn, _) = persisted_fixture();
+        let path = dir.path().join("db");
+        conn.execute_batch(&format!("DROP INDEX {missing}"))
+            .unwrap();
+        drop(conn);
+
+        let store = Store::open(&path).unwrap();
+
+        assert_eq!(notes(store.conn()), NOTES, "{missing}");
+    }
+}
+
+/// Rail writes a row for each conversation and split. Only a few of them hold a lesson, and the
+/// other ones must not pay for the index.
+#[test]
+fn the_index_of_the_lessons_leaves_the_other_rows_out() {
+    let (_dir, conn, _) = persisted_fixture();
+    let partial: bool = conn
+        .query_row(
+            "SELECT partial FROM pragma_index_list('split_memberships') WHERE name=?1",
+            [NOTES[2]],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(partial);
+}
+
 #[test]
 fn a_second_open_writes_nothing_and_waits_for_no_writer() {
     let (_dir, path) = older_split_storage();

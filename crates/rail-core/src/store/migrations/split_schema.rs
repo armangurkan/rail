@@ -116,16 +116,18 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
     }
 }
 
-/// Split storage of an earlier Rail has no table of notes. The daemon adds it before it reads
-/// split state. `IF NOT EXISTS` in the script makes a second writer harmless.
+/// Split storage of an earlier Rail has no table of notes and no index for what a lesson filed.
+/// The daemon adds them before it reads split state. `IF NOT EXISTS` in the script makes a second
+/// writer harmless.
 pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
-    // Without a missing table, an open of the store must not wait for another writer.
-    let exists = conn
-        .prepare(
-            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='split_choice_notes'",
-        )?
-        .exists([])?;
-    if exists {
+    // With everything there, an open of the store must not wait for another writer.
+    let complete = conn.query_row(
+        "SELECT count(*)=3 FROM main.sqlite_schema WHERE name IN
+         ('split_choice_notes','split_choice_notes_by_split','split_memberships_by_lesson')",
+        [],
+        |row| row.get(0),
+    )?;
+    if complete {
         return Ok(());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
