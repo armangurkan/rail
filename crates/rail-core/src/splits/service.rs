@@ -141,14 +141,16 @@ async fn pending_work(
             Some(known) if on => known.look(conn, &state.runtime)?,
             _ => Choices::Unknown,
         };
-        // The other work needs each lesson, so it waits for the last page of the choices.
+        // The look at the Inbox and the settle step need each lesson, so they wait for the last
+        // page of the choices. The training needs none: the last look of a cycle asks for it.
         if !on || matches!(choices, Choices::Wait(_) | Choices::Later) {
+            let last = matches!(choices, Choices::Later);
             return Ok(Some(PendingWork {
                 state,
                 choices,
                 personal: None,
                 moved: None,
-                learning: false,
+                learning: last && repository::reward::has_work(conn)?,
             }));
         }
         let lessons = repository::personal_review::lesson_clock(conn)?;

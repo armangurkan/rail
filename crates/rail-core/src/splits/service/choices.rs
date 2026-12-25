@@ -65,7 +65,7 @@ impl Actor {
     }
 
     /// Give the choices their lessons, then return the other work of this cycle. The lessons come
-    /// first, so the same cycle can file similar mail.
+    /// first, so the same cycle can file similar mail. After `PAGES` pages the next cycle does it.
     pub(super) async fn teach_choices(&mut self, now: i64) -> Result<Option<PendingWork>, OpError> {
         let mut pages = PAGES;
         loop {

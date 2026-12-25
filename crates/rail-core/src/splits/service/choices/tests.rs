@@ -67,3 +67,18 @@ async fn a_cycle_without_a_page_left_reads_no_choice() {
     assert!(asks_for_nothing_else(&work));
     fixture.shutdown().await;
 }
+
+/// The model learns from answers alone, so many waiting choices must not hold it up.
+#[tokio::test]
+async fn the_training_does_not_wait_for_the_choices() {
+    let fixture = both_wait().await;
+    assert!(!look(&fixture, 0).await.learning);
+
+    let queue = "INSERT INTO split_reward_recheck(thread_id,nonce) VALUES(1,randomblob(16))";
+    let store = Connection::open(&fixture.db).unwrap();
+    assert_eq!(store.execute(queue, []).unwrap(), 1);
+    assert!(look(&fixture, 0).await.learning);
+    let page_follows = look(&fixture, 1).await;
+    assert!(!page_follows.learning, "only the last look of a cycle asks");
+    fixture.shutdown().await;
+}
