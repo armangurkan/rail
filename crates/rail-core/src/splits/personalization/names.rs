@@ -1,15 +1,19 @@
 //! Names in a split question: addresses, domains, other dotted words, and numbers. The stored
 //! form of a lesson drops all of them, so Rail looks for each name in the mail itself and keeps
-//! two bits for each name beside the lesson.
+//! the place that holds it beside the lesson.
 
 use super::criterion::Subjects;
 use crate::splits::CanonicalInput;
 use crate::splits::normalize::normalize_domain;
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup, Script};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 const MAX_QUESTION_BYTES: usize = 2000;
-/// The store keeps the two bits of all names in one signed 64-bit column.
-const MAX_NAMES: usize = 31;
+/// One signed 64-bit column of the store holds the places of all names.
+const PLACE_BITS: usize = 3;
+const MAX_NAMES: usize = 63 / PLACE_BITS;
 
 /// A question divided into the names that a lesson cannot store and its subject words.
 pub struct Question {
@@ -46,11 +50,12 @@ impl Question {
         if question.len() > MAX_QUESTION_BYTES {
             return Err(QuestionProblem::TooLong);
         }
-        let question = question.to_lowercase();
+        let question = plain(question);
         let mut names = Vec::new();
         let mut words = Vec::new();
-        for word in question.split_whitespace() {
-            for part in parts(word)? {
+        for run in question.split_whitespace().flat_map(runs) {
+            let mut parts = VecDeque::from(parts(run)?);
+            while let Some(part) = parts.pop_front() {
                 let part = bare(part);
                 if abbreviation(part) {
                     continue;
@@ -59,7 +64,8 @@ impl Question {
                     words.extend(part.split(|c: char| !c.is_alphanumeric()));
                     continue;
                 };
-                let name = Name::of(part, kind);
+                let (name, tied) = Name::of(part, kind);
+                parts.push_back(tied);
                 if !names.contains(&name) {
                     names.push(name);
                 }
@@ -81,19 +87,17 @@ impl Question {
         !self.names.is_empty()
     }
 
-    /// One bit for each name that the mail holds: as an address of a received message, or in the
-    /// subject or the body of the newest message. A second bit says that only this text holds the
-    /// name, because a person whom a mail mentions or quotes did not send it.
+    /// The place of each name in the mail, three bits for each name in the order of the question.
+    /// A person whom a mail quotes, mentions or copies did not send it.
     #[must_use]
     pub fn seen_in(&self, input: &CanonicalInput) -> i64 {
         if self.names.is_empty() {
             return 0;
         }
-        let held =
-            |texts: &[String]| self.bits(|name| texts.iter().any(|text| name.stands_in(text)));
-        let (people, text) = (held(&people(input)), held(&newest_text(input)));
-        let mentioned = text & !people & !self.numbers();
-        people | text | mentioned << MAX_NAMES
+        let mail = Mail::of(input);
+        (0..).zip(&self.names).fold(0, |seen, (index, name)| {
+            seen | (name.place_in(&mail) << (index * PLACE_BITS))
+        })
     }
 
     /// Each name stands in the same place of both mails or in neither. A number must stand in
@@ -106,48 +110,82 @@ impl Question {
     /// False when the mail lacks a number of the question: such a mail can never teach.
     #[must_use]
     pub fn has_every_number(&self, seen: i64) -> bool {
-        let numbers = self.numbers();
-        seen & numbers == numbers
-    }
-
-    fn numbers(&self) -> i64 {
-        self.bits(|name| name.kind == Kind::Number)
+        self.holds(seen, |name| name.kind == Kind::Number)
     }
 
     pub(super) fn has_every_name(&self, seen: i64) -> bool {
-        let every = self.bits(|_| true);
-        seen & every == every
+        self.holds(seen, |_| true)
     }
 
-    fn bits(&self, counts: impl Fn(&Name) -> bool) -> i64 {
-        (0..)
-            .zip(&self.names)
-            .filter(|(_, name)| counts(name))
-            .fold(0, |bits, (index, _)| bits | (1 << index))
+    fn holds(&self, seen: i64, counts: impl Fn(&Name) -> bool) -> bool {
+        let place = |index: usize| (seen >> (index * PLACE_BITS)) & ((1 << PLACE_BITS) - 1);
+        let mut names = (0..).zip(&self.names);
+        names.all(|(index, name)| !counts(name) || place(index) != 0)
     }
 }
 
-/// Divide a word of the question where a list, a header or an ending puts a name beside other
-/// text without a space. Each piece of a name stands in every mail that holds the whole name.
+/// The form that the names of a question and the texts of a mail are compared in. Word
+/// processors and web pages have a hyphen and an apostrophe of their own.
+fn plain(text: &str) -> String {
+    let text = text.to_lowercase().replace('’', "'");
+    text.replace(['\u{2010}', '\u{2011}'], "-")
+}
+
+/// Divide a word where the script changes: Chinese, Japanese or Korean text can stand beside a
+/// name without a space.
+fn runs(word: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let (mut start, mut last) = (0, None);
+    for (at, c) in word.char_indices().filter(|(_, c)| !sign(*c)) {
+        if last.is_some_and(|last| parted(last, c)) {
+            found.push(&word[start..at]);
+            start = at;
+        }
+        last = Some(c);
+    }
+    found.push(&word[start..]);
+    found
+}
+
+/// Divide a word of the question at each mark that a name cannot hold: a list, a header or a
+/// sentence puts names beside other text without a space. Each piece of a name stands in every
+/// mail that holds the whole name.
 fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
-    let between = |c| ",;:|\\()[]{}\"'’‘“”«»‹›&–—".contains(c);
     if word.contains('@') {
-        let list = |c| between(c) || "/<>=".contains(c);
-        return Ok(word.split(list).collect());
+        return Ok(addresses(word));
     }
     if word.contains("://") {
-        let list = |c| between(c) && !":&".contains(c);
         let site = |link: &str| link.find("://").map_or(0, |at| at + 3);
-        return Ok(word.split(list).map(|link| &link[site(link)..]).collect());
+        let links = word.split(mark_except("._-/~:?#&=%+!$*"));
+        return Ok(links.map(|link| &link[site(link)..]).collect());
     }
     if word.contains(['<', '>', '=', '$', '€', '£', '¥']) {
         return Err(QuestionProblem::Amount);
     }
     if dotted(word) {
-        let pieces = word.split(|c| between(c) || c == '+');
-        return Ok(pieces.flat_map(links).collect());
+        return Ok(word.split(mark_except("._-/")).flat_map(links).collect());
     }
     Ok(vec![word])
+}
+
+fn mark_except(part_of_a_name: &'static str) -> impl Fn(char) -> bool {
+    move |c| !letter(c) && !part_of_a_name.contains(c)
+}
+
+/// `&` and `'` can belong to the person of an address, but not to its host.
+fn addresses(mut word: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    while let Some(at) = word.find('@') {
+        let person = word[..at].rsplit(mark_except("._-+&'")).next();
+        let host = word[at + 1..].split(mark_except("._-")).next();
+        let start = at - person.map_or(0, str::len);
+        let end = at + 1 + host.map_or(0, str::len);
+        found.extend(word[..start].split(mark_except("._-+")));
+        found.push(&word[start..end]);
+        word = &word[end..];
+    }
+    found.extend(word.split(mark_except("._-+")));
+    found
 }
 
 /// `b.example/orders` is one link. `orders/b.example` and `b.example/c.example` are lists.
@@ -171,9 +209,8 @@ fn links(mut word: &str) -> Vec<&str> {
 /// A part without the marks around it and without `www.`. An address can begin with an
 /// underscore; underscores at both ends are emphasis.
 fn bare(part: &str) -> &str {
-    let mark = |c: char| !c.is_alphanumeric();
-    let word = part.trim_matches(mark);
-    let after = part.trim_start_matches(mark);
+    let after = part.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let word = after.trim_end_matches(|c| !letter(c));
     if !word.contains('@') || after[word.len()..].contains('_') {
         let site = word.strip_prefix("www.").filter(|site| dotted(site));
         return site.unwrap_or(word);
@@ -189,9 +226,7 @@ fn dotted(part: &str) -> bool {
         let before = part[..dot].chars().next_back();
         let sides = before.zip(part[dot + 1..].chars().next());
         sides.is_some_and(|(left, right)| {
-            left.is_alphanumeric()
-                && right.is_alphanumeric()
-                && (left.is_alphabetic() || right.is_alphabetic())
+            letter(left) && letter(right) && !(left.is_numeric() && right.is_numeric())
         })
     })
 }
@@ -205,31 +240,47 @@ fn abbreviation(part: &str) -> bool {
     part.contains('.') && part.split('.').all(letter)
 }
 
-/// The senders and recipients of the received messages. The header fields hold plain addresses,
-/// so a display name cannot stand for one.
-fn people(input: &CanonicalInput) -> Vec<String> {
-    let received = messages(input).filter(|message| message["direction"] == "received");
-    lower_case(received.flat_map(|message| {
-        let lists = [&message["to"], &message["cc"]].into_iter();
-        let listed = lists.filter_map(Value::as_array).flatten();
-        listed.chain([&message["from"]])
-    }))
+/// A letter, a digit, or a sign on the letter before it.
+fn letter(c: char) -> bool {
+    c.is_alphanumeric() || sign(c)
 }
 
-fn newest_text(input: &CanonicalInput) -> Vec<String> {
-    let newest = messages(input).last().into_iter();
-    lower_case(newest.flat_map(|message| [&message["subject"], &message["body_text"]]))
+/// An accent, a vowel or a tone that stands behind its letter as a character of its own.
+fn sign(c: char) -> bool {
+    GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
-fn messages(input: &CanonicalInput) -> impl DoubleEndedIterator<Item = &Value> {
-    input.state["messages"].as_array().into_iter().flatten()
+/// Whether the script changes between two letters. Digits count as Latin.
+fn parted(left: char, right: char) -> bool {
+    let latin = |c: char| c.is_ascii() || CodePointMapData::<Script>::new().get(c) == Script::Latin;
+    left.is_alphanumeric() && right.is_alphanumeric() && latin(left) != latin(right)
 }
 
-fn lower_case<'a>(texts: impl Iterator<Item = &'a Value>) -> Vec<String> {
-    texts
-        .filter_map(Value::as_str)
-        .map(str::to_lowercase)
-        .collect()
+/// The texts of a mail that can hold a name.
+struct Mail {
+    senders: Vec<String>,
+    recipients: Vec<String>,
+    text: Vec<String>,
+}
+
+impl Mail {
+    /// The people of the received messages, and the text of the newest message. The header fields
+    /// hold plain addresses, so a display name cannot stand for one.
+    fn of(input: &CanonicalInput) -> Self {
+        let messages = || input.state["messages"].as_array().into_iter().flatten();
+        let received = || messages().filter(|message| message["direction"] == "received");
+        let lists = received().flat_map(|message| [&message["to"], &message["cc"]]);
+        let newest = messages().next_back().into_iter();
+        Self {
+            senders: texts(received().map(|message| &message["from"])),
+            recipients: texts(lists.filter_map(Value::as_array).flatten()),
+            text: texts(newest.flat_map(|message| [&message["subject"], &message["body_text"]])),
+        }
+    }
+}
+
+fn texts<'a>(values: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    values.filter_map(Value::as_str).map(plain).collect()
 }
 
 /// Where the host of an address or a domain begins.
@@ -237,12 +288,27 @@ fn host(name: &str) -> usize {
     name.rfind('@').map_or(0, |at| at + 1)
 }
 
-/// `b.example` of `b.example-related`: the last label of a domain holds no hyphen.
-fn without_tied_word(name: &str) -> Option<&str> {
-    let label = host(name) + name[host(name)..].rfind('.')? + 1;
-    let end = label + name[label..].find(|c: char| !c.is_alphanumeric())?;
-    let tied = name[end..].starts_with(['-', '_']);
-    tied.then(|| &name[..end])
+/// The end of the article in `d'anna@b.example`. The `o'` of `o'brien@b.example` is none.
+fn article(name: &str) -> usize {
+    let mut marks = name.match_indices('\'');
+    let last = marks.rfind(|&(at, _)| name[..at].rsplit('\'').next() != Some("o"));
+    last.map_or(0, |(at, _)| at + 1)
+}
+
+/// The end of `b.example` in `b.example-related`. The last label of a domain holds no hyphen,
+/// except in the ASCII form of other letters: `xn--p1ai`.
+fn without_tied_word(name: &str) -> usize {
+    let Some(dot) = name[host(name)..].rfind('.') else {
+        return name.len();
+    };
+    let start = host(name) + dot + 1;
+    let label = &name[start..];
+    match label.find(|c| !letter(c)) {
+        Some(end) if label[end..].starts_with(['-', '_']) && !label.starts_with("xn--") => {
+            start + end
+        }
+        _ => name.len(),
+    }
 }
 
 /// Rail keeps the addresses of a mail with the ASCII form of a domain that has other letters.
@@ -255,21 +321,53 @@ fn in_header(name: &str) -> Option<String> {
 }
 
 impl Name {
-    fn of(text: &str, kind: Kind) -> Self {
-        let mut forms = vec![text.to_owned()];
-        if kind != Kind::Number {
-            forms.extend(without_tied_word(text).map(str::to_owned));
-            let in_headers: Vec<_> = forms.iter().filter_map(|form| in_header(form)).collect();
-            forms.extend(in_headers);
+    /// The name, and the word of the question that is tied to it. An address can begin with `d'`
+    /// and a name can end with `-smith`, so the whole text stays a form.
+    fn of(text: &str, kind: Kind) -> (Self, &str) {
+        if kind == Kind::Number {
+            let forms = vec![text.to_owned()];
+            return (Self { forms, kind }, "");
         }
-        Self { forms, kind }
+        let (start, end) = (article(text), without_tied_word(text));
+        let written = [text, &text[..end], &text[start..end]];
+        let mut forms: Vec<_> = written.map(str::to_owned).into();
+        forms.extend(written.into_iter().filter_map(in_header));
+        forms.sort_unstable();
+        forms.dedup();
+        (Self { forms, kind }, &text[end..])
+    }
+
+    /// The first place that holds the name, or 0: the site or the whole address of a sender, then
+    /// of a recipient, the person of a sender, of a recipient, and the text of the mail. A number
+    /// counts wherever it stands.
+    fn place_in(&self, mail: &Mail) -> i64 {
+        let person = |address: &String| self.stands_in(&address[..host(address)]);
+        let site = |address: &String| match self.kind {
+            Kind::Dotted => self.stands_in(&address[host(address)..]),
+            Kind::Address | Kind::Number => self.stands_in(address),
+        };
+        let held = [
+            mail.senders.iter().any(site),
+            mail.recipients.iter().any(site),
+            mail.senders.iter().any(person),
+            mail.recipients.iter().any(person),
+            mail.text.iter().any(|text| self.stands_in(text)),
+        ];
+        let first = (1..)
+            .zip(held)
+            .find_map(|(place, held)| held.then_some(place));
+        match self.kind {
+            Kind::Number => first.map_or(0, |_| 1),
+            Kind::Address | Kind::Dotted => first.unwrap_or(0),
+        }
     }
 
     /// A part of a longer address, domain or number is another name.
     fn stands_in(&self, text: &str) -> bool {
         self.forms.iter().any(|form| {
             text.match_indices(form).any(|(start, found)| {
-                self.kind.begins(&text[..start]) && self.kind.ends(&text[start + found.len()..])
+                self.kind.begins(&text[..start], found)
+                    && self.kind.ends(found, &text[start + found.len()..])
             })
         })
     }
@@ -289,9 +387,9 @@ impl Kind {
     }
 
     /// A mark before the name hides it only when more of a longer name stands before the mark.
-    fn begins(self, before: &str) -> bool {
+    fn begins(self, before: &str, name: &str) -> bool {
         let before = match self {
-            Self::Address => before.trim_end_matches(['.', '_', '-', '+']),
+            Self::Address => before.trim_end_matches(['.', '_', '-', '+', '&', '\'']),
             Self::Dotted => before.trim_end_matches(['_', '-']),
             Self::Number => {
                 let number = before.strip_suffix(['.', ',']);
@@ -301,22 +399,32 @@ impl Kind {
                 before
             }
         };
-        !before.ends_with(char::is_alphanumeric)
+        let edges = last_letter(before).zip(name.chars().next());
+        !edges.is_some_and(|(beside, edge)| continues(beside, edge))
     }
 
-    fn ends(self, after: &str) -> bool {
+    fn ends(self, name: &str, after: &str) -> bool {
         let mut after = after.chars();
-        let Some(first) = after.next() else {
+        let Some((edge, beside)) = last_letter(name).zip(after.next()) else {
             return true;
         };
-        !first.is_alphanumeric()
-            && match self {
-                Self::Address | Self::Dotted => {
-                    !matches!(first, '.' | '-') || !after.next().is_some_and(char::is_alphanumeric)
-                }
-                Self::Number => {
-                    !matches!(first, '.' | ',') || !after.next().is_some_and(char::is_numeric)
-                }
+        let next = after.next();
+        let longer = match self {
+            Self::Address | Self::Dotted => {
+                matches!(beside, '.' | '-') && next.is_some_and(|next| continues(next, edge))
             }
+            Self::Number => matches!(beside, '.' | ',') && next.is_some_and(char::is_numeric),
+        };
+        !longer && !continues(beside, edge)
     }
+}
+
+/// The last character of a text without the signs on it.
+fn last_letter(text: &str) -> Option<char> {
+    text.chars().rev().find(|c| !sign(*c))
+}
+
+/// Whether a character beside the edge of a name belongs to the same word.
+fn continues(beside: char, edge: char) -> bool {
+    letter(beside) && !parted(beside, edge)
 }

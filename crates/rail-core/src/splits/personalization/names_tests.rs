@@ -12,6 +12,7 @@ use crate::splits::{
 };
 use uuid::Uuid;
 
+mod places;
 mod spelling;
 
 const OWNER: &str = "reader@example.test";
@@ -359,7 +360,7 @@ fn a_list_of_domains_holds_each_domain() {
         let question = question(asked);
         let seen = |sender| question.seen_in(&from(1, sender));
         let (first, second) = (seen("studio@b.example"), seen("sales@c.example"));
-        assert_eq!((first, second), (1, 2), "{asked}");
+        assert_eq!((first, second), (1, 1 << 3), "{asked}");
         assert_eq!(seen("other@d.example"), 0, "{asked}");
     }
 }
@@ -525,19 +526,19 @@ fn a_number_must_stand_in_both_mails() {
 }
 
 #[test]
-fn thirty_one_names_fit_and_thirty_two_do_not() {
+fn twenty_one_names_fit_and_twenty_two_do_not() {
     let list = |count: usize| -> String {
         let names: Vec<_> = (0..count).map(|i| format!("s{i}@b.example")).collect();
         format!("Kiln mail from {}", names.join(" "))
     };
-    let taught = from(1, "s30@b.example");
-    assert!(follows(&list(31), &taught, &from(2, "s30@b.example")));
-    assert!(!follows(&list(31), &taught, &from(2, "s29@b.example")));
+    let taught = from(1, "s20@b.example");
+    assert!(follows(&list(21), &taught, &from(2, "s20@b.example")));
+    assert!(!follows(&list(21), &taught, &from(2, "s19@b.example")));
     assert_eq!(
-        Question::of(&list(32)).err(),
+        Question::of(&list(22)).err(),
         Some(QuestionProblem::TooLong)
     );
-    let repeated = format!("{} s30@b.example S30@b.example", list(31));
+    let repeated = format!("{} s20@b.example S20@b.example", list(21));
     assert!(
         question(&repeated).has_names(),
         "a repeated name counts once"

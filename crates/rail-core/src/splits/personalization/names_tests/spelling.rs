@@ -6,6 +6,17 @@ fn seen(asked: &str, sender: &str) -> i64 {
     question(asked).seen_in(&from(1, sender))
 }
 
+/// Whether the question holds both senders, each as a name of its own.
+fn names_both(asked: &str) -> bool {
+    let asked = question(asked);
+    let held = ["studio@b.example", "sales@c.example"].map(|sender| {
+        let seen = asked.seen_in(&from(1, sender));
+        assert!(!asked.has_every_name(seen), "one name for both");
+        seen
+    });
+    held.iter().all(|seen| *seen != 0) && !asked.agree(held[0], held[1])
+}
+
 /// A mail of another sender with the words of the notice and one more sentence.
 fn telling(id: i64, sentence: &str) -> CanonicalInput {
     let body = format!("{} {sentence}", NOTICE.1);
@@ -62,12 +73,16 @@ fn a_word_tied_to_a_name_does_not_hide_it() {
     ] {
         assert_eq!(seen(asked, other), 0, "{asked}");
     }
-    let asked = question("Kiln mail about node.js-lib");
-    let held = telling(1, "The controller runs node.js-lib today.");
-    assert!(asked.has_every_name(asked.seen_in(&held)), "the whole word");
+    for word in ["node.js-lib", "kiln_report.pdf", "kiln-report.pdf"] {
+        let asked = question(&format!("Kiln mail about {word}"));
+        let held = telling(1, &format!("Read about {word} today."));
+        assert!(asked.has_every_name(asked.seen_in(&held)), "{word}");
+    }
     let asked = question("Kiln bowls of 7.5-10 inches");
-    let other = telling(1, "Its bowls have 7.5 inches.");
-    assert!(!asked.has_every_number(asked.seen_in(&other)));
+    for other in ["7.5 inches", "7.5 inches and 10 handles"] {
+        let other = telling(1, &format!("Its bowls have {other}."));
+        assert!(!asked.has_every_number(asked.seen_in(&other)));
+    }
 }
 
 #[test]
@@ -84,9 +99,8 @@ fn a_link_names_its_site() {
         assert_eq!(seen(asked, "sales@c.example"), 0, "{asked}");
     }
     assert_eq!(seen("Kiln mail from www.example", "studio@www.example"), 1);
-    let asked = question("Kiln mail from https://b.example,https://c.example");
-    assert_eq!(asked.seen_in(&from(1, "studio@b.example")), 1);
-    assert_eq!(asked.seen_in(&from(1, "sales@c.example")), 2);
+    let list = "Kiln mail from https://b.example,https://c.example";
+    assert!(names_both(list));
     let asked = question("Kiln mail about https://b.example:8080/kilns?list=new&page=2");
     let held = telling(
         1,
@@ -156,16 +170,16 @@ fn a_number_counts_wherever_it_stands() {
 
 #[test]
 fn the_last_of_the_names_keeps_its_place_too() {
-    let names: Vec<_> = (0..31).map(|i| format!("s{i}@b.example")).collect();
+    let names: Vec<_> = (0..21).map(|i| format!("s{i}@b.example")).collect();
     let asked = format!("Kiln mail from {}", names.join(" "));
-    let taught = from(1, "s30@b.example");
-    let mention = telling(2, "Write to s30@b.example.");
-    assert!(follows(&asked, &taught, &from(2, "s30@b.example")));
+    let taught = from(1, "s20@b.example");
+    let mention = telling(2, "Write to s20@b.example.");
+    assert!(follows(&asked, &taught, &from(2, "s20@b.example")));
     assert!(!follows(&asked, &taught, &mention));
-    assert!(follows(&asked, &mention, &telling(3, "Ask s30@b.example.")));
+    assert!(follows(&asked, &mention, &telling(3, "Ask s20@b.example.")));
     let first_and_last = Letter {
         from: "s0@b.example",
-        to: "s30@b.example",
+        to: "s20@b.example",
         ..LETTER
     };
     let people = conversation(4, &[first_and_last]);
@@ -190,4 +204,216 @@ fn only_the_newest_text_counts() {
 #[test]
 fn a_row_of_dots_ties_no_words_to_a_name() {
     assert!(!question("Kiln mail..glazed bowls").has_names());
+}
+
+/// Chinese, Japanese and Korean text can stand beside a name without a space.
+#[test]
+fn text_of_another_script_does_not_hide_a_name() {
+    for asked in [
+        "studio@b.exampleからのメールですか",
+        "b.exampleから の メール",
+        "差出人はstudio@b.exampleですか",
+        "来自「studio@b.example」的邮件",
+        "b.example의 메일",
+    ] {
+        assert_eq!(seen(asked, "studio@b.example"), 1, "{asked}");
+        assert_eq!(seen(asked, "sales@c.example"), 0, "{asked}");
+    }
+    assert!(names_both("studio@b.exampleとsales@c.exampleからのメール"));
+    let asked = question("b.exampleについてのメール");
+    let held = telling(1, "詳しくはb.exampleまで。");
+    assert!(asked.has_every_name(asked.seen_in(&held)), "in a mail");
+    let asked = question("studio@b.exampleからの注文4412のメール");
+    assert!(!asked.has_every_number(asked.seen_in(&from(1, "studio@b.example"))));
+    assert!(asked.has_every_number(asked.seen_in(&telling(1, "注文4412の件"))));
+}
+
+#[test]
+fn a_mark_that_no_name_can_hold_ends_the_name() {
+    let marks = "、，。；：！？（）「」『』【】・…•·¿¡†|\\^`\"*~,;‒–—―\u{200b}\u{ad}";
+    for mark in marks.chars() {
+        for (left, right) in [
+            ("studio@b.example", "sales@c.example"),
+            ("b.example", "c.example"),
+        ] {
+            let asked = format!("Kiln mail of {left}{mark}{right}");
+            assert!(names_both(&asked), "{asked}");
+        }
+        let asked = format!("Kiln mail that is b.example{mark}related");
+        assert_eq!(seen(&asked, "studio@b.example"), 1, "{asked}");
+    }
+    let asked = "Kiln mail from mailto:studio@b.example?subject=Kiln";
+    assert_eq!(seen(asked, "studio@b.example"), 1);
+    assert_eq!(seen(asked, "sales@c.example"), 0);
+}
+
+#[test]
+fn an_address_keeps_the_marks_before_its_at_sign() {
+    for (asked, sender, others) in [
+        (
+            "r&d@b.example",
+            "r&d@b.example",
+            ["d@b.example", "x&d@b.example"],
+        ),
+        (
+            "o'brien@b.example",
+            "o'brien@b.example",
+            ["brien@b.example", "d'brien@b.example"],
+        ),
+        (
+            "O’Brien@b.example",
+            "o'brien@b.example",
+            ["brien@b.example", "d'brien@b.example"],
+        ),
+        (
+            "'studio@b.example'",
+            "studio@b.example",
+            ["my'studio@b.example", "my&studio@b.example"],
+        ),
+    ] {
+        for asked in [asked.to_owned(), format!("jo@b.example,{asked}")] {
+            assert_ne!(seen(&asked, sender), 0, "{asked}");
+            for other in others {
+                assert_eq!(seen(&asked, other), 0, "{asked}: {other}");
+            }
+        }
+    }
+    for mark in "._-+&".chars() {
+        let person = format!("jane{mark}doe@b.example");
+        let asked = format!("Kiln mail from {person}");
+        assert_eq!(seen(&asked, &person), 1, "{asked}");
+        assert_eq!(seen(&asked, "doe@b.example"), 0, "{asked}");
+    }
+    for mark in ['&', '+'] {
+        let asked = format!("Kiln mail from studio@b.example{mark}sales@c.example");
+        assert!(names_both(&asked), "{asked}");
+    }
+}
+
+#[test]
+fn a_list_can_hold_domains_and_addresses() {
+    for asked in [
+        "Kiln mail from b.example,d.example,sales@c.example",
+        "Kiln mail from d.example,b.example,sales@c.example",
+        "Kiln mail from sales@c.example,b.example,d.example",
+        "Kiln mail from sales@c.example,d.example,b.example",
+    ] {
+        assert!(names_both(asked), "{asked}");
+    }
+}
+
+/// French and Italian tie an article to the next word with an apostrophe.
+#[test]
+fn an_article_before_an_address_does_not_hide_it() {
+    for asked in ["Les mails d'anna@b.example", "La posta dell’anna@b.example"] {
+        assert_eq!(seen(asked, "anna@b.example"), 1, "{asked}");
+        assert_eq!(seen(asked, "hanna@b.example"), 0, "{asked}");
+        assert_eq!(seen(asked, "sales@c.example"), 0, "{asked}");
+    }
+    let asked = "Les mails d'o'brien@b.example";
+    assert_eq!(seen(asked, "o'brien@b.example"), 1, "only the article");
+    assert_eq!(seen(asked, "brien@b.example"), 0);
+    let asked = "Kiln mail from d'anna@b.example-related people";
+    assert_eq!(seen(asked, "d'anna@b.example"), 1, "it can be the address");
+    assert_eq!(seen(asked, "anna@b.example"), 1);
+}
+
+#[test]
+fn a_top_level_name_in_ascii_form_is_not_cut() {
+    for asked in [
+        "Kiln mail from b.xn--p1ai",
+        "Kiln mail from studio@b.xn--p1ai",
+    ] {
+        assert_eq!(seen(asked, "studio@b.xn--p1ai"), 1, "{asked}");
+        assert_eq!(seen(asked, "studio@b.xn--90ais"), 0, "{asked}");
+    }
+}
+
+/// Many scripts write an accent, a vowel or a tone behind its letter as a character of its own.
+#[test]
+fn a_sign_belongs_to_the_letter_before_it() {
+    for (name, sender, other) in [
+        ("cafe\u{301}.example", "café.example", "cafe.example"),
+        ("и\u{306}од.рф", "йод.рф", "од.рф"),
+        ("हिन्दी.भारत", "हिन्दी.भारत", "दी.भारत"),
+    ] {
+        let asked = format!("Kiln mail from {name}");
+        assert_eq!(seen(&asked, &format!("studio@{sender}")), 1, "{asked}");
+        assert_eq!(seen(&asked, &format!("studio@{other}")), 0, "{asked}");
+        let asked = question(&asked);
+        let held = telling(1, &format!("The shop {name} sent it."));
+        let without = telling(1, &format!("The shop {other} sent it."));
+        assert!(asked.has_every_name(asked.seen_in(&held)), "{name}");
+        assert_eq!(asked.seen_in(&without), 0, "{name}");
+    }
+    let asked = question("Kiln mail about b.cafe");
+    let other = telling(1, "The shop b.cafe\u{301} sent it.");
+    assert_eq!(asked.seen_in(&other), 0, "the sign makes another word");
+    let held = ["b.cafe\u{301}の件", "b.cafe\u{301} ist da"];
+    let held = held.map(|text| telling(1, &format!("Die Post von {text}")));
+    for asked in [
+        "Kiln mail about b.cafe\u{301}-related bowls",
+        "Kiln mail about b.cafe\u{301}",
+        "b.cafe\u{301}の件",
+    ] {
+        let question = question(asked);
+        for held in &held {
+            assert!(question.has_every_name(question.seen_in(held)), "{asked}");
+        }
+    }
+    let picture = "✉\u{fe0f}";
+    assert!(names_both(&format!(
+        "Kiln mail of b.example{picture}c.example"
+    )));
+    assert!(names_both(&format!(
+        "Kiln mail of studio@b.example{picture}sales@c.example"
+    )));
+    let asked = question("Kiln mail about b.example");
+    let held = telling(1, &format!("{picture}b.example"));
+    assert!(
+        asked.has_every_name(asked.seen_in(&held)),
+        "a sign of a picture"
+    );
+}
+
+/// Word processors and web pages have a hyphen and an apostrophe of their own.
+#[test]
+fn a_typographic_hyphen_is_a_hyphen() {
+    for hyphen in ['\u{2010}', '\u{2011}'] {
+        let asked = format!("Kiln mail from my{hyphen}shop.example");
+        assert_eq!(seen(&asked, "studio@my-shop.example"), 1, "{asked}");
+        assert_eq!(seen(&asked, "studio@shop.example"), 0, "{asked}");
+        let asked = format!("Kiln mail that is b.example{hyphen}related");
+        assert_eq!(seen(&asked, "studio@b.example"), 1, "{asked}");
+        let asked = question("Kiln mail about my-shop.example");
+        let held = telling(1, &format!("See my{hyphen}shop.example."));
+        assert!(asked.has_every_name(asked.seen_in(&held)), "{hyphen:?}");
+    }
+}
+
+#[test]
+fn a_link_keeps_the_marks_inside_it() {
+    let other = telling(1, "Read https://b.example/a b first.");
+    for mark in "._-/~:?#&=%+!$*".chars() {
+        let link = format!("https://b.example/a{mark}b");
+        let asked = question(&format!("Kiln mail about {link}"));
+        let held = telling(1, &format!("Read {link} first."));
+        assert!(asked.has_every_name(asked.seen_in(&held)), "{mark}");
+        assert_eq!(asked.seen_in(&other), 0, "{mark}");
+    }
+}
+
+/// `b.example-overnight` says the same as `b.example overnight`.
+#[test]
+fn a_word_tied_to_a_name_is_a_word_of_the_question() {
+    let taught = from(1, "studio@b.example");
+    let body = NOTICE.1.replace(" overnight", "");
+    let shorter = about(2, "studio@b.example", (NOTICE.0, &body));
+    assert!(follows("Kiln mail that is b.example", &taught, &shorter));
+    let asked = "Kiln mail that is b.example-overnight";
+    assert!(!follows(asked, &taught, &shorter));
+    let asked = "Kiln mail from jane.doe-smith";
+    assert_eq!(seen(asked, "jane.doe-smith@b.example"), 3, "a double name");
+    let asked = question("Kiln mail about b.example-4412");
+    assert!(!asked.has_every_number(asked.seen_in(&taught)));
 }
