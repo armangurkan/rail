@@ -130,13 +130,13 @@ impl Question {
 /// Divide a word of the question where a list, a header or an ending puts a name beside other
 /// text without a space. Each piece of a name stands in every mail that holds the whole name.
 fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
-    let between = |c| ",;:|\\()[]{}\"'’‘“”„«»‹›&–—".contains(c);
+    let between = |c| ",;:|\\()[]{}\"'’‘“”«»‹›&–—".contains(c);
     if word.contains('@') {
         let list = |c| between(c) || "/<>=".contains(c);
         return Ok(word.split(list).collect());
     }
     if word.contains("://") {
-        let list = |c| (between(c) && !":&".contains(c)) || "<>".contains(c);
+        let list = |c| between(c) && !":&".contains(c);
         let site = |link: &str| link.find("://").map_or(0, |at| at + 3);
         return Ok(word.split(list).map(|link| &link[site(link)..]).collect());
     }
