@@ -9,7 +9,7 @@ fn teachers(db: &Connection, config: &SplitSnapshot) -> Vec<i64> {
 }
 
 /// The person made one choice for each of these conversations, the last one at last.
-fn choose_each(db: &mut Connection, config: &SplitSnapshot, ids: std::ops::Range<i64>) {
+pub(super) fn choose_each(db: &mut Connection, config: &SplitSnapshot, ids: std::ops::Range<i64>) {
     for id in ids {
         arrive(db, 1, id, &format!("Pager alert {id}"), ALERT);
         choose(db, config, id, Include);

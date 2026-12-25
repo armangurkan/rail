@@ -1,7 +1,7 @@
 //! How the job finds its rows in a large store.
 
 use crate::store::splits::test_support::fixture;
-use crate::store::splits::{choices::entries, personal, personal_review};
+use crate::store::splits::{choices::entries, personal, personal_review, view};
 
 /// The steps that SQLite takes for this statement.
 fn steps(statement: &str) -> Vec<String> {
@@ -15,6 +15,13 @@ fn steps(statement: &str) -> Vec<String> {
         .unwrap()
 }
 
+/// The tables that a statement reads from the first row to the last one. The list of numbers that
+/// a statement gets is no table.
+fn walks(steps: &[String]) -> Vec<&String> {
+    let walks = steps.iter().filter(|step| step.starts_with("SCAN"));
+    walks.filter(|step| !step.contains("json_each")).collect()
+}
+
 /// A store holds a few hundred choices, but some hundred thousand conversations.
 #[test]
 fn the_list_goes_from_each_choice_to_its_conversation() {
@@ -23,6 +30,23 @@ fn the_list_goes_from_each_choice_to_its_conversation() {
         let by_number = format!("SEARCH {table} USING INTEGER PRIMARY KEY (rowid=?)");
         assert!(steps.contains(&by_number), "{steps:#?}");
     }
+}
+
+/// Teach me asks for one conversation each time that it opens.
+#[test]
+fn the_choices_for_one_conversation_are_found_by_its_number() {
+    let steps = steps(&entries::list_for_one());
+    let by_conversation = "SEARCH split_rules USING INDEX split_rules_by_thread (thread_id=?)";
+    assert_eq!(steps[0], by_conversation, "{steps:#?}");
+    assert!(walks(&steps).is_empty(), "{steps:#?}");
+}
+
+#[test]
+fn the_followers_of_a_choice_are_found_by_the_number_of_its_lesson() {
+    let steps = steps(&view::filed_by_sql());
+    let by_lesson = "SEARCH m USING INDEX split_memberships_by_lesson (personal_revision=?)";
+    assert_eq!(steps[0], by_lesson, "{steps:#?}");
+    assert!(walks(&steps).is_empty(), "{steps:#?}");
 }
 
 /// A split has a row for each conversation that Rail ever sorted. A lesson files a few of them.

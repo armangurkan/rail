@@ -17,6 +17,9 @@ use crate::splits::{
     SplitResolution, SplitScope, SplitSetupRecord, SplitViewRevision, ThreadRef, UndoToken,
 };
 
+mod teaching;
+pub use teaching::{SplitTeaching, SplitTeachingState};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitFeatureState {
@@ -354,6 +357,12 @@ pub struct SplitTeachReadResponse {
     /// Cached local suggestions. The token binds the action to this exact selected read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub proposals: BTreeMap<SplitId, SplitTeachProposal>,
+    /// What the standing choices for this conversation do, for each enabled split that has one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub teaching: BTreeMap<SplitId, SplitTeaching>,
+    /// Whether each new choice teaches Rail about similar mail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teaches_similar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

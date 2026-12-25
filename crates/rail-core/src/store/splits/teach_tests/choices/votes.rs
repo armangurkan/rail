@@ -8,12 +8,12 @@ use crate::ops::splits::{SplitRouteRequest, SplitTeachAction, SplitTeachProposal
 use crate::store::splits::{reward, teach_tests::reward_learning};
 
 /// Before and after the moves of `choose` and the lessons of `save`.
-const EARLY: i64 = NOW + 7;
-const LATE: i64 = NOW + 30;
+pub(super) const EARLY: i64 = NOW + 7;
+pub(super) const LATE: i64 = NOW + 30;
 
 /// The answer "in". Before the model has learned, the split suggests to leave the mail out, and
 /// the person refuses that.
-fn answer_in(db: &mut Connection, config: &SplitSnapshot, id: i64, now: i64) {
+pub(super) fn answer_in(db: &mut Connection, config: &SplitSnapshot, id: i64, now: i64) {
     let answer = reward_learning::offer(db, config, id);
     assert_eq!(answer.proposal.action, SplitTeachAction::Exclude);
     let proof = prepare_feedback(db, &answer).unwrap();
@@ -21,13 +21,13 @@ fn answer_in(db: &mut Connection, config: &SplitSnapshot, id: i64, now: i64) {
 }
 
 /// Works like the split worker until nothing is left to do.
-fn settle(db: &mut Connection, config: &SplitSnapshot) {
+pub(super) fn settle(db: &mut Connection, config: &SplitSnapshot) {
     teach_choices(db, config);
     train_and_file(db);
 }
 
 /// The training, the look at the Inbox, and the check of each new mail.
-fn train_and_file(db: &mut Connection) {
+pub(super) fn train_and_file(db: &mut Connection) {
     while let Some(batch) = reward::candidate(db).unwrap() {
         let trained = batch.train();
         assert!(write(db, |tx| reward::publish(tx, &trained)));
@@ -130,7 +130,7 @@ fn answered() -> (Connection, SplitSnapshot) {
 }
 
 /// The person moves these conversations out of the split. They have the words of conversation 1.
-fn move_out(db: &mut Connection, config: &SplitSnapshot, ids: std::ops::Range<i64>) {
+pub(super) fn move_out(db: &mut Connection, config: &SplitSnapshot, ids: std::ops::Range<i64>) {
     for id in ids {
         similar_mail(db, id);
         choose(db, config, id, Exclude);

@@ -173,7 +173,7 @@ fn withdrawn_consent_deletes_the_words_and_a_new_consent_teaches_again() {
 }
 
 /// The person filed four similar conversations into the split. Conversations 20 and 21 follow.
-fn habit() -> (Connection, SplitSnapshot) {
+pub(super) fn habit() -> (Connection, SplitSnapshot) {
     let (mut db, mut config) = readable();
     ask_for_incidents(&mut db, &mut config);
     for id in 10..14 {

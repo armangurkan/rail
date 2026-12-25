@@ -4,7 +4,7 @@ use super::plan::{Owners, Questions};
 use crate::splits::RuleDecision;
 use crate::splits::personalization::{Question, noted_hash};
 use crate::store::splits::{consent, personal, types::StoreResult};
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, Params, Row};
 
 pub(super) struct Entry {
     pub thread: i64,
@@ -52,8 +52,17 @@ pub(super) struct Note {
 /// Each conversation with a standing choice, a lesson or a note, newest choice first. The mail of
 /// an account without a consent is left out.
 pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
-    let mut statement = conn.prepare_cached(&list())?;
-    let mut rows = statement.query([])?;
+    read(conn, &list(), [])
+}
+
+/// The standing choices for one conversation.
+pub(super) fn chosen(conn: &Connection, thread: i64) -> StoreResult<Vec<Entry>> {
+    read(conn, &list_for_one(), [thread])
+}
+
+fn read(conn: &Connection, list: &str, params: impl Params) -> StoreResult<Vec<Entry>> {
+    let mut statement = conn.prepare_cached(list)?;
+    let mut rows = statement.query(params)?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
         entries.push(entry(row)?);
@@ -61,18 +70,29 @@ pub(super) fn all(conn: &Connection) -> StoreResult<Vec<Entry>> {
     Ok(entries)
 }
 
+const STANDING_CHOICES: &str = "SELECT thread_id,split_id FROM split_rules
+    WHERE scope='conversation' AND decision<>'cleared'";
+
+pub(super) fn list() -> String {
+    list_of(&format!(
+        "{STANDING_CHOICES}
+         UNION SELECT thread_id,split_id FROM split_personal_examples
+         UNION SELECT thread_id,split_id FROM split_choice_notes"
+    ))
+}
+
+pub(super) fn list_for_one() -> String {
+    list_of(&format!("{STANDING_CHOICES} AND thread_id=?1"))
+}
+
 /// `CROSS JOIN` makes SQLite start at the choices. By itself it starts at all conversations.
 ///
 /// The time comes before the revision: an Undo gives an old choice a new revision and its old time.
-pub(super) fn list() -> String {
+fn list_of(pairs: &str) -> String {
     let consent = consent::current_sql("a");
     let own = personal::OWN_NOTE;
     format!(
-        "WITH pairs(thread_id,split_id) AS (
-            SELECT thread_id,split_id FROM split_rules
-                WHERE scope='conversation' AND decision<>'cleared'
-            UNION SELECT thread_id,split_id FROM split_personal_examples
-            UNION SELECT thread_id,split_id FROM split_choice_notes)
+        "WITH pairs(thread_id,split_id) AS ({pairs})
          SELECT p.thread_id,t.account_id,p.split_id,s.dirty_revision,
             CASE r.decision WHEN 'include' THEN 1 WHEN 'exclude' THEN -1 END,
             r.revision,r.updated_at,

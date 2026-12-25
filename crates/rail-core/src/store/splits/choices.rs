@@ -5,6 +5,7 @@ mod apply;
 mod entries;
 mod plan;
 mod read;
+mod report;
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ use plan::{Change, NoteChange, Questions, Step};
 use rusqlite::Connection;
 
 pub(super) use apply::apply_page;
+pub(super) use report::teaching;
 
 /// The state of the store in which the job looked for work. In the same state it finds the same.
 #[derive(Clone, Copy, PartialEq, Eq)]

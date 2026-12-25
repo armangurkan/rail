@@ -20,7 +20,11 @@ fn teaches(db: &mut Connection, config: &SplitSnapshot) -> bool {
     taught == 1
 }
 
-fn change(db: &mut Connection, config: &mut SplitSnapshot, edit: impl Fn(&mut SplitDefinition)) {
+pub(super) fn change(
+    db: &mut Connection,
+    config: &mut SplitSnapshot,
+    edit: impl Fn(&mut SplitDefinition),
+) {
     edit(&mut config.definitions[0]);
     let split = &config.definitions[0];
     let revision = format!("{} {} {}", split.enabled, split.question, split.filter);

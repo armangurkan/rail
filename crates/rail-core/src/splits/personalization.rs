@@ -165,6 +165,22 @@ pub fn decide_named(
     unanimous(supporting.map(|(index, lesson)| (lesson.decision, index)))
 }
 
+/// Whether this lesson alone files mail like `query`. Each lesson does so by its words. An answer
+/// to a suggestion trains the model, and there it can also stand for a whole kind of mail.
+#[must_use]
+pub fn speaks_for(
+    query: (&Features, i64),
+    lesson: &Lesson,
+    question: &Question,
+    account_address: &str,
+) -> bool {
+    question.compares(query.1, lesson.names)
+        && criterion::Scope::of(query, question, account_address).is_some_and(|scope| {
+            strongly_matches(query.0, &lesson.features, Some(&scope))
+                || bandit::supports(query.0, &lesson.features, &scope)
+        })
+}
+
 /// The first of the decisions, when no other one is the opposite.
 fn unanimous(
     mut decisions: impl Iterator<Item = (RuleDecision, usize)>,

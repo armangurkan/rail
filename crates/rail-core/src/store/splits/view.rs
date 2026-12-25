@@ -41,13 +41,10 @@ pub(super) fn inbox_eligible_point_sql() -> String {
     )
 }
 
-// A model result needs current semantic provenance. Manual winners and local filter
-// matches are maintained in the writer transaction and need no prepared message body.
-const CURRENT_INCLUDED: &str = "JOIN split_definitions d ON d.id=m.split_id
-    JOIN split_thread_state s ON s.thread_id=m.thread_id
-    JOIN split_runtime r ON r.singleton=1
-    LEFT JOIN split_predictions p ON p.thread_id=m.thread_id AND p.split_id=m.split_id
-    LEFT JOIN split_personal_examples pc ON m.personal_revision IS NOT NULL
+/// The lesson `pc` files the conversation of `m` in its split, and nothing has changed since.
+macro_rules! filed_by_lesson {
+    () => {
+        "m.personal_revision IS NOT NULL
       AND pc.account_id=(SELECT account_id FROM threads WHERE id=m.thread_id)
       AND pc.split_id=m.split_id AND pc.ordinal=abs(m.personal_revision)
       AND (m.reward_version IS NULL OR EXISTS(SELECT 1 FROM split_reward_models rm
@@ -55,14 +52,53 @@ const CURRENT_INCLUDED: &str = "JOIN split_definitions d ON d.id=m.split_id
       AND pc.decision=CASE WHEN m.personal_revision>0 THEN 1 ELSE -1 END
       AND m.personal_opposition=(SELECT CASE pc.decision WHEN 1 THEN last_exclude ELSE last_include END
         FROM split_personal_scopes WHERE account_id=pc.account_id AND split_id=pc.split_id)
-      AND s.personal_input_revision=s.dirty_revision AND m.source IN ('none','model') AND d.question_hash<>''
+      AND s.personal_input_revision=s.dirty_revision AND m.source IN ('none','model') AND d.question_hash<>''"
+    };
+}
+
+// A model result needs current semantic provenance. Manual winners and local filter
+// matches are maintained in the writer transaction and need no prepared message body.
+const CURRENT_INCLUDED: &str = concat!(
+    "JOIN split_definitions d ON d.id=m.split_id
+    JOIN split_thread_state s ON s.thread_id=m.thread_id
+    JOIN split_runtime r ON r.singleton=1
+    LEFT JOIN split_predictions p ON p.thread_id=m.thread_id AND p.split_id=m.split_id
+    LEFT JOIN split_personal_examples pc ON ",
+    filed_by_lesson!(),
+    "
     WHERE r.enabled=1 AND r.ready=1 AND d.enabled=1 AND m.definition_hash=d.definition_hash
       AND CASE WHEN pc.ordinal IS NOT NULL THEN m.personal_revision>0
       ELSE m.kind='included' AND (m.source IN ('conversation','sender','domain') OR
         (m.source='filter' AND d.question_hash='') OR
         (m.source='model' AND d.question_hash<>'' AND s.prepared_revision=s.dirty_revision
           AND m.input_hash=s.input_hash AND p.input_hash=s.input_hash
-          AND p.question_hash=d.question_hash AND p.probability=m.probability)) END";
+          AND p.question_hash=d.question_hash AND p.probability=m.probability)) END"
+);
+
+/// The conversations of the Inbox that these lessons file now, each with the split. A lesson is
+/// written as in `split_memberships.personal_revision`: negative when it says "out". The index
+/// must be ready.
+pub(super) fn filed_by(conn: &Connection, lessons: &[i64]) -> Result<Vec<(String, i64)>> {
+    let filed = conn
+        .prepare_cached(&filed_by_sql())?
+        .query_map([ids_json(lessons)], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(filed)
+}
+
+pub(super) fn filed_by_sql() -> String {
+    format!(
+        "SELECT m.split_id,m.thread_id FROM split_memberships m
+         JOIN split_definitions d ON d.id=m.split_id
+         JOIN split_thread_state s ON s.thread_id=m.thread_id
+         JOIN split_personal_examples pc ON {}
+         JOIN threads t ON t.id=m.thread_id
+         WHERE m.personal_revision IN (SELECT value FROM json_each(?1))
+           AND m.definition_hash=d.definition_hash AND {}",
+        filed_by_lesson!(),
+        inbox_eligible_point_sql()
+    )
+}
 
 fn consented_sql() -> String {
     let current = super::consent::current_sql("a");

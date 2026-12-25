@@ -16,6 +16,8 @@ pub(crate) fn test_teach_reply(thread: ThreadRef, rules: SplitRulesListResponse)
         epoch: test_teach_epoch(),
         lessons: Default::default(),
         proposals: Default::default(),
+        teaching: Default::default(),
+        teaches_similar: false,
     })
 }
 

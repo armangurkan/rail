@@ -280,7 +280,7 @@ fn arm_index(action: RuleDecision) -> usize {
     }
 }
 
-fn supports(query: &Features, example: &Features, scope: &criterion::Scope) -> bool {
+pub(super) fn supports(query: &Features, example: &Features, scope: &criterion::Scope) -> bool {
     let kind = query.evidence;
     if query.account_tag != example.account_tag
         || !scope.agrees(example)

@@ -68,7 +68,7 @@ pub(super) enum NoteChange {
 }
 
 /// What the job knows about the mail of an entry, for the question of today.
-enum Mail {
+pub(super) enum Mail {
     /// The split is disabled, its question cannot be compared, or the choice may not teach.
     Apart,
     Forgotten,
@@ -114,7 +114,7 @@ pub(super) fn next(
     Step::Change(changes)
 }
 
-fn mail(entry: &Entry, splits: &Questions, teach_similar: bool) -> Mail {
+pub(super) fn mail(entry: &Entry, splits: &Questions, teach_similar: bool) -> Mail {
     let Some((hash, Ok(_))) = splits.get(&entry.split) else {
         return Mail::Apart;
     };
@@ -143,7 +143,7 @@ fn mail(entry: &Entry, splits: &Questions, teach_similar: bool) -> Mail {
 
 /// Which entries have a place. A saved example always has one. Then come the newest choices, and
 /// only those that can teach take a place.
-fn window(entries: &[Entry], mail: &[Mail]) -> Vec<bool> {
+pub(super) fn window(entries: &[Entry], mail: &[Mail]) -> Vec<bool> {
     let mut places = Places::default();
     for example in entries.iter().filter(|entry| entry.is_saved_example()) {
         places.take(example);
@@ -256,15 +256,15 @@ fn change(at: usize, entry: &Entry, mail: &Mail, inside: bool, aside: bool) -> C
 }
 
 impl Entry {
-    fn scope(&self) -> (&str, i64) {
+    pub(super) fn scope(&self) -> (&str, i64) {
         (&self.split, self.account)
     }
 
-    fn is_saved_example(&self) -> bool {
+    pub(super) fn is_saved_example(&self) -> bool {
         self.lesson.as_ref().is_some_and(|lesson| !lesson.derived)
     }
 
-    fn decision_of_choice(&self) -> Option<RuleDecision> {
+    pub(super) fn decision_of_choice(&self) -> Option<RuleDecision> {
         self.choice.as_ref().map(|choice| choice.decision)
     }
 

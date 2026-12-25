@@ -177,6 +177,8 @@ fn split_teach_example_reports_exact_readback_and_can_forget_after_reopening() {
             epoch: test_teach_epoch(),
             lessons: lessons.clone(),
             proposals: Default::default(),
+            teaching: Default::default(),
+            teaches_similar: false,
         };
         ui.finish(read.ticket, Ok(SplitReply::TeachRead(readback)));
         let screen_after = teaching_frame(&ui);
@@ -408,6 +410,8 @@ fn split_teach_undo_displays_the_example_that_was_actually_restored() {
         rules.view_revision = SplitViewRevision(2);
         let reply = SplitTeachReadResponse {
             proposals: Default::default(),
+            teaching: Default::default(),
+            teaches_similar: false,
             thread: thread(1),
             rules,
             epoch: test_teach_epoch(),

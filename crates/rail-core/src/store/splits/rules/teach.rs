@@ -93,6 +93,8 @@ pub fn teach_read(
             proposals,
             epoch: context.epoch,
             lessons: crate::store::splits::personal::lessons(conn, &request.thread)?,
+            teaching: crate::store::splits::choices::teaching(conn, &request.thread)?,
+            teaches_similar: false,
             rules: SplitRulesListResponse {
                 revision: context.runtime.revision,
                 view_revision: context.runtime.view_revision,
