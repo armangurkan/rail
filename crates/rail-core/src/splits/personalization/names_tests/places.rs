@@ -127,3 +127,20 @@ fn what_the_owner_sent_names_nobody() {
     assert!(follows(asked, &older, &conversation(2, &[SALES])));
     assert!(!follows(asked, &older, &conversation(3, &[LETTER])));
 }
+
+#[test]
+fn an_answer_of_the_owner_does_not_make_their_domain_the_sender() {
+    let asked = "Kiln mail from someone at example.test";
+    let answer = Letter {
+        from: OWNER,
+        to: "sales@c.example",
+        ..LETTER
+    };
+    let colleague = Letter {
+        from: "boss@example.test",
+        ..LETTER
+    };
+    let answered = conversation(1, &[answer, SALES]);
+    assert!(follows(asked, &answered, &conversation(2, &[SALES])));
+    assert!(!follows(asked, &answered, &conversation(3, &[colleague])));
+}

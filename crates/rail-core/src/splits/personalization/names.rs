@@ -46,6 +46,8 @@ enum Kind {
 }
 
 impl Question {
+    /// `TooLong` for a question with more bytes, names or subject words than Rail compares,
+    /// `Amount` for one with a sign of money or of a comparison.
     pub fn of(question: &str) -> Result<Self, QuestionProblem> {
         if question.len() > MAX_QUESTION_BYTES {
             return Err(QuestionProblem::TooLong);
@@ -53,7 +55,8 @@ impl Question {
         let question = plain(question);
         let mut names = Vec::new();
         let mut words = Vec::new();
-        for run in question.split_whitespace().flat_map(runs) {
+        let between_dots = question.split("..").flat_map(str::split_whitespace);
+        for run in between_dots.flat_map(runs) {
             let mut parts = VecDeque::from(parts(run)?);
             while let Some(part) = parts.pop_front() {
                 let part = bare(part);
@@ -82,6 +85,8 @@ impl Question {
         })
     }
 
+    /// Whether the question holds an address, a domain or a number. Two mails that such a
+    /// question compares must agree in them.
     #[must_use]
     pub fn has_names(&self) -> bool {
         !self.names.is_empty()
@@ -125,9 +130,11 @@ impl Question {
 }
 
 /// The form that the names of a question and the texts of a mail are compared in. Word
-/// processors and web pages have a hyphen and an apostrophe of their own.
+/// processors and web pages have a hyphen, an apostrophe and a row of dots of their own. The
+/// small form of the Turkish `İ` is an `i` with a sign.
 fn plain(text: &str) -> String {
-    let text = text.to_lowercase().replace('’', "'");
+    let text = text.to_lowercase().replace("i\u{307}", "i");
+    let text = text.replace(['‘', '’', 'ʼ'], "'").replace('…', "...");
     text.replace(['\u{2010}', '\u{2011}'], "-")
 }
 
@@ -149,7 +156,7 @@ fn runs(word: &str) -> Vec<&str> {
 
 /// Divide a word of the question at each mark that a name cannot hold: a list, a header or a
 /// sentence puts names beside other text without a space. Each piece of a name stands in every
-/// mail that holds the whole name.
+/// mail that holds the whole name. A row of dots has ended the word before.
 fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
     if word.contains('@') {
         return Ok(addresses(word));
@@ -159,17 +166,33 @@ fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
         let links = word.split(mark_except("._-/~:?#&=%+!$*"));
         return Ok(links.map(|link| &link[site(link)..]).collect());
     }
-    if word.contains(['<', '>', '=', '$', '€', '£', '¥']) {
+    if word.contains(sign_of_an_amount) {
         return Err(QuestionProblem::Amount);
     }
     if dotted(word) {
-        return Ok(word.split(mark_except("._-/")).flat_map(links).collect());
+        let names = word.split(mark_except("._-/")).flat_map(links);
+        return Ok(names.flat_map(label_apart).collect());
     }
-    Ok(vec![word])
+    Ok(label_apart(word))
 }
 
 fn mark_except(part_of_a_name: &'static str) -> impl Fn(char) -> bool {
     move |c| !letter(c) && !part_of_a_name.contains(c)
+}
+
+fn sign_of_an_amount(c: char) -> bool {
+    let kind = CodePointMapData::<GeneralCategory>::new().get(c);
+    kind == GeneralCategory::CurrencySymbol || "<>=≤≥≠".contains(c)
+}
+
+/// `no.4412` and `order#4412` are a word and a number. `covid-19`, `kiln.3d.example` and
+/// `b.example/no.4412` are one name each.
+fn label_apart(part: &str) -> Vec<&str> {
+    let (label, number) = part.split_at(part.find(char::is_numeric).unwrap_or(0));
+    if label.ends_with(mark_except("-_")) && !label.contains('/') && !dotted(number) {
+        return vec![label, number];
+    }
+    vec![part]
 }
 
 /// `&` and `'` can belong to the person of an address, but not to its host.
@@ -180,11 +203,13 @@ fn addresses(mut word: &str) -> Vec<&str> {
         let host = word[at + 1..].split(mark_except("._-")).next();
         let start = at - person.map_or(0, str::len);
         let end = at + 1 + host.map_or(0, str::len);
-        found.extend(word[..start].split(mark_except("._-+")));
+        let text = word[..start].split(mark_except("._-+"));
+        found.extend(text.flat_map(label_apart));
         found.push(&word[start..end]);
         word = &word[end..];
     }
-    found.extend(word.split(mark_except("._-+")));
+    let text = word.split(mark_except("._-+"));
+    found.extend(text.flat_map(label_apart));
     found
 }
 
@@ -220,14 +245,12 @@ fn bare(part: &str) -> &str {
     &part[before.len()..start + word.len()]
 }
 
-/// A dot between two letters or digits, at least one of them a letter.
+/// A dot with a letter behind it and a letter or a digit before it. `no.4412` has none.
 fn dotted(part: &str) -> bool {
     part.match_indices('.').any(|(dot, _)| {
         let before = part[..dot].chars().next_back();
         let sides = before.zip(part[dot + 1..].chars().next());
-        sides.is_some_and(|(left, right)| {
-            letter(left) && letter(right) && !(left.is_numeric() && right.is_numeric())
-        })
+        sides.is_some_and(|(left, right)| letter(left) && letter(right) && !right.is_numeric())
     })
 }
 
@@ -374,10 +397,17 @@ impl Name {
 }
 
 impl Kind {
+    /// The last label of a domain begins with a letter. A digit there or in the path of a link
+    /// belongs to a number.
     fn of(part: &str) -> Option<Self> {
         if part.contains('@') {
-            Some(Self::Address)
-        } else if dotted(part) {
+            return Some(Self::Address);
+        }
+        let site = part.split(mark_except("._-")).next().unwrap_or_default();
+        let last = site.rfind('.').map_or(0, |dot| dot + 1);
+        let counts = site[last..].starts_with(char::is_numeric)
+            || part[site.len()..].contains(char::is_numeric);
+        if dotted(part) && !counts {
             Some(Self::Dotted)
         } else if part.contains(char::is_numeric) {
             Some(Self::Number)

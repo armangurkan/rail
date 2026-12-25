@@ -266,6 +266,16 @@ fn an_address_keeps_the_marks_before_its_at_sign() {
             ["brien@b.example", "d'brien@b.example"],
         ),
         (
+            "o‘brien@b.example",
+            "o'brien@b.example",
+            ["brien@b.example", "d'brien@b.example"],
+        ),
+        (
+            "oʼbrien@b.example",
+            "o'brien@b.example",
+            ["brien@b.example", "d'brien@b.example"],
+        ),
+        (
             "'studio@b.example'",
             "studio@b.example",
             ["my'studio@b.example", "my&studio@b.example"],
@@ -416,4 +426,168 @@ fn a_word_tied_to_a_name_is_a_word_of_the_question() {
     assert_eq!(seen(asked, "jane.doe-smith@b.example"), 3, "a double name");
     let asked = question("Kiln mail about b.example-4412");
     assert!(!asked.has_every_number(asked.seen_in(&taught)));
+}
+
+/// `no.4412` is a word and a number. The mail can write them in another way.
+#[test]
+fn a_number_beside_its_label_is_a_number() {
+    for (label, number, other) in [
+        ("order no.", "4412", "9999"),
+        ("Auftrag Nr.", "4412", "44"),
+        ("Art.Nr.", "4412", "4413"),
+        ("order#", "4412", "9999"),
+        ("ticket:", "4,412", "4"),
+        ("§ 5 Abs.", "12a", "12"),
+        ("Antwort i.d.R.", "3", "4"),
+    ] {
+        let asked = question(&format!("Kiln mail about {label}{number}"));
+        let held = telling(1, &format!("See § 5, order {number} for it."));
+        let without = telling(1, &format!("See § 5, order {other} for it."));
+        assert!(asked.has_every_number(asked.seen_in(&held)), "{label}");
+        assert!(!asked.has_every_number(asked.seen_in(&without)), "{label}");
+    }
+    for asked in [
+        "Kiln mail no.4412,studio@b.example",
+        "Kiln mail studio@b.example,no.4412",
+        "Kiln mail from b.example.4412",
+    ] {
+        let asked = question(asked);
+        let held = asked.seen_in(&about(1, "studio@b.example", ("Order", "It is 4412.")));
+        assert!(asked.has_every_name(held));
+        assert!(!asked.has_every_name(asked.seen_in(&from(1, "studio@b.example"))));
+    }
+    let asked = "Kiln mail from kiln.3d.example";
+    assert_eq!(seen(asked, "studio@kiln.3d.example"), 1);
+    assert_eq!(seen(asked, "studio@3d.example"), 0);
+    let asked = question("Kiln mail about b.example/order/4412");
+    let other = telling(1, "Read c.example/order/4412 first.");
+    assert_eq!(asked.seen_in(&other), 0, "the number belongs to the link");
+}
+
+#[test]
+fn a_label_is_a_word_of_the_question() {
+    let asked = "Kiln mail about ticket#4412";
+    let ticket = telling(1, "See ticket 4412 for it.");
+    assert!(follows(asked, &ticket, &telling(2, "Read ticket 4412.")));
+    assert!(!follows(asked, &ticket, &telling(2, "Read order 4412.")));
+}
+
+/// `covid-19` is one name. A mail with the word and with another 19 does not hold it.
+#[test]
+fn a_hyphen_or_an_underscore_ties_a_word_to_its_number() {
+    for (name, apart) in [("covid-19", "covid until May 19"), ("inv_2024", "inv 2024")] {
+        let asked = question(&format!("Kiln mail about {name}"));
+        let held = telling(1, &format!("It is about {}.", name.to_uppercase()));
+        let other = telling(1, &format!("It is about {apart}."));
+        assert!(asked.has_every_number(asked.seen_in(&held)), "{name}");
+        assert!(!asked.has_every_number(asked.seen_in(&other)), "{name}");
+    }
+}
+
+#[test]
+fn a_number_keeps_its_comma_and_its_dot() {
+    let asked = question("Kiln orders of 1,000.50 pieces");
+    let held = telling(1, "Send 1,000.50 pieces.");
+    assert!(asked.has_every_number(asked.seen_in(&held)));
+    let other = telling(1, "Send 1,000 pieces at 000.50.");
+    assert!(!asked.has_every_number(asked.seen_in(&other)));
+}
+
+#[test]
+fn a_dot_beside_another_mark_ties_no_words() {
+    for asked in ["C/.net", "St.-Martin", "Fri./Sat.", "kiln-.glaze"] {
+        assert!(!question(asked).has_names(), "{asked}");
+    }
+}
+
+#[test]
+fn a_row_of_dots_ends_a_name_of_the_question() {
+    for asked in [
+        "Rechnungen von b.example...bitte",
+        "Is this from studio@b.example...or the shop",
+        "Is this from studio@b.example..or the shop",
+        "Mail about https://b.example..or not",
+        "Die Töpferei...studio@b.example",
+    ] {
+        assert_eq!(seen(asked, "studio@b.example"), 1, "{asked}");
+    }
+    let held = telling(1, "Your order 4412 is ready.");
+    for dots in ["...", "..", "…"] {
+        let asked = question(&format!("Kiln order 4412{dots}please"));
+        assert!(asked.has_every_number(asked.seen_in(&held)), "{dots}");
+    }
+}
+
+#[test]
+fn a_name_ends_with_its_sentence() {
+    for name in ["studio@b.example", "b.example"] {
+        let asked = question(&format!("Kiln mail about {name}"));
+        for after in [". Thanks", "- and more", ".", "-", "... or later"] {
+            let held = telling(1, &format!("Write to {name}{after}"));
+            assert!(asked.has_every_name(asked.seen_in(&held)), "{name}{after}");
+        }
+    }
+}
+
+/// The capital form of the Turkish `i` has a dot, which stays as a sign in lower case.
+#[test]
+fn a_capital_i_with_a_dot_is_an_i() {
+    let asked = "Kiln mail from İnfo@b.example";
+    assert_eq!(seen(asked, "info@b.example"), 1);
+    assert_eq!(seen(asked, "nfo@b.example"), 0);
+}
+
+#[test]
+fn each_sign_of_money_or_of_a_comparison_is_an_amount() {
+    for sign in "$€£¥₹₩₽₺<>=≤≥≠".chars() {
+        let asked = Question::of(&format!("Kiln mail over {sign}500"));
+        assert_eq!(asked.err(), Some(QuestionProblem::Amount), "{sign}");
+    }
+}
+
+#[test]
+fn one_letter_is_a_word_of_the_question() {
+    let plan = |id, text: (&str, &str)| {
+        let body = format!("{} See the plan.", text.1);
+        about(id, "sales@c.example", (text.0, &body))
+    };
+    let (taught, new) = (plan(1, OUTAGE), plan(2, OTHER_OUTAGE));
+    let asked = "Is this an active operational incident of the plan";
+    assert!(follows(asked, &taught, &new));
+    assert!(!follows(&format!("{asked} B"), &taught, &new));
+}
+
+#[test]
+fn a_number_beside_a_domain_is_a_number() {
+    let without = telling(1, "Your order is ready.");
+    for name in [
+        "https://b.example/order/4412",
+        "https://b.example?order=4412",
+        "https://b.example:8080/orders",
+        "b.example/orders-2024",
+        "v2.beta.3",
+        "5.c.12",
+    ] {
+        let asked = question(&format!("Kiln mail about {name}"));
+        let held = telling(2, &format!("Read {name} first."));
+        assert!(asked.has_every_number(asked.seen_in(&held)), "{name}");
+        assert!(!asked.has_every_number(asked.seen_in(&without)), "{name}");
+    }
+}
+
+#[test]
+fn a_digit_inside_a_domain_is_no_number() {
+    let other = telling(1, "Your order is ready.");
+    for name in [
+        "kiln24.example",
+        "163.example",
+        "kiln.3d.example",
+        "kiln.xn--p1ai",
+        "3d.example/orders",
+        "studio24@b.example",
+    ] {
+        let asked = question(&format!("Kiln mail from {name}"));
+        assert!(asked.has_every_number(asked.seen_in(&other)), "{name}");
+        assert!(!asked.has_every_name(asked.seen_in(&other)), "{name}");
+    }
 }
