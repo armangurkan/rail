@@ -274,6 +274,7 @@ fn slashes_and_abbreviations_are_words() {
         "kiln and/or glazed bowls",
         "Mail, e.g. kiln (i.e. pottery)",
         "Kiln mail of the evening, p.m.",
+        "Kiln mail, e.g./i.e. pottery",
     ] {
         assert!(!question(asked).has_names(), "{asked}");
     }
@@ -316,6 +317,74 @@ fn a_list_without_spaces_holds_each_name() {
 }
 
 #[test]
+fn each_ordinary_spelling_of_a_name_is_found_in_its_mail() {
+    let taught = from(1, "studio@b.example");
+    for asked in [
+        "Kiln mail from studio@b.example's list",
+        "Kiln mail from studio@b.example’s list",
+        "Kiln mail from studio@b.example—the shop",
+        "Kiln mail from b.example's list",
+        "Kiln mail from b.example’s list",
+        "Kiln mail d'b.example",
+        "Kiln mail from b.example—the shop",
+        "Kiln mail from b.example–the shop",
+        "Kiln mail from b.example(the shop)",
+        "Kiln mail from b.example:bowls",
+        "Kiln mail about bowls/b.example",
+        "Kiln mail from _b.example_",
+        "Kiln mail from _studio@b.example_.",
+    ] {
+        let question = question(asked);
+        assert!(question.has_names(), "{asked}");
+        assert!(
+            question.has_every_name(question.seen_in(&taught)),
+            "{asked}"
+        );
+        assert_eq!(question.seen_in(&from(2, "sales@c.example")), 0, "{asked}");
+    }
+}
+
+#[test]
+fn a_list_of_domains_holds_each_domain() {
+    for asked in [
+        "Kiln mail from b.example/c.example",
+        "Kiln mail from b.example+c.example",
+        "Kiln mail from b.example&c.example",
+        "Kiln mail from b.example—c.example",
+        "Kiln mail from bowls/b.example/c.example",
+    ] {
+        let question = question(asked);
+        let seen = |sender| question.seen_in(&from(1, sender));
+        let (first, second) = (seen("studio@b.example"), seen("sales@c.example"));
+        assert_eq!((first, second), (1, 2), "{asked}");
+        assert_eq!(seen("other@d.example"), 0, "{asked}");
+    }
+}
+
+#[test]
+fn an_address_can_begin_with_an_underscore() {
+    let asked = question("Kiln mail from _kiln@b.example.");
+    assert_eq!(asked.seen_in(&from(1, "_kiln@b.example")), 1);
+    assert_eq!(asked.seen_in(&from(1, "kiln@b.example")), 0);
+}
+
+/// The stored words of a forwarded mail stop before the forwarded part.
+#[test]
+fn a_name_in_forwarded_text_limits_what_follows() {
+    let forward = |id, sender: &str| {
+        let body = format!(
+            "{} Please have a look.\n\n---------- Forwarded message ---------\nFrom: {sender}",
+            NOTICE.1
+        );
+        mail(id, "friend@d.example", NOTICE.0, &body)
+    };
+    let asked = "Kiln mail from studio@b.example";
+    let taught = forward(1, "studio@b.example");
+    assert!(follows(asked, &taught, &forward(2, "studio@b.example")));
+    assert!(!follows(asked, &taught, &forward(3, "sales@c.example")));
+}
+
+#[test]
 fn a_link_is_one_name() {
     let linked = |id, link: &str| {
         let body = format!("{} Read {link} first.", NOTICE.1);
@@ -332,6 +401,18 @@ fn a_link_is_one_name() {
         asked,
         &taught,
         &linked(3, "https://b.example/glazes/9")
+    ));
+    let asked = "Kiln mail about b.example/kilns/7";
+    let taught = linked(1, "https://b.example/kilns/7");
+    assert!(follows(
+        asked,
+        &taught,
+        &linked(2, "https://b.example/kilns/7")
+    ));
+    assert!(!follows(
+        asked,
+        &taught,
+        &linked(3, "https://b.example/kilns/9")
     ));
     let asked = "Kiln mail about https://b.example/kilns?list=new";
     let taught = linked(1, "https://b.example/kilns?list=new");

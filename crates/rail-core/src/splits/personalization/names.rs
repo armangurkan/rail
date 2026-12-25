@@ -49,7 +49,7 @@ impl Question {
         let mut words = Vec::new();
         for word in question.split_whitespace() {
             for part in parts(word)? {
-                let part = part.trim_matches(|c: char| !c.is_alphanumeric());
+                let part = bare(part);
                 if abbreviation(part) {
                     continue;
                 }
@@ -118,11 +118,13 @@ impl Question {
     }
 }
 
-/// Divide a word of the question where a list or a header writes two values without a space.
+/// Divide a word of the question where a list, a header or an ending puts a name beside other
+/// text without a space. Each piece of a name stands in every mail that holds the whole name.
 fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
+    let between = |c| ",;:|\\()[]{}\"'’&–—".contains(c);
     if word.contains('@') {
-        let between = |c| ",;:|/\\<>()[]{}\"=".contains(c);
-        return Ok(word.split(between).collect());
+        let list = |c| between(c) || "/<>=".contains(c);
+        return Ok(word.split(list).collect());
     }
     if word.contains("://") {
         return Ok(vec![word]);
@@ -131,9 +133,42 @@ fn parts(word: &str) -> Result<Vec<&str>, QuestionProblem> {
         return Err(QuestionProblem::Amount);
     }
     if dotted(word) {
-        return Ok(word.split([',', ';', '|']).collect());
+        let pieces = word.split(|c| between(c) || c == '+');
+        return Ok(pieces.flat_map(links).collect());
     }
     Ok(vec![word])
+}
+
+/// `b.example/orders` is one link. `orders/b.example` and `b.example/c.example` are lists.
+fn links(mut word: &str) -> Vec<&str> {
+    let host = |text: &str| {
+        let first = text.split('/').next().unwrap_or_default();
+        dotted(first) && !abbreviation(bare(first))
+    };
+    let mut found = Vec::new();
+    while let Some((at, _)) = word
+        .match_indices('/')
+        .find(|&(at, _)| !host(&word[..at]) || host(&word[at + 1..]))
+    {
+        found.push(&word[..at]);
+        word = &word[at + 1..];
+    }
+    found.push(word);
+    found
+}
+
+/// A part without the marks around it. An address can begin with an underscore; underscores at
+/// both ends are emphasis.
+fn bare(part: &str) -> &str {
+    let mark = |c: char| !c.is_alphanumeric();
+    let word = part.trim_matches(mark);
+    let after = part.trim_start_matches(mark);
+    if !word.contains('@') || after[word.len()..].contains('_') {
+        return word;
+    }
+    let start = part.len() - after.len();
+    let before = part[..start].trim_end_matches('_');
+    &part[before.len()..start + word.len()]
 }
 
 /// A dot between two letters or digits, at least one of them a letter.
