@@ -190,12 +190,32 @@ fn split_snapshot_keeps_active_accounts_separate_from_consent() {
         daily_request_limit: 100,
         setup: None,
         definitions: Vec::new(),
+        teach_similar: true,
     };
     let value = serde_json::to_value(&snapshot).unwrap();
     assert!(value.get("model").is_none());
     assert_eq!(value["active_accounts"].as_array().unwrap().len(), 2);
     assert_eq!(value["consented_accounts"], json!([1]));
     assert!(!format!("{snapshot:?}").contains("example.test"));
+}
+
+#[test]
+fn the_written_snapshot_leaves_out_the_switch_for_lessons() {
+    let mut snapshot = SplitSnapshot {
+        revision: ConfigRevision::from_bytes(b"config"),
+        enabled: true,
+        active_accounts: Vec::new(),
+        consented_accounts: Vec::new(),
+        daily_request_limit: 100,
+        setup: None,
+        definitions: Vec::new(),
+        teach_similar: true,
+    };
+    let on = serde_json::to_string(&snapshot).unwrap();
+    snapshot.teach_similar = false;
+    assert_eq!(serde_json::to_string(&snapshot).unwrap(), on);
+    let read: SplitSnapshot = serde_json::from_str(&on).unwrap();
+    assert!(read.teach_similar);
 }
 
 #[test]

@@ -94,6 +94,7 @@ pub(super) fn snapshot() -> SplitSnapshot {
             .collect(),
         consented_accounts: vec![1, 2],
         daily_request_limit: 2,
+        teach_similar: true,
         setup: Some(SplitSetupRecord {
             setup_version: 1,
             credential_backend: SecretsBackend::File,

@@ -96,6 +96,7 @@ impl Profile {
                 .collect(),
             consented_accounts: accounts.into(),
             daily_request_limit: config.split_inboxes.daily_request_limit,
+            teach_similar: config.general.teach_similar,
             setup: config.split_inboxes.setup,
             definitions: config.split_inboxes.splits,
         };

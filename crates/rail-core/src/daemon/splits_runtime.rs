@@ -670,6 +670,7 @@ async fn snapshot(
         daily_request_limit: config.split_inboxes.daily_request_limit,
         setup: config.split_inboxes.setup.clone(),
         definitions: config.split_inboxes.splits.clone(),
+        teach_similar: config.general.teach_similar,
     })
 }
 

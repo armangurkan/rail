@@ -99,6 +99,10 @@ pub struct General {
     /// sidebar. `false` leaves them out and skips the count queries. `:search-counts`
     /// toggles it.
     pub saved_search_counts: bool,
+    /// `general.teach_similar`: a move, an add, a remove, `i` and `e` for one conversation also
+    /// teach Rail how to file similar mail. `false` leaves only **Teach similar mail** and the
+    /// answers to a suggestion.
+    pub teach_similar: bool,
     /// `general.rich_html`: the reader draws an HTML body's bold, italic, quoted and linked
     /// text in their styles. `false` shows the plain text. `:rich-html` toggles it.
     pub rich_html: bool,
@@ -142,6 +146,7 @@ impl Default for General {
             bulk_confirm: 50,
             attachment_dir: None,
             saved_search_counts: true,
+            teach_similar: true,
             rich_html: true,
             images: true,
             remote_images: false,

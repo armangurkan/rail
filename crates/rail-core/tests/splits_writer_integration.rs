@@ -38,6 +38,7 @@ fn fixture(db: &Path) -> SplitSnapshot {
         }],
         consented_accounts: vec![1],
         daily_request_limit: 1,
+        teach_similar: true,
         setup: Some(SplitSetupRecord {
             setup_version: 1,
             credential_backend: SecretsBackend::File,

@@ -449,6 +449,14 @@ pub struct SplitSnapshot {
     pub daily_request_limit: u32,
     pub setup: Option<SplitSetupRecord>,
     pub definitions: Vec<SplitDefinition>,
+    /// `[general] teach_similar`. The hash of a finished index covers the written form of a
+    /// snapshot, so a written switch would build the index again.
+    #[serde(skip, default = "teaches_similar")]
+    pub teach_similar: bool,
+}
+
+const fn teaches_similar() -> bool {
+    true
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

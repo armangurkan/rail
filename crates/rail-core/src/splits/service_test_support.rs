@@ -360,6 +360,7 @@ fn snapshot(limit: u32) -> SplitSnapshot {
             .collect(),
         consented_accounts: vec![1, 2],
         daily_request_limit: limit,
+        teach_similar: true,
         setup: Some(SplitSetupRecord {
             setup_version: 1,
             credential_backend: SecretsBackend::File,

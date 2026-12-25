@@ -7,6 +7,16 @@ fn with_account(general: &str, account: &str) -> crate::config::Config {
     crate::config::parse(&text, std::path::Path::new("c.toml")).unwrap()
 }
 
+#[test]
+fn teach_similar_defaults_to_true_and_can_be_turned_off() {
+    assert!(with_account("", "").general.teach_similar);
+    assert!(
+        !with_account("teach_similar = false", "")
+            .general
+            .teach_similar
+    );
+}
+
 /// AC-34: `attachment_dir` reaches `General` exactly as it was typed — the client expands
 /// `~` and absolutizes, not the parser — and an unknown key still refuses the file.
 #[test]
