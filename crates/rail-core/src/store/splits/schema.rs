@@ -387,12 +387,8 @@ fn vote_awaits_model(conn: &Connection, id: i64) -> StoreResult<bool> {
         .exists([id])?)
 }
 
-/// Whether an enabled question split still waits for a hosted answer for this conversation:
-/// no manual, filter or current local decision covers it.
-fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
-    let pending_sql = "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_definitions d
-        ON d.id=m.split_id WHERE m.thread_id=?1 AND d.enabled=1 AND d.question_hash<>'' AND m.source='none'
-        AND m.kind IN ('pending','error') AND NOT EXISTS (
+/// A lesson or a trained vote that still holds for the row `m` of a split `d`.
+pub(super) const CURRENT_DECISION: &str = "EXISTS(
             SELECT 1 FROM split_personal_examples pc JOIN threads t ON t.id=m.thread_id AND t.account_id=pc.account_id
             JOIN split_thread_state s ON s.thread_id=t.id AND s.personal_input_revision=s.dirty_revision
             WHERE pc.split_id=m.split_id AND pc.ordinal=abs(m.personal_revision)
@@ -401,9 +397,18 @@ fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
               AND pc.decision=CASE WHEN m.personal_revision>0 THEN 1 ELSE -1 END
               AND m.personal_opposition=(SELECT CASE pc.decision WHEN 1 THEN last_exclude ELSE last_include END
                 FROM split_personal_scopes WHERE account_id=pc.account_id AND split_id=pc.split_id)
-              AND m.definition_hash=d.definition_hash))";
+              AND m.definition_hash=d.definition_hash)";
+
+/// Whether an enabled question split still waits for a hosted answer for this conversation:
+/// no manual, filter or current local decision covers it.
+fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
+    let pending_sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_definitions d
+        ON d.id=m.split_id WHERE m.thread_id=?1 AND d.enabled=1 AND d.question_hash<>'' AND m.source='none'
+        AND m.kind IN ('pending','error') AND NOT {CURRENT_DECISION})"
+    );
     let pending: bool = conn
-        .prepare_cached(pending_sql)?
+        .prepare_cached(&pending_sql)?
         .query_row([id], |r| r.get(0))?;
     Ok(pending)
 }

@@ -6,9 +6,11 @@ use std::collections::BTreeSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::common::{atomic, bump_view, consented, current_input, snapshot_read};
+use super::schema::CURRENT_DECISION;
 use super::types::StoreResult;
 use super::{personal, reward, runtime, schema, thread_ref, view};
 use crate::splits::{PreparedInput, RuntimeGeneration};
+use crate::store::view::IN_INBOX;
 
 const PAGE: u16 = 4;
 
@@ -177,14 +179,22 @@ pub(crate) fn lesson_clock(conn: &Connection) -> StoreResult<i64> {
 /// wait for no review. A review does not reach all of them: an account without a lesson has no
 /// review, and `personal::bounded_input` refuses a long conversation. A waiting review can still
 /// file a conversation, so it comes first and ends with this check.
+///
+/// Only two kinds need a visit: a conversation whose question waits for the hosted model, and
+/// one in the Inbox whose record no longer holds. A record outlives the mail in the Inbox, so
+/// their number grows with each month of use.
 pub(super) fn settle_jobs(tx: &Transaction<'_>) -> StoreResult<()> {
     atomic(tx, || {
+        let sql = format!(
+            "SELECT DISTINCT m.thread_id FROM split_memberships m JOIN threads t ON t.id=m.thread_id
+            JOIN split_definitions d ON d.id=m.split_id AND d.enabled=1
+            WHERE m.personal_revision IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM split_personal_reviews q WHERE q.account_id=t.account_id)
+            AND (EXISTS(SELECT 1 FROM split_jobs j WHERE j.thread_id=m.thread_id AND j.suspended=0)
+              OR (NOT {CURRENT_DECISION} AND {IN_INBOX}))"
+        );
         let recorded = tx
-            .prepare_cached(
-                "SELECT DISTINCT m.thread_id FROM split_memberships m JOIN threads t ON t.id=m.thread_id
-                WHERE m.personal_revision IS NOT NULL
-                AND NOT EXISTS(SELECT 1 FROM split_personal_reviews q WHERE q.account_id=t.account_id)",
-            )?
+            .prepare_cached(&sql)?
             .query_map([], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in recorded {

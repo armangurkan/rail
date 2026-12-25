@@ -356,3 +356,91 @@ fn a_visit_takes_a_job_with_no_open_question_out_of_the_queue() {
 
     assert_eq!(due(&db), vec![4], "4 is the next one to be asked about");
 }
+
+/// More mails with the alert of conversation 3 arrive in the Inbox of the first account.
+fn alerts_arrive(db: &mut Connection, ids: &[i64]) {
+    for &id in ids {
+        seed(db, 1, id);
+    }
+    db.execute(
+        "UPDATE messages SET (subject,body_text)=(SELECT 'Alert INC-' || messages.id,body_text
+          FROM messages WHERE id=3) WHERE id>=10",
+        [],
+    )
+    .unwrap();
+    crate::store::mark_split_fixture_bodies(db).unwrap();
+    write(db, |tx| mark_dirty(tx, ids, DirtyReason::Semantic));
+}
+
+/// The recorded decisions of the lessons, current or not.
+fn recorded(db: &Connection) -> i64 {
+    let sql = "SELECT count(*) FROM split_memberships WHERE personal_revision IS NOT NULL";
+    db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+/// The conversations that wait for an answer, and the rows that the check writes, after the only
+/// lesson of the account has left. The lesson had filed conversation 3 and this number of
+/// conversations that the person has archived since.
+fn after_the_lesson_left(archived: i64) -> (Vec<i64>, u64) {
+    let (mut db, snapshot) = inbox_fixture();
+    let ids: Vec<i64> = (10..10 + archived).collect();
+    alerts_arrive(&mut db, &ids);
+    let undo = teach_first_thread(&mut db, snapshot);
+    review(&mut db);
+    assert_eq!(recorded(&db), 1 + archived);
+    db.execute("DELETE FROM message_folders WHERE message_id>=10", [])
+        .unwrap();
+    write(&mut db, |tx| mark_dirty(tx, &ids, DirtyReason::Eligibility));
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 2));
+    let before = db.total_changes();
+    write(&mut db, settle_jobs);
+    (due(&db), db.total_changes() - before)
+}
+
+#[test]
+fn settling_visits_only_conversations_that_can_change() {
+    let (due, rows) = after_the_lesson_left(0);
+    assert_eq!(due, [1, 3, 4], "conversation 3 waits for an answer again");
+    assert_eq!(after_the_lesson_left(50), (due, rows));
+}
+
+#[test]
+fn settling_reopens_an_inbox_conversation_whose_lesson_left() {
+    let (mut db, snapshot) = inbox_fixture();
+    let undo = teach_first_thread(&mut db, snapshot);
+    review(&mut db);
+    alerts_arrive(&mut db, &[10]);
+    let asked = jobs(&db).iter().any(|job| job.0 == 10);
+    assert!(!asked, "the lesson filed conversation 10 when it arrived");
+    write(&mut db, |tx| rules::teach_undo(tx, &undo, 2));
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), [1, 3, 4, 10]);
+}
+
+#[test]
+fn settling_ignores_a_disabled_split() {
+    let (mut db, mut snapshot) = inbox_fixture();
+    teach_first_thread(&mut db, snapshot.clone());
+    review(&mut db);
+    snapshot.definitions[0].enabled = false;
+    snapshot.revision = ConfigRevision::from_bytes(b"disabled split");
+    write(&mut db, |tx| reconcile(tx, &snapshot));
+    assert_eq!((recorded(&db), due(&db)), (1, vec![]));
+    let before = db.total_changes();
+    write(&mut db, settle_jobs);
+    assert_eq!((due(&db), db.total_changes() - before), (vec![], 0));
+}
+
+/// Whatever left the job waiting, the hosted model must not get a question that has an answer.
+#[test]
+fn settling_closes_a_job_whose_question_a_lesson_answers() {
+    let (mut db, snapshot) = inbox_fixture();
+    teach_first_thread(&mut db, snapshot);
+    review(&mut db);
+    assert_eq!(due(&db), [4], "the lesson files conversation 3");
+    db.execute("UPDATE split_jobs SET suspended=0 WHERE thread_id=3", [])
+        .unwrap();
+    assert_eq!(due(&db), [3, 4]);
+    write(&mut db, settle_jobs);
+    assert_eq!(due(&db), [4]);
+}
