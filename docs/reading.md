@@ -209,9 +209,10 @@ by default) also works.
 **Move to split** and **Remove from this split** teach in the same way when their
 scope is **This conversation**. When no split is open, the window of **Move to
 split** has the title **Add to split**. It teaches too. The conversation moves at
-once. When Rail has checked the Inbox, the status line adds the result, such as
-`2 similar conversations follow.` A rule for a sender or a domain teaches
-nothing.
+once. When Rail has checked the Inbox, the status line adds the result of your
+newest choice, such as `2 similar conversations follow.` It adds nothing when
+another message already stands there, or while `:teach-similar` is off. A rule
+for a sender or a domain teaches nothing.
 
 Two mails are similar when they have nearly the same wording, such as two alerts
 from one service. When the question of the split names an address or a domain,
@@ -228,7 +229,8 @@ words too. Both mails must contain the other main words of the question. Rail
 must recognize both notices by their English words. They report a real failure
 that goes on now, and they name two of these three: the system, what the failure
 affects, and an alert or a call to act. A word such as `if`, `when`, `not` or
-`resolved` can stop this. Any other notice needs nearly the same wording.
+`resolved` can stop this. Any other notice needs nearly the same wording. Only
+the small local model can go further (see below).
 
 Your choices about similar mail can disagree. When you have filed one to three
 mails one way and file the next one the other way, similar mail follows neither
@@ -290,8 +292,11 @@ from the same address needs its own evidence. Your own filings and split rules
 come first. When matching examples agree, they decide, also against the opinion
 of the local model. When the match is weak or examples disagree, the local model
 can still file the conversation. Only your answers to its suggestions train this
-model. When the model has no opinion either, the Jev answer decides. Open
-**Teach me** on the second conversation to see what actually filed it.
+model. One answer can cover a whole kind of mail, also in other words:
+newsletters, promotions, drills, or notices about an outage or a recovery. Each
+mail must then contain the main words and each name of the question. When the
+model has no opinion either, the Jev answer decides. Open **Teach me** on the
+second conversation to see what actually filed it.
 
 Rail learns from at most 128 conversations for one split and account, 512 for
 one account and 2,048 in all. Saved examples keep their places first, and your
