@@ -109,10 +109,10 @@ fn stem(said: &str) -> Option<&str> {
 
 /// What a choice does for similar mail, short enough for the status line. Teach me has more
 /// room and says more (`teach::learning`). `None`: nothing new to say about a fresh choice.
-pub(super) fn sentence(effect: SplitTeaching) -> Option<Cow<'static, str>> {
 ///
 /// After a move this is about the new split alone. What stops only this split has a sentence that
 /// names it, because the old one can still learn, and similar mail leaves it then.
+pub(super) fn sentence(effect: SplitTeaching) -> Option<Cow<'static, str>> {
     use SplitTeachingState::*;
     Some(Cow::Borrowed(match (effect.state, effect.followers) {
         (Teaches | Trains, 2..) => {

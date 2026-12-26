@@ -276,6 +276,11 @@ async fn only_the_text_of_the_choice_itself_gets_the_sentence() {
     fixture.stop().await;
 }
 
+/// After a move the old split can still learn, and similar mail leaves it.
+fn nothing(reason: &str) -> String {
+    format!("This split learns nothing: {reason}")
+}
+
 #[test]
 fn each_state_has_its_sentence() {
     let only = |reason: &str| format!("Only this conversation: {reason}");
@@ -324,10 +329,5 @@ fn each_state_has_its_sentence() {
     ] {
         let said = sentence(SplitTeaching { state, followers }).unwrap_or_default();
         assert_eq!(said, expected, "{state:?} {followers}");
-/// After a move the old split can still learn, and similar mail leaves it.
-fn nothing(reason: &str) -> String {
-    format!("This split learns nothing: {reason}")
-}
-
     }
 }
