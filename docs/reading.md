@@ -209,10 +209,11 @@ by default) also works.
 **Move to split** and **Remove from this split** teach in the same way when their
 scope is **This conversation**. When no split is open, the window of **Move to
 split** has the title **Add to split**. It teaches too. The conversation moves at
-once. When Rail has checked the Inbox, the status line adds the result of your
-newest choice, such as `2 similar conversations follow.` It adds nothing when
-another message already stands there, or while `:teach-similar` is off. A rule
-for a sender or a domain teaches nothing.
+once. When Rail has checked the Inbox, the status line adds the result, such as
+`2 similar conversations follow.` Two quick moves can share one result. When
+another message already stands in the status line, Rail adds nothing. A move
+teaches nothing while `:teach-similar` is off, and a rule for a sender or a
+domain never teaches.
 
 Two mails are similar when they have nearly the same wording, such as two alerts
 from one service. When the question of the split names an address or a domain,
@@ -294,9 +295,11 @@ of the local model. When the match is weak or examples disagree, the local model
 can still file the conversation. Only your answers to its suggestions train this
 model. One answer can cover a whole kind of mail, also in other words:
 newsletters, promotions, drills, or notices about an outage or a recovery. Each
-mail must then contain the main words and each name of the question. When the
-model has no opinion either, the Jev answer decides. Open **Teach me** on the
-second conversation to see what actually filed it.
+mail must then contain the main words of the question. An address or a domain in
+the question must stand in **From**, **To** or **Cc** of each mail. With a
+number in the question, this wider rule does not act. When the model has no
+opinion either, the Jev answer decides. Open **Teach me** on the second
+conversation to see what actually filed it.
 
 Rail learns from at most 128 conversations for one split and account, 512 for
 one account and 2,048 in all. Saved examples keep their places first, and your
