@@ -245,9 +245,10 @@ Do it before you install the older build, because that build does not know all o
 refuses the deletion:
 
 1. Save a copy of `config.toml` if you want to keep the definitions.
-2. Turn split inboxes off if they are on.
-3. Choose **Delete saved split data or Jev key**.
+2. Turn split inboxes off if they are on. The window **Clean up split inboxes** then opens.
+3. If that window is not open, choose **Delete saved split data or Jev key**.
 4. Press `d` to select the split data, then `y` to confirm.
+5. Wait until the status line says `Selected split items deleted.`
 
 ## Sync settings
 
