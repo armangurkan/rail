@@ -15,6 +15,7 @@ async fn look(fixture: &Fixture, pages: usize) -> PendingWork {
         settled: None,
         // The windows know nothing, so each choice is news.
         reported: Reported::new(RulesRevision(0), false),
+        training_failed: false,
         pages,
     };
     let work = pending_work(fixture.db.clone(), NOW, None, Some(known)).await;

@@ -28,8 +28,9 @@ impl Reported {
     }
 
     /// The next report of a worker that has no page left to write. An answer to a suggestion acts
-    /// after its training, so the report about it waits for that. Nothing else holds a report up:
-    /// one choice without an end would silence each later one.
+    /// after its training, so the report about it waits while Rail is `learning`. Nothing else
+    /// holds a report up, and no training that failed: one choice without an end would silence
+    /// each later one.
     pub(super) fn next(
         self,
         conn: &Connection,

@@ -18,6 +18,8 @@ use crate::store::splits::{SplitWriteOutcome, reward};
 pub(crate) struct TrainingProgress {
     pub active: bool,
     pub last_published: Option<SplitTrainingStatus>,
+    /// The last try failed for good. The next wake tries again.
+    pub failed: bool,
 }
 
 /// A failed write or canceled worker also ends the visible training interval.
@@ -59,7 +61,14 @@ pub(super) fn spawn(
         while inbox.recv().await.is_some() {
             let mut retry = Duration::from_secs(1);
             loop {
-                match step(&db, &writer, clock.as_ref(), point_first, &training).await {
+                let result = step(&db, &writer, clock.as_ref(), point_first, &training).await;
+                let failed = failed_for_good(&result);
+                // Only the worker of the splits reads it, so no window needs a notice.
+                training.send_if_modified(|state| {
+                    state.failed = failed;
+                    false
+                });
+                match result {
                     Ok(false) => break,
                     Ok(true) => {
                         point_first = !point_first;
@@ -68,7 +77,7 @@ pub(super) fn spawn(
                     }
                     Err(error) => {
                         tracing::warn!(class=?error.class,"local split learning deferred");
-                        if error.class != crate::error::ErrorClass::Transient {
+                        if failed {
                             // Permanent storage errors are retried on a new wake or startup.
                             break;
                         }
@@ -80,6 +89,11 @@ pub(super) fn spawn(
         }
     });
     (wake, task)
+}
+
+/// After a busy store the task tries again by itself, so that is no failure.
+pub(super) fn failed_for_good(result: &Result<bool, OpError>) -> bool {
+    matches!(result, Err(error) if error.class != crate::error::ErrorClass::Transient)
 }
 
 async fn step(

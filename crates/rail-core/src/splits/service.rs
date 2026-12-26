@@ -60,11 +60,12 @@ pub fn spawn_service(
         reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), training_tx);
     let (learned, _) = broadcast::channel(REPORTS);
     let (withdrawn, proof) = watch::channel(0);
-    let service = SplitService::new(commands, observer, training, learned.clone(), proof);
+    let service = SplitService::new(commands, observer, training.clone(), learned.clone(), proof);
     let actor = Actor {
         db,
         writer,
         reward_wake,
+        training,
         evaluator,
         clock,
         commands: receive,
@@ -195,6 +196,7 @@ struct Actor {
     db: PathBuf,
     writer: WriterHandle,
     reward_wake: mpsc::Sender<()>,
+    training: watch::Receiver<TrainingProgress>,
     evaluator: Arc<dyn SplitEvaluator>,
     clock: Arc<dyn ServiceClock>,
     commands: mpsc::Receiver<Command>,

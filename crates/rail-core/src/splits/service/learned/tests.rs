@@ -1,11 +1,14 @@
 //! When the worker reports, and what it waits for.
 
 use super::Reported;
+use crate::error::ErrorClass::{Permanent, Transient};
 use crate::ops::splits::SplitTeachingState::{self, NoText, Pending, Teaches, Trains};
 use crate::ops::splits::{SplitLearnedNotice, SplitTeaching};
+use crate::ops::{ErrorCode, OpError};
 use crate::splits::RuleDecision::Include;
 use crate::splits::RulesRevision;
 use crate::splits::service::choices::Known;
+use crate::splits::service::reward_worker::failed_for_good;
 use crate::splits::service::{PendingWork, pending_work};
 use crate::splits::service_test_support::{Fixture, NOW};
 use crate::splits::service_tests::choices::{changed, choose, incidents, lessons};
@@ -156,6 +159,7 @@ async fn look(fixture: &Fixture) -> PendingWork {
         teach_similar: true,
         settled: Some(stamp),
         reported: Reported::new(RulesRevision(0), true),
+        training_failed: false,
         pages: 1,
     };
     let work = pending_work(fixture.db.clone(), NOW, Some(lessons), Some(known)).await;
@@ -224,15 +228,20 @@ async fn a_look_at_the_inbox_is_news() {
     fixture.shutdown().await;
 }
 
-/// An answer to a suggestion acts after the model has learned from it.
-#[tokio::test]
-async fn an_answer_is_reported_after_its_training() {
-    let (fixture, store) = taught().await;
+/// The only lesson becomes an answer to a suggestion, and the model must learn from it.
+fn answer(store: &Connection) {
     let answer = "UPDATE split_personal_examples SET fact=NULL,shown=1";
     assert_eq!(store.execute(answer, []).unwrap(), 1);
     let train = "INSERT INTO split_reward_models(account_id,split_id,wanted,active)
         SELECT account_id,split_id,2,1 FROM split_personal_examples";
     assert_eq!(store.execute(train, []).unwrap(), 1);
+}
+
+/// An answer to a suggestion acts after the model has learned from it.
+#[tokio::test]
+async fn an_answer_is_reported_after_its_training() {
+    let (fixture, store) = taught().await;
+    answer(&store);
     let work = look(&fixture).await;
     assert!(work.learning);
     assert_eq!(work.learned, None);
@@ -242,6 +251,87 @@ async fn an_answer_is_reported_after_its_training() {
     let work = look(&fixture).await;
     assert!(!work.learning);
     assert_eq!(work.learned.unwrap().effect, effect(Trains, 1));
+    fixture.shutdown().await;
+}
+
+/// Wakes the worker until it reports.
+async fn reported(
+    fixture: &Fixture,
+    reports: &mut Receiver<SplitLearnedNotice>,
+) -> Option<SplitTeaching> {
+    let woken = async {
+        while reports.is_empty() {
+            fixture.service.wake().await.unwrap();
+        }
+    };
+    let limit = Duration::from_secs(30);
+    let woken = tokio::time::timeout(limit, woken).await;
+    woken.expect("a report");
+    next(reports).await.effect
+}
+
+/// The answer about conversation 1 cannot train the model, and the windows know it.
+async fn failed_training() -> (Fixture, Connection, Receiver<SplitLearnedNotice>) {
+    let (fixture, store) = taught().await;
+    let mut reports = fixture.service.subscribe_learned();
+    let refuse = "CREATE TRIGGER refused BEFORE UPDATE ON split_reward_models
+        BEGIN SELECT RAISE(ABORT,'refused'); END";
+    store.execute_batch(refuse).unwrap();
+    choose(&fixture, fixture.snapshot.definitions[0].id, 1, Include).await;
+    answer(&store);
+    assert_eq!(reported(&fixture, &mut reports).await, effect(Pending, 0));
+    (fixture, store, reports)
+}
+
+#[test]
+fn a_busy_store_is_no_failed_training() {
+    let error = |class| Err(OpError::new(ErrorCode::Store, class, "no training"));
+    assert!(!failed_for_good(&error(Transient)));
+    assert!(failed_for_good(&error(Permanent)));
+}
+
+/// The daemon sends each notice of this channel to every window.
+#[tokio::test]
+async fn a_look_of_the_trained_model_sends_no_notice() {
+    let (fixture, store) = taught().await;
+    let training = fixture.service.subscribe_training();
+    let waiting = || fixture.scalar("SELECT COUNT(*) FROM split_reward_recheck");
+    // The second look begins after the first one has said how it ended.
+    for _ in 0..2 {
+        let look = "INSERT INTO split_reward_recheck(thread_id,nonce) VALUES(1,randomblob(16))";
+        assert_eq!(store.execute(look, []).unwrap(), 1);
+        let looked = async {
+            while waiting() != 0 {
+                fixture.service.wake().await.unwrap();
+            }
+        };
+        let looked = tokio::time::timeout(Duration::from_secs(30), looked).await;
+        looked.expect("a look of the trained model");
+    }
+    assert!(!training.has_changed().unwrap());
+    fixture.shutdown().await;
+}
+
+/// Its answer never acts, and each report about a later choice would wait for that.
+#[tokio::test]
+async fn a_training_that_fails_holds_no_report_up() {
+    let (fixture, _store, mut reports) = failed_training().await;
+    choose(&fixture, fixture.snapshot.definitions[0].id, 2, Include).await;
+    assert_eq!(reported(&fixture, &mut reports).await, effect(Teaches, 0));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_answer_waits_again_after_a_training_that_works() {
+    let (fixture, store, mut reports) = failed_training().await;
+    store.execute_batch("DROP TRIGGER refused").unwrap();
+    // The look at the Inbox with the new model is news.
+    assert_eq!(reported(&fixture, &mut reports).await, None);
+    let again = "UPDATE split_reward_models SET wanted=wanted+1";
+    assert_eq!(store.execute(again, []).unwrap(), 1);
+    choose(&fixture, fixture.snapshot.definitions[0].id, 1, Include).await;
+    let effect = reported(&fixture, &mut reports).await.unwrap();
+    assert_eq!(effect.state, Trains);
     fixture.shutdown().await;
 }
 

@@ -37,6 +37,8 @@ pub(super) struct Known {
     pub teach_similar: bool,
     pub settled: Option<Stamp>,
     pub reported: Reported,
+    /// The last training failed for good, so no report waits for the next one.
+    pub training_failed: bool,
     /// The pages that this cycle can still write.
     pub pages: usize,
 }
@@ -66,6 +68,7 @@ impl Known {
         runtime: &RuntimeState,
         learning: bool,
     ) -> Result<Option<SplitLearnedNotice>, SplitStoreError> {
+        let learning = learning && !self.training_failed;
         self.reported
             .next(conn, runtime, self.teach_similar, learning)
     }
@@ -79,6 +82,7 @@ impl Actor {
             teach_similar: settings.teach_similar,
             settled: self.settled_choices,
             reported: self.reported?,
+            training_failed: self.training.borrow().failed,
             pages,
         })
     }
