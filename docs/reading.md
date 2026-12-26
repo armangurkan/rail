@@ -201,13 +201,17 @@ the conversation in that split or `e` to exclude it. Rail files the conversation
 at once. In the background it then files similar mail of the same account in the
 same way: mail that is in the Inbox now, and new mail when it arrives. The line
 under the split says how many conversations follow your choice, or why none does.
-Press `u` to undo the choice and what followed it while Teach me is open. `Esc`
-returns to mail, where the usual Undo command (`z` by default) also works.
+Choices about similar mail share these conversations, so one conversation can
+count for more than one choice. Press `u` to undo the choice and what followed it
+while Teach me is open. `Esc` returns to mail, where the usual Undo command (`z`
+by default) also works.
 
 **Move to split** and **Remove from this split** teach in the same way when their
-scope is **This conversation**. The conversation moves at once. When Rail has
-checked the Inbox, the status line adds the result, such as `2 similar
-conversations follow.` A rule for a sender or a domain teaches nothing.
+scope is **This conversation**. When no split is open, the window of **Move to
+split** has the title **Add to split**. It teaches too. The conversation moves at
+once. When Rail has checked the Inbox, the status line adds the result, such as
+`2 similar conversations follow.` A rule for a sender or a domain teaches
+nothing.
 
 Two mails are similar when they have nearly the same wording, such as two alerts
 from one service. When the question of the split names an address or a domain,
@@ -216,6 +220,11 @@ that name must also stand in the same place in both mails, for example in
 contain it. Rail does not compare amounts of money, so Jev decides mail for a
 question about an amount. A choice teaches the mail that was in the conversation
 when you chose. Later replies change nothing.
+
+Notices about a current outage are an exception. When the question asks about
+alerts, outages or incidents, a choice about one such notice also covers the
+others, in other words too. Both mails must contain the other main words of the
+question.
 
 Your choices about similar mail can disagree. When you have filed one to three
 mails one way and file the next one the other way, similar mail follows neither
