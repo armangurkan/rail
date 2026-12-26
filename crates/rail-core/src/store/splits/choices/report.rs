@@ -264,10 +264,13 @@ impl<'a> Facts<'a> {
             return Said::State(State::Disagrees);
         }
         // Rail notes one lesson or answer for a mail that it files. All that are about similar
-        // mail share it.
+        // mail share it. Of two lessons Rail notes the newer one, so this lesson does not cover
+        // the mail of an older one.
+        let is_older =
+            |other: &Taught| !own.answer && !other.answer && other.signed.abs() < own.signed.abs();
         let follow = agreeing
             .into_iter()
-            .filter(|other| applies(own, other, question))
+            .filter(|other| !is_older(other) && applies(own, other, question))
             .map(|other| other.signed)
             .collect();
         let state = if own.answer {

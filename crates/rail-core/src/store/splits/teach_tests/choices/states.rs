@@ -350,6 +350,26 @@ fn an_answer_counts_what_similar_choices_file() {
     assert_eq!(state(&db, &config, 1), Some((Trains, 1)));
 }
 
+/// The model is silent here too. The plain choices came first, and that says nothing about the mail
+/// that the answer covers.
+#[test]
+fn a_newer_answer_counts_what_older_choices_file() {
+    let (mut db, config) = readable();
+    choose_each(&mut db, &config, 10..13);
+    settle(&mut db, &config);
+    similar_mail(&mut db, 5);
+    settle(&mut db, &config);
+    for (id, feedback) in [
+        (1, SplitTeachFeedback::Accept),
+        (5, SplitTeachFeedback::Reject),
+    ] {
+        answer_the_model(&mut db, &config, id, feedback);
+        settle(&mut db, &config);
+    }
+    assert_eq!(state(&db, &config, 10), Some((Teaches, 1)));
+    assert_eq!(state(&db, &config, 1), Some((Trains, 1)));
+}
+
 /// Only the model waits for its training.
 #[test]
 fn a_lesson_acts_before_the_model_has_learned() {
@@ -463,6 +483,54 @@ fn similar_choices_share_their_followers() {
     }
     let said = [1, 3, 5].map(|id| state(&db, &config, id));
     assert_eq!(said, [Some((Teaches, 1)); 3]);
+}
+
+/// Three notices about the hours. The words of `CLOSES` are close to those of the two others, and
+/// the two others are too far from each other.
+const CLOSES: &str = "Reading room closes Friday noon sharp.";
+const EVENING: &str = "Reading room closes Friday evening early.";
+const OPENS: &str = "Reading room opens Sunday noon sharp.";
+
+/// Only the older choice is about mail like conversation 6.
+#[test]
+fn a_newer_choice_counts_no_mail_of_an_older_one() {
+    for (decision, result) in [
+        (Include, ResolutionKind::Included),
+        (Exclude, ResolutionKind::Excluded),
+    ] {
+        let (mut db, config) = readable();
+        for (id, body) in [(5, CLOSES), (6, EVENING), (7, OPENS)] {
+            arrive(&mut db, 1, id, "Library hours", body);
+        }
+        for id in [5, 7] {
+            choose(&mut db, &config, id, decision);
+            settle(&mut db, &config);
+        }
+        assert_eq!(verdict(&db, &config, 6), Some(result));
+        let said = [5, 7].map(|id| state(&db, &config, id));
+        assert_eq!(said, [Some((Teaches, 1)), Some((Teaches, 0))]);
+    }
+}
+
+/// Rail notes the newest choice for a mail. An older one counts this mail when the two choices are
+/// similar, also if the mail itself is not like the older one. It counts no mail of other choices.
+#[test]
+fn an_older_choice_counts_the_mail_of_similar_newer_ones() {
+    let (mut db, config) = readable();
+    let staff = "Staff meeting closes Friday evening early.";
+    for (id, body) in [(5, CLOSES), (6, EVENING), (7, OPENS), (8, staff)] {
+        arrive(&mut db, 1, id, "Library hours", body);
+    }
+    for id in [7, 5] {
+        choose(&mut db, &config, id, Include);
+        settle(&mut db, &config);
+    }
+    let said = [7, 5].map(|id| state(&db, &config, id));
+    assert_eq!(said, [Some((Teaches, 1)); 2]);
+    choose(&mut db, &config, 8, Include);
+    settle(&mut db, &config);
+    let said = [7, 5, 8].map(|id| state(&db, &config, id));
+    assert_eq!(said, [0, 0, 1].map(|followers| Some((Teaches, followers))));
 }
 
 /// Conversation 4 says "out". Conversation 3 stays in the Inbox because of that.
