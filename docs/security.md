@@ -165,7 +165,10 @@ question versions, factual answers, sender/domain rules, manual filings and
 undo history. Teach me stores labeled examples as hashed word features and
 saves the fitted model. While `teach_similar` is on, Rail also keeps the hashed
 word features of conversations that you filed yourself, and which names from the
-split's question their mail contains. Treat these records as mail-derived data.
+split's question their mail contains. After you turn `teach_similar` off, Rail
+deletes them. It does so only while split inboxes are on. With split inboxes
+off, they stay until you turn split inboxes on again or delete the split data.
+Treat these records as mail-derived data.
 When you approve hosted sorting again without an account that you had approved,
 Rail deletes that account's examples and word features. Your own filings stay,
 and Rail learns from them again once you approve the account.

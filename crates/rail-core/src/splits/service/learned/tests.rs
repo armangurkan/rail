@@ -6,12 +6,12 @@ use crate::ops::splits::SplitTeachingState::{self, NoText, Pending, Teaches, Tra
 use crate::ops::splits::{SplitLearnedNotice, SplitTeaching};
 use crate::ops::{ErrorCode, OpError};
 use crate::splits::RuleDecision::Include;
-use crate::splits::RulesRevision;
 use crate::splits::service::choices::Known;
 use crate::splits::service::reward_worker::failed_for_good;
 use crate::splits::service::{PendingWork, pending_work};
 use crate::splits::service_test_support::{Fixture, NOW};
-use crate::splits::service_tests::choices::{changed, choose, incidents, lessons};
+use crate::splits::service_tests::choices::{changed, choose, incidents, lessons, notes};
+use crate::splits::{ConfigRevision, RulesRevision};
 use crate::store::splits as repository;
 use rusqlite::Connection;
 use std::time::Duration;
@@ -143,6 +143,33 @@ async fn the_switch_is_reported_when_its_work_is_done() {
         assert_eq!(next(&mut reports).await, no_choice(&fixture, teaches));
         assert_eq!(lessons(&fixture).len(), taught);
     }
+    fixture.shutdown().await;
+}
+
+/// Save the settings with split inboxes on or off.
+async fn save(fixture: &mut Fixture, on: bool) {
+    fixture.snapshot.enabled = on;
+    fixture.snapshot.revision = ConfigRevision::from_bytes(&[on.into()]);
+    fixture.enable().await;
+    fixture.service.wake().await.unwrap();
+}
+
+/// The guide says so for the way back to an older Rail.
+#[tokio::test]
+async fn the_switch_deletes_only_while_split_inboxes_are_on() {
+    let (mut fixture, split) = incidents(2).await;
+    let kept = |fixture: &Fixture| (lessons(fixture).len(), notes(fixture));
+    let mut reports = fixture.service.subscribe_learned();
+    choose(&fixture, split, 1, Include).await;
+    fixture.service.wake().await.unwrap();
+    next(&mut reports).await;
+    fixture.snapshot.teach_similar = false;
+    save(&mut fixture, false).await;
+    assert_eq!(kept(&fixture), (1, 1));
+    assert!(reports.is_empty());
+    save(&mut fixture, true).await;
+    assert_eq!(next(&mut reports).await, no_choice(&fixture, false));
+    assert_eq!(kept(&fixture), (0, 0));
     fixture.shutdown().await;
 }
 

@@ -224,17 +224,22 @@ such account first, or delete its `calendar` line. One older than split inboxes 
 take the table out, because the definitions of your split inboxes are in it.
 
 A build that has split inboxes but not `teach_similar` refuses that key in `[general]`. It would
-also treat what Rail learned from your choices as saved examples. To go back to such a build:
+also treat what Rail learned from your choices as saved examples. Rail deletes this only while
+split inboxes are on. To go back to such a build:
 
-1. Run `:teach-similar` in the palette to turn the switch off.
-2. Wait until the status line says `Your choices teach no similar mail now.`
-3. Quit every Rail window.
-4. Run `rail daemon stop`.
-5. Delete the line `teach_similar = false` from `config.toml`.
-6. Install the older build and start it.
+1. Turn split inboxes on if they are off.
+2. Run `:teach-similar` in the palette to turn the switch off.
+3. Wait until the status line says `Your choices teach no similar mail now.`
+4. Quit every Rail window.
+5. Run `rail daemon stop`.
+6. Delete the line `teach_similar = false` from `config.toml` if it is there.
+7. Install the older build and start it.
+
+If you missed the line of step 3, turn the switch on. Wait for `Your choices teach similar mail
+now.`, then go back to step 2.
 
 Such a build refuses **Delete saved split data or Jev key**, because it does not know all of the
-data. If you want to delete the split data, do it before step 1.
+data. If you want to delete the split data, do it in place of steps 1 to 3.
 
 ## Sync settings
 

@@ -59,7 +59,7 @@ pub(in crate::splits) fn lessons(fixture: &Fixture) -> Vec<(i64, i64)> {
     })
 }
 
-fn notes(fixture: &Fixture) -> i64 {
+pub(in crate::splits) fn notes(fixture: &Fixture) -> i64 {
     fixture.scalar("SELECT count(*) FROM split_choice_notes")
 }
 
