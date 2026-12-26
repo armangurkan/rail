@@ -9,7 +9,7 @@ use tokio::{
 
 use super::{
     OpError, ServiceClock, SplitWrite, WriterHandle,
-    support::{read, stopped},
+    support::{Command, read, stopped},
 };
 use crate::ops::daemon::SplitTrainingStatus;
 use crate::store::splits::{SplitWriteOutcome, reward};
@@ -54,6 +54,7 @@ pub(super) fn spawn(
     writer: WriterHandle,
     clock: Arc<dyn ServiceClock>,
     training: watch::Sender<TrainingProgress>,
+    worker: mpsc::Sender<Command>,
 ) -> (mpsc::Sender<()>, JoinHandle<()>) {
     let (wake, mut inbox) = mpsc::channel(1);
     let task = tokio::spawn(async move {
@@ -63,11 +64,7 @@ pub(super) fn spawn(
             loop {
                 let result = step(&db, &writer, clock.as_ref(), point_first, &training).await;
                 let failed = failed_for_good(&result);
-                // Only the worker of the splits reads it, so no window needs a notice.
-                training.send_if_modified(|state| {
-                    state.failed = failed;
-                    false
-                });
+                record(&training, &worker, failed);
                 match result {
                     Ok(false) => break,
                     Ok(true) => {
@@ -89,6 +86,25 @@ pub(super) fn spawn(
         }
     });
     (wake, task)
+}
+
+/// Keeps how the last try ended. Only the worker of the splits reads it, so no window needs a
+/// notice. A failed training writes nothing, so nothing else wakes the worker for a report that
+/// waits for it. Only the first failure wakes it, because each wake starts the next try.
+pub(super) fn record(
+    training: &watch::Sender<TrainingProgress>,
+    worker: &mpsc::Sender<Command>,
+    failed: bool,
+) {
+    let mut before = false;
+    training.send_if_modified(|state| {
+        before = std::mem::replace(&mut state.failed, failed);
+        false
+    });
+    if failed && !before {
+        // A queued command also makes the worker look at its work.
+        let _ = worker.try_send(Command::Wake(None));
+    }
 }
 
 /// After a busy store the task tries again by itself, so that is no failure.

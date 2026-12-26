@@ -55,9 +55,10 @@ pub fn spawn_service(
 ) -> (SplitService, SplitServiceTask) {
     let (commands, receive) = mpsc::channel(COMMANDS);
     let (status, observer) = watch::channel(empty_status());
-    let (training_tx, training) = watch::channel(TrainingProgress::default());
+    let (progress, training) = watch::channel(TrainingProgress::default());
+    let worker = commands.clone();
     let (reward_wake, reward_task) =
-        reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), training_tx);
+        reward_worker::spawn(db.clone(), writer.clone(), clock.clone(), progress, worker);
     let (learned, _) = broadcast::channel(REPORTS);
     let (withdrawn, proof) = watch::channel(0);
     let service = SplitService::new(commands, observer, training.clone(), learned.clone(), proof);

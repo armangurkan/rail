@@ -7,8 +7,8 @@ use crate::ops::splits::{SplitLearnedNotice, SplitTeaching};
 use crate::ops::{ErrorCode, OpError};
 use crate::splits::RuleDecision::Include;
 use crate::splits::service::choices::Known;
-use crate::splits::service::reward_worker::failed_for_good;
-use crate::splits::service::{PendingWork, pending_work};
+use crate::splits::service::reward_worker::{failed_for_good, record};
+use crate::splits::service::{PendingWork, TrainingProgress, pending_work};
 use crate::splits::service_test_support::{Fixture, NOW};
 use crate::splits::service_tests::choices::{changed, choose, incidents, lessons, notes};
 use crate::splits::{ConfigRevision, RulesRevision};
@@ -16,6 +16,7 @@ use crate::store::splits as repository;
 use rusqlite::Connection;
 use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
+use tokio::sync::{mpsc, watch};
 
 /// The next report. Nobody wakes the worker for it.
 async fn next(reports: &mut Receiver<SplitLearnedNotice>) -> SplitLearnedNotice {
@@ -297,17 +298,55 @@ async fn reported(
     next(reports).await.effect
 }
 
-/// The answer about conversation 1 cannot train the model, and the windows know it.
-async fn failed_training() -> (Fixture, Connection, Receiver<SplitLearnedNotice>) {
+/// The answer about conversation 1 cannot train the model.
+async fn refused_answer() -> (Fixture, Connection, Receiver<SplitLearnedNotice>) {
     let (fixture, store) = taught().await;
-    let mut reports = fixture.service.subscribe_learned();
+    let reports = fixture.service.subscribe_learned();
     let refuse = "CREATE TRIGGER refused BEFORE UPDATE ON split_reward_models
         BEGIN SELECT RAISE(ABORT,'refused'); END";
     store.execute_batch(refuse).unwrap();
     choose(&fixture, fixture.snapshot.definitions[0].id, 1, Include).await;
     answer(&store);
+    (fixture, store, reports)
+}
+
+/// The windows know that the model did not learn from the answer.
+async fn failed_training() -> (Fixture, Connection, Receiver<SplitLearnedNotice>) {
+    let (fixture, store, mut reports) = refused_answer().await;
     assert_eq!(reported(&fixture, &mut reports).await, effect(Pending, 0));
     (fixture, store, reports)
+}
+
+/// The worker answers a wake with the next try. A wake for each failure would never end.
+#[test]
+fn only_the_first_of_several_failures_wakes_the_worker() {
+    let (training, _) = watch::channel(TrainingProgress::default());
+    let (worker, commands) = mpsc::channel(8);
+    let after = |failed| {
+        record(&training, &worker, failed);
+        assert_eq!(training.borrow().failed, failed);
+        commands.len()
+    };
+    assert_eq!(
+        [false, true, true, false, false, true].map(after),
+        [0, 1, 1, 1, 1, 2]
+    );
+}
+
+/// A failed training writes nothing, so no commit wakes the worker for the report that waits.
+#[tokio::test]
+async fn a_training_that_fails_wakes_the_worker() {
+    let (fixture, _store, mut reports) = refused_answer().await;
+    let (begins, begin) = fixture.service.pause_before_pass();
+    fixture.service.notify();
+    begins.await.unwrap();
+    let (woken, go_on) = fixture.service.pause_before_pass();
+    begin.send(()).unwrap();
+    let woken = tokio::time::timeout(Duration::from_secs(30), woken).await;
+    woken.expect("a second pass").unwrap();
+    go_on.send(()).unwrap();
+    assert_eq!(next(&mut reports).await.effect, effect(Pending, 0));
+    fixture.shutdown().await;
 }
 
 #[test]
