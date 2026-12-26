@@ -44,12 +44,16 @@ fn save(screen: &mut MailScreen, commit: u64) -> String {
 }
 
 fn save_as(screen: &mut MailScreen, commit: u64, revision: i64) -> String {
+    answered(screen, commit, (SplitScope::Conversation, revision))
+}
+
+fn answered(screen: &mut MailScreen, commit: u64, (scope, revision): (SplitScope, i64)) -> String {
     let answer = SplitRouteResponse {
         view_revision: SplitViewRevision(screen.split.known_revision + 1),
         rules_revision: RulesRevision(revision),
         undo_token: UndoToken::new(),
         affected_conversations: 1,
-        selected_outcomes: vec![outcome(SplitScope::Conversation)],
+        selected_outcomes: vec![outcome(scope)],
     };
     drop(reply(screen, commit, Ok(SplitReply::Route(answer))));
     screen.status.notice().expect("a saved choice").to_string()
@@ -231,6 +235,50 @@ async fn a_choice_speaks_before_the_end_of_the_switch() {
         assert_eq!(then, Some("Your choices teach similar mail now."));
         fixture.stop().await;
     }
+}
+
+/// Confirm a move whose preview is there. The answer is on the way.
+fn submit(screen: &mut MailScreen) -> u64 {
+    focus_submit(screen);
+    assert_eq!(screen.update(Msg::Key(key(KeyCode::Enter))).len(), 1);
+    manager_seq(screen, true)
+}
+
+/// Such a rule teaches nothing, so the report is about a choice before it.
+#[tokio::test]
+async fn a_rule_for_a_sender_or_a_domain_takes_no_count() {
+    for scope in [SplitScope::Sender, SplitScope::Domain] {
+        for report_first in [false, true] {
+            let mut fixture = mounted(scope).await;
+            let screen = &mut fixture.screen;
+            let read = start_preview(screen, false);
+            drop(reply(screen, read, Ok(SplitReply::Preview(preview(scope)))));
+            let commit = submit(screen);
+            if report_first {
+                after(screen, report(1, 2, TWELVE));
+            }
+            let said = answered(screen, commit, (scope, 2));
+            assert_eq!(said, "Moved to Needs reply. Undo", "{scope:?}");
+            let then = after(screen, report(1, 2, TWELVE));
+            assert_eq!(then.as_deref(), Some(said.as_str()), "{scope:?}");
+            fixture.stop().await;
+        }
+    }
+}
+
+/// Undo takes the rule back now, so nothing speaks about the choice before it.
+#[tokio::test]
+async fn a_rule_after_a_choice_drops_the_count_of_the_choice() {
+    let (mut fixture, _) = moved(Window::Closed).await;
+    let screen = &mut fixture.screen;
+    accept_list(screen, screen.split.latest_list);
+    open_move(screen);
+    accept_preview(screen);
+    let rule = submit(screen);
+    drop(answered(screen, rule, (SplitScope::Domain, 3)));
+    pass(screen, NOTICE_TICKS + 1);
+    assert_eq!(after(screen, report(1, 2, TWELVE)), None);
+    fixture.stop().await;
 }
 
 #[tokio::test]

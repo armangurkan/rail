@@ -6,7 +6,7 @@ use rail_core::ops::{
     OpError,
     splits::{SplitErrorCode, SplitTeachBulkUndoRequest, SplitTeachUndoRequest, SplitUndoResponse},
 };
-use rail_core::splits::{RulesRevision, SplitId, ThreadRef};
+use rail_core::splits::{RulesRevision, SplitId, SplitScope, ThreadRef};
 
 use super::{LastAction, MailScreen, Record};
 use crate::tui::app::Effect;
@@ -65,14 +65,11 @@ impl SplitUndo {
             SplitCommand::TeachApply(request) => Some(&request.thread),
             SplitCommand::TeachFeedback(request) => Some(&request.thread),
             SplitCommand::Route(request)
-                if request.scope == rail_core::splits::SplitScope::Conversation
-                    && request.threads.len() == 1 =>
+                if request.scope == SplitScope::Conversation && request.threads.len() == 1 =>
             {
                 request.threads.first()
             }
-            SplitCommand::Reset(request)
-                if request.scope == rail_core::splits::SplitScope::Conversation =>
-            {
+            SplitCommand::Reset(request) if request.scope == SplitScope::Conversation => {
                 Some(&request.thread)
             }
             _ => None,
@@ -174,6 +171,13 @@ impl MailScreen {
             .last
             .as_ref()
             .is_some_and(|record| record.kind == Record::Split && record.pending > 0)
+    }
+
+    /// The newest split action is a rule for a sender or a domain, which teaches nothing.
+    pub(in crate::tui::screens::mail) fn newest_split_action_is_a_rule(&self) -> bool {
+        let newest = self.actions.last.as_ref();
+        let command = newest.and_then(|record| Some(&record.split.as_ref()?.command));
+        matches!(command, Some(SplitCommand::Route(rule)) if rule.scope != SplitScope::Conversation)
     }
 
     pub(in crate::tui::screens::mail) fn split_undo_available(&self) -> bool {

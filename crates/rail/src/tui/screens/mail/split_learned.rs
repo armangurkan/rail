@@ -45,6 +45,7 @@ impl MailScreen {
     /// The newest split action of this window is saved. `revision` is `None` for one that is
     /// no choice, and `said` is what the status line says about it.
     pub(super) fn choice_saved(&mut self, revision: Option<RulesRevision>, said: Option<String>) {
+        let revision = revision.filter(|_| !self.newest_split_action_is_a_rule());
         let learned = &mut self.split.learned;
         learned.choice = revision
             .zip(said.filter(|said| stem(said).is_some()))
@@ -93,7 +94,7 @@ impl MailScreen {
     }
 }
 
-/// The number of the choice that an answer has saved.
+/// The number of the choice or the rule that an answer has saved.
 pub(super) fn saved_choice(result: &Result<SplitReply, OpError>) -> Option<RulesRevision> {
     match result {
         Ok(SplitReply::Route(answer)) => Some(answer.rules_revision),
