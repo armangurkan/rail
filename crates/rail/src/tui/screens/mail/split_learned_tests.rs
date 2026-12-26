@@ -304,9 +304,9 @@ fn each_state_has_its_sentence() {
         (State::TooLong, 0, only("it is too long.")),
         (State::OwnMessage, 0, only("its last message is yours.")),
         (State::TooShort, 0, only("it has too few words.")),
-        (State::Number, 0, only("the number is not in it.")),
-        (State::Amount, 0, only("Rail cannot compare amounts.")),
-        (State::LongQuestion, 0, only("the question is too long.")),
+        (State::Number, 0, nothing("the mail lacks its number.")),
+        (State::Amount, 0, nothing("it asks about an amount.")),
+        (State::LongQuestion, 0, nothing("its question is too long.")),
         (
             State::SavedExample,
             0,
@@ -324,5 +324,10 @@ fn each_state_has_its_sentence() {
     ] {
         let said = sentence(SplitTeaching { state, followers }).unwrap_or_default();
         assert_eq!(said, expected, "{state:?} {followers}");
+/// After a move the old split can still learn, and similar mail leaves it.
+fn nothing(reason: &str) -> String {
+    format!("This split learns nothing: {reason}")
+}
+
     }
 }

@@ -1,5 +1,6 @@
 //! What Rail tells the windows after an action: what the newest choices do together.
 
+use super::job::ask;
 use super::left_out::change;
 use super::names::arrive_from;
 use super::states::LIBRARY;
@@ -62,6 +63,33 @@ fn a_move_into_a_filter_split_says_so() {
     write(&mut db, |tx| route(tx, &there, LATE));
     settle(&mut db, &config);
     assert_eq!(report(&db, &config, since), Some((Filter, 0)));
+}
+
+/// The report speaks about the new split. The old one learns from the same move.
+#[test]
+fn similar_mail_leaves_the_old_split_when_the_new_one_cannot_learn() {
+    let names: Vec<_> = (0..22).map(|n| format!("a{n}@example.test")).collect();
+    for (question, expected) in [
+        ("Is this about order 4412?", Number),
+        ("Is this a bill above $500?", Amount),
+        (&names.join(" "), LongQuestion),
+    ] {
+        let (mut db, mut config) = readable();
+        ask(&mut db, &mut config, question);
+        let since = revision(&db);
+        let mut there = request(&db, &config, &[1]);
+        std::mem::swap(&mut there.source_split_id, &mut there.destination_split_id);
+        write(&mut db, |tx| route(tx, &there, LATE));
+        settle(&mut db, &config);
+        assert_eq!(report(&db, &config, since), Some((expected, 0)));
+        let similar = resolve_thread(&db, 3, &[]).unwrap();
+        let old = &similar[&config.definitions[1].id];
+        assert_eq!(
+            (old.source, old.kind),
+            (ResolutionSource::Personal, ResolutionKind::Excluded),
+            "{question}"
+        );
+    }
 }
 
 /// The count of an older choice says nothing about the newest move.

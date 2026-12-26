@@ -110,6 +110,9 @@ fn stem(said: &str) -> Option<&str> {
 /// What a choice does for similar mail, short enough for the status line. Teach me has more
 /// room and says more (`teach::learning`). `None`: nothing new to say about a fresh choice.
 pub(super) fn sentence(effect: SplitTeaching) -> Option<Cow<'static, str>> {
+///
+/// After a move this is about the new split alone. What stops only this split has a sentence that
+/// names it, because the old one can still learn, and similar mail leaves it then.
     use SplitTeachingState::*;
     Some(Cow::Borrowed(match (effect.state, effect.followers) {
         (Teaches | Trains, 2..) => {
@@ -127,9 +130,9 @@ pub(super) fn sentence(effect: SplitTeaching) -> Option<Cow<'static, str>> {
         (TooLong, _) => "Only this conversation: it is too long.",
         (OwnMessage, _) => "Only this conversation: its last message is yours.",
         (TooShort, _) => "Only this conversation: it has too few words.",
-        (Number, _) => "Only this conversation: the number is not in it.",
-        (Amount, _) => "Only this conversation: Rail cannot compare amounts.",
-        (LongQuestion, _) => "Only this conversation: the question is too long.",
+        (Number, _) => "This split learns nothing: the mail lacks its number.",
+        (Amount, _) => "This split learns nothing: it asks about an amount.",
+        (LongQuestion, _) => "This split learns nothing: its question is too long.",
         (SavedExample, _) => "Your saved example still teaches the opposite.",
         (Older, _) => "Newer choices teach this split.",
         (Filter, _) => "This split files similar mail by its filter.",
