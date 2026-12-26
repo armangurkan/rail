@@ -225,9 +225,10 @@ Notices about a current outage are an exception. This holds when the question
 asks about alerts, outages or incidents, or names only a place such as
 `my inbox`. A choice about one such notice then also covers the others, in other
 words too. Both mails must contain the other main words of the question. Rail
-must recognize both notices by their words. They report a real failure that goes
-on now, and they name two of these three: the system, what the failure affects,
-and an alert or a call to act. Any other notice needs nearly the same wording.
+must recognize both notices by their English words. They report a real failure
+that goes on now, and they name two of these three: the system, what the failure
+affects, and an alert or a call to act. A word such as `if`, `when`, `not` or
+`resolved` can stop this. Any other notice needs nearly the same wording.
 
 Your choices about similar mail can disagree. When you have filed one to three
 mails one way and file the next one the other way, similar mail follows neither
