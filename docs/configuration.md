@@ -239,11 +239,15 @@ split inboxes are on. To go back to such a build:
 If the line of step 3 does not appear, turn the switch on. Wait for `Your choices teach similar
 mail now.`, then go back to step 2.
 
-You can delete the split data in place of steps 1 to 3. Turn split inboxes off, then choose
-**Delete saved split data or Jev key**. Rail then needs no new approval and sends nothing. The
-deletion removes the definitions, rules, filings and learned examples of all accounts. Save a copy
-of `config.toml` first if you want to keep the definitions. The older build refuses this deletion,
-because it does not know all of the data.
+You can delete the split data in place of steps 1 to 3. Rail then needs no new approval and sends
+nothing. The deletion removes the definitions, rules, filings and learned examples of all accounts.
+Do it before you install the older build, because that build does not know all of the data and
+refuses the deletion:
+
+1. Save a copy of `config.toml` if you want to keep the definitions.
+2. Turn split inboxes off if they are on.
+3. Choose **Delete saved split data or Jev key**.
+4. Press `d` to select the split data, then `y` to confirm.
 
 ## Sync settings
 
