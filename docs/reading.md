@@ -297,9 +297,10 @@ model. One answer can cover a whole kind of mail, also in other words:
 newsletters, promotions, drills, or notices about an outage or a recovery. Each
 mail must then contain the main words of the question. An address or a domain in
 the question must stand in **From**, **To** or **Cc** of each mail. With a
-number in the question, this wider rule does not act. When the model has no
-opinion either, the Jev answer decides. Open **Teach me** on the second
-conversation to see what actually filed it.
+number in the question, this wider rule does not act. Notices about a current
+outage also have their own rule (see above). When the model has no opinion
+either, the Jev answer decides. Open **Teach me** on the second conversation to
+see what actually filed it.
 
 Rail learns from at most 128 conversations for one split and account, 512 for
 one account and 2,048 in all. Saved examples keep their places first, and your
