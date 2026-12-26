@@ -62,42 +62,15 @@ pub fn spawn_service(
     let (learned, _) = broadcast::channel(REPORTS);
     let (withdrawn, proof) = watch::channel(0);
     let service = SplitService::new(commands, observer, training.clone(), learned.clone(), proof);
-    let actor = Actor {
-        db,
-        writer,
-        reward_wake,
-        training,
-        evaluator,
-        clock,
+    let channels = Channels {
         commands: receive,
         status,
-        closing: service.epoch.subscribe(),
-        epoch: service.epoch.clone(),
+        training,
+        reward_wake,
         withdrawn,
-        permit_epoch: None,
-        storage_failed: false,
-        snapshot: None,
-        key: None,
-        rebuild: None,
-        deferred: Vec::new(),
-        attempts: FuturesUnordered::new(),
-        ready: Vec::new(),
-        active: HashSet::new(),
-        account_cursor: 0,
-        next_wake: None,
-        undo_wake: None,
-        cycle_requested: false,
-        settled_lessons: None,
-        settled_choices: None,
         learned,
-        reported: None,
-        #[cfg(test)]
-        admission: service.admission.clone(),
-        #[cfg(test)]
-        pass: service.pass.clone(),
-        #[cfg(test)]
-        index: service.index.clone(),
     };
+    let actor = Actor::new(db, writer, evaluator, clock, &service, channels);
     let task = tokio::spawn(actor.run());
     (
         service.clone(),
@@ -107,6 +80,16 @@ pub fn spawn_service(
             reward_task: Some(reward_task),
         },
     )
+}
+
+/// The ends of the channels that the actor holds.
+struct Channels {
+    commands: mpsc::Receiver<Command>,
+    status: watch::Sender<SplitServiceStatus>,
+    training: watch::Receiver<TrainingProgress>,
+    reward_wake: mpsc::Sender<()>,
+    withdrawn: watch::Sender<u64>,
+    learned: broadcast::Sender<SplitLearnedNotice>,
 }
 
 struct Rebuild {
@@ -237,6 +220,52 @@ struct Actor {
 }
 
 impl Actor {
+    fn new(
+        db: PathBuf,
+        writer: WriterHandle,
+        evaluator: Arc<dyn SplitEvaluator>,
+        clock: Arc<dyn ServiceClock>,
+        service: &SplitService,
+        channels: Channels,
+    ) -> Self {
+        Self {
+            db,
+            writer,
+            reward_wake: channels.reward_wake,
+            training: channels.training,
+            evaluator,
+            clock,
+            commands: channels.commands,
+            status: channels.status,
+            closing: service.epoch.subscribe(),
+            epoch: service.epoch.clone(),
+            withdrawn: channels.withdrawn,
+            permit_epoch: None,
+            storage_failed: false,
+            snapshot: None,
+            key: None,
+            rebuild: None,
+            deferred: Vec::new(),
+            attempts: FuturesUnordered::new(),
+            ready: Vec::new(),
+            active: HashSet::new(),
+            account_cursor: 0,
+            next_wake: None,
+            undo_wake: None,
+            cycle_requested: false,
+            settled_lessons: None,
+            settled_choices: None,
+            learned: channels.learned,
+            reported: None,
+            #[cfg(test)]
+            admission: service.admission.clone(),
+            #[cfg(test)]
+            pass: service.pass.clone(),
+            #[cfg(test)]
+            index: service.index.clone(),
+        }
+    }
+
     async fn run(mut self) {
         self.refresh_undo_wake().await;
         loop {
