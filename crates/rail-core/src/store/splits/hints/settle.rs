@@ -15,8 +15,9 @@ use crate::store::splits::common::{atomic, bump_view, runtime, snapshot_read};
 use crate::store::splits::rules::reproject_action;
 use crate::store::splits::types::StoreResult;
 
-/// The most conversations that one write puts into their splits again.
-const PAGE: i64 = 32;
+/// The most conversations that one write puts into their splits again. With twice as many, the
+/// write lock is held for longer than 10 ms.
+const PAGE: i64 = 16;
 
 /// The next work, in the order in which it is done.
 enum Work {
