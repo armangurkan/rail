@@ -1,5 +1,7 @@
 //! What a person allows: hints from their choices in Jev's question, for one account.
 
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +50,8 @@ pub struct SplitHintResetResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitingMail {
-    /// All of these conversations in the Inbox.
+    /// The number of these conversations in the Inbox. Rail counts among the newest two hundred
+    /// disagreements of each account.
     pub total: u32,
     /// The ones with the newest mail. A window that shows one of them can name another one.
     pub first: Vec<WaitingConversation>,
@@ -61,11 +64,21 @@ impl WaitingMail {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// One conversation that waits for a word of the person.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WaitingConversation {
     pub thread: ThreadRef,
     pub subject: String,
-    /// The split about which the two disagree.
+    /// The split about which the two disagree. With more than one, it is any of them.
     pub split_id: SplitId,
+}
+
+impl fmt::Debug for WaitingConversation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WaitingConversation")
+            .field("thread", &self.thread)
+            .field("split_id", &self.split_id)
+            .finish_non_exhaustive()
+    }
 }

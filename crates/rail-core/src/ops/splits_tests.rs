@@ -158,6 +158,19 @@ fn split_list_names_waiting_mail_only_when_there_is_some() {
     assert_eq!(serde_json::to_value(&list).unwrap(), with);
 }
 
+/// A request or an answer can stand in the log.
+#[test]
+fn split_list_debug_hides_the_subject_of_waiting_mail() {
+    let waiting = json!({"total": 1, "first": [{"thread": thread(), "subject": "private-subject",
+        "split_id": "00000000-0000-4000-8000-000000000001"}]});
+    let waiting: WaitingMail = serde_json::from_value(waiting).unwrap();
+    let shown = format!("{waiting:?}");
+    assert!(!shown.contains("private-subject"), "{shown}");
+    for kept in ["total: 1", "00000000-0000-4000-8000-000000000001"] {
+        assert!(shown.contains(kept), "{shown}");
+    }
+}
+
 #[test]
 fn split_setup_secret_debug_and_mutation_unknown_fields_are_safe() {
     let sample = json!({"session_id":"00000000-0000-4000-8000-000000000001","backend":"file","api_key":"secret-test-marker"});

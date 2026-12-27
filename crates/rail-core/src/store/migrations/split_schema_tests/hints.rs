@@ -15,11 +15,13 @@ const TABLES: [&str; 5] = [
     "split_hint_uses",
     "split_trainings",
 ];
-const INDEXES: [&str; 5] = [
+const INDEXES: [&str; 7] = [
     "split_hint_answers_by_sender",
     "split_hint_answers_by_split",
     "split_hint_answers_by_time",
     "split_hint_answers_doubted",
+    "split_hint_answers_doubted_by_time",
+    "split_hint_answers_waiting",
     "split_hint_tests_by_use",
 ];
 

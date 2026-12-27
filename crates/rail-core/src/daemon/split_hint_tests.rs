@@ -438,7 +438,7 @@ async fn new_mail_is_sorted_with_the_hint_until_the_stop() {
 }
 
 /// Jev answered with the hint about two new conversations. In the store, the second answer becomes
-/// a doubt about a lesson.
+/// a doubt about a lesson that filed its mail.
 #[tokio::test]
 async fn the_list_names_the_mail_that_waits_for_a_word_of_the_person() {
     let s = Session::start_with(NINTH_IS_PLAIN.parse().unwrap()).await;
@@ -449,7 +449,7 @@ async fn the_list_names_the_mail_that_waits_for_a_word_of_the_person() {
     let listed = super::teach::published(&s.client).await;
     assert_eq!(listed.waiting, WaitingMail::default());
 
-    let doubt = "UPDATE split_hint_answers SET arm='check',doubted=-1
+    let doubt = "UPDATE split_hint_answers SET arm='check',hinted=0.05,doubted=1
         WHERE thread_id=(SELECT id FROM threads WHERE subject='subject mail-6')";
     let store = Store::open(&s.paths.db_file()).unwrap();
     assert_eq!(store.conn().execute(doubt, []).unwrap(), 1);

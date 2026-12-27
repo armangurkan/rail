@@ -3,22 +3,26 @@
 use ResolutionKind::{Excluded, Included, Uncertain};
 use ResolutionSource::{Conversation, Model, Personal};
 
+use rusqlite::ffi;
+use rusqlite::functions::FunctionFlags;
+
 use super::*;
+use crate::error::ErrorClass;
 use crate::store::splits::hints::doubts::{decide_again, waiting};
 
 const STAFF: &str = "staff@example.test";
 
-type Store = (Connection, SplitSnapshot, SplitId);
+pub(super) type Store = (Connection, SplitSnapshot, SplitId);
 
 /// A new mail of this sender with the words of an alert.
-fn alert_from(conn: &mut Connection, id: i64, sender: &str, at: i64) {
+pub(super) fn alert_from(conn: &mut Connection, id: i64, sender: &str, at: i64) {
     let subject = format!("Pager alert {id}");
     arrive(conn, 1, id, sender, [&subject, ALERT], at);
 }
 
 /// A hint is in use in the first split. Two lessons from mail of `STAFF`, saved at this time, say
 /// that alerts belong into this split, or that they do not.
-fn lessons_from(included: bool, at: i64) -> Store {
+pub(super) fn lessons_from(included: bool, at: i64) -> Store {
     let (mut conn, mut snapshot) = fixture();
     snapshot.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
     snapshot.revision = ConfigRevision::from_bytes(b"no limit");
@@ -42,7 +46,12 @@ fn said(included: bool) -> RuleDecision {
 }
 
 /// The person filed two letters of this sender into the split, or kept them out.
-fn habit((conn, snapshot, split): &mut Store, ids: [i64; 2], sender: &str, included: bool) {
+pub(super) fn habit(
+    (conn, snapshot, split): &mut Store,
+    ids: [i64; 2],
+    sender: &str,
+    included: bool,
+) {
     for id in ids {
         mail(conn, 1, id, sender);
         file(conn, snapshot, id, *split, included);
@@ -50,14 +59,14 @@ fn habit((conn, snapshot, split): &mut Store, ids: [i64; 2], sender: &str, inclu
 }
 
 /// The lessons say this about alerts. The person did the opposite with the letters of `NEWS`.
-fn disagreement(lesson: bool) -> Store {
+pub(super) fn disagreement(lesson: bool) -> Store {
     let mut store = lessons_from(lesson, NOW - 90);
     habit(&mut store, [13, 14], NEWS, !lesson);
     store
 }
 
 /// A new alert of this sender: a lesson files it, and Jev answers the check.
-fn check(store: &mut Store, id: i64, sender: &str, plain: f64, hinted: Option<f64>) {
+pub(super) fn check(store: &mut Store, id: i64, sender: &str, plain: f64, hinted: Option<f64>) {
     let (conn, snapshot, split) = store;
     alert_from(conn, id, sender, NOW);
     assert_eq!(source(conn, id, *split), Personal);
@@ -76,9 +85,23 @@ pub(super) fn doubted() -> Store {
 }
 
 /// What decides about this conversation in this split, and how.
-fn verdict(conn: &Connection, id: i64, split: SplitId) -> (ResolutionSource, ResolutionKind) {
+pub(super) fn verdict(
+    conn: &Connection,
+    id: i64,
+    split: SplitId,
+) -> (ResolutionSource, ResolutionKind) {
     let resolution = &view::resolve_thread(conn, id, &[]).unwrap()[&split];
     (resolution.source, resolution.kind)
+}
+
+/// What a lesson or a trained vote says about this conversation, when one stands at it.
+fn filed(conn: &Connection, id: i64, split: SplitId) -> Option<RuleDecision> {
+    let sql = "SELECT personal_revision>0 FROM split_memberships WHERE thread_id=?1
+        AND split_id=?2";
+    let said_in = conn.query_row(sql, params![id, split.to_string()], |row| row.get(0));
+    said_in
+        .map(|included: Option<bool>| included.map(said))
+        .unwrap()
 }
 
 /// The conversations that wait for a word of the person, and the number of all.
@@ -89,13 +112,13 @@ pub(super) fn asked(conn: &Connection) -> (Vec<i64>, u32) {
 }
 
 /// The person withdraws the approval, and Rail looks at the hints.
-fn withdraw(conn: &mut Connection) {
+pub(super) fn withdraw(conn: &mut Connection) {
     conn.execute("DELETE FROM split_hint_accounts", []).unwrap();
     assert_eq!(steps(conn), 1);
 }
 
 /// The person agrees again, and the same hint passes a new test.
-fn agree_again(conn: &mut Connection, split: SplitId) {
+pub(super) fn agree_again(conn: &mut Connection, split: SplitId) {
     allow(conn, 1);
     put_in_use(conn, split, HintForm::Soft);
     steps(conn);
@@ -186,6 +209,42 @@ fn an_open_question_starts_no_doubt() {
     assert_eq!(asked(&conn), (vec![], 0));
 }
 
+/// The person said the opposite in the meantime, and Rail did not look at this mail again yet. The
+/// older lesson still stands at the mail, but it does not hold, so the question is open.
+#[test]
+fn a_lesson_that_does_not_hold_any_more_starts_no_doubt() {
+    let (mut conn, snapshot, split) = disagreement(true);
+    let id = conversation(split, false);
+    alert_from(&mut conn, id, NEWS, NOW);
+    alert_from(&mut conn, 21, STAFF, NOW);
+    let opposite = (21, split);
+    teach_at(&mut conn, &snapshot, opposite, RuleDecision::Exclude, NOW);
+    assert_eq!(filed(&conn, id, split), Some(RuleDecision::Include));
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Hint);
+    assert!(reply(&mut conn, &claimed, 0.5, Some(0.05)));
+    let expected = ("hint".to_owned(), Some(0.5), Some(0.05), true);
+    assert_eq!(stored(&conn, id, split), Some(expected));
+    assert_eq!(doubt(&conn, id), None);
+}
+
+/// Lessons file the mail into two splits, and Jev questions only one of them.
+#[test]
+fn a_doubt_about_one_split_leaves_the_lesson_of_another_one() {
+    let mut store = disagreement(true);
+    let other = store.1.definitions[1].id;
+    for id in [11, 12] {
+        teach(&mut store.0, &store.1, id, other);
+    }
+    check(&mut store, 20, NEWS, 0.5, Some(0.05));
+    let (mut conn, _, split) = store;
+    for is_new in [true, false] {
+        assert_eq!(verdict(&conn, 20, split), (Model, Uncertain), "{is_new}");
+        assert_eq!(verdict(&conn, 20, other), (Personal, Included), "{is_new}");
+        look(&mut conn, 20);
+    }
+}
+
 #[test]
 fn an_own_choice_while_the_check_is_on_its_way_starts_no_doubt() {
     let (mut conn, snapshot, split) = disagreement(true);
@@ -212,11 +271,14 @@ fn the_same_lesson_does_not_file_the_mail_again_and_a_later_one_does() {
 }
 
 /// The lessons and the doubt have the same time here. Only the number of a choice says that it
-/// came later.
+/// came later, and the last one of before has the number of the doubt.
 #[test]
 fn a_choice_in_the_second_of_the_doubt_counts_only_when_it_came_after_it() {
     let mut store = lessons_from(true, NOW);
     habit(&mut store, [13, 14], NEWS, false);
+    alert_from(&mut store.0, 15, STAFF, NOW - 100);
+    let last = (15, store.2);
+    teach_at(&mut store.0, &store.1, last, RuleDecision::Include, NOW);
     check(&mut store, 20, NEWS, 0.5, Some(0.05));
     let (mut conn, snapshot, split) = store;
     look(&mut conn, 20);
@@ -226,6 +288,46 @@ fn a_choice_in_the_second_of_the_doubt_counts_only_when_it_came_after_it() {
     teach_at(&mut conn, &snapshot, after, RuleDecision::Include, NOW);
     look(&mut conn, 20);
     assert_eq!(verdict(&conn, 20, split), (Personal, Included));
+}
+
+/// The person puts the mail of an older lesson into another split too. This says nothing new about
+/// the first one.
+#[test]
+fn a_later_choice_for_another_split_does_not_end_a_doubt() {
+    let (mut conn, snapshot, split) = doubted();
+    let other = (11, snapshot.definitions[1].id);
+    teach_at(&mut conn, &snapshot, other, RuleDecision::Include, NOW + 1);
+    look(&mut conn, 20);
+    assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
+}
+
+/// The person takes the mail of an older lesson out of the split. Until the job of the choices
+/// comes, its lesson still says the opposite.
+#[test]
+fn a_lesson_whose_choice_turned_does_not_end_a_doubt() {
+    let (mut conn, snapshot, split) = doubted();
+    file(&mut conn, &snapshot, 11, split, false);
+    let lesson = "SELECT decision FROM split_personal_examples WHERE thread_id=11";
+    assert_eq!(conn.query_row(lesson, [], |row| row.get(0)), Ok(1));
+    look(&mut conn, 20);
+    assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
+}
+
+/// Jev wants this mail in the split, against the lessons. Then older choices come back, as an Undo
+/// brings them, and they say the same as Jev.
+#[test]
+fn older_lessons_that_agree_with_jev_file_the_mail() {
+    let mut store = disagreement(false);
+    check(&mut store, 20, NEWS, 0.5, Some(0.95));
+    let (mut conn, snapshot, split) = store;
+    for id in [11, 12] {
+        let back = (id, split);
+        teach_at(&mut conn, &snapshot, back, RuleDecision::Include, NOW - 80);
+    }
+    look(&mut conn, 20);
+    assert_eq!(doubt(&conn, 20), Some((-1, true)));
+    assert_eq!(verdict(&conn, 20, split), (Personal, Included));
+    assert_eq!(asked(&conn), (vec![], 0));
 }
 
 /// The lessons turn after the doubt. A decision "not in this split" says the same as Jev, so
@@ -278,6 +380,41 @@ fn a_new_message_ends_a_doubt_also_when_no_check_follows() {
     assert_eq!(asked(&conn), (vec![], 0));
     assert!(!waits(&conn, 20));
     assert!(ask(&mut conn, &snapshot, 20).is_none());
+    // The doubt does not count any more, so the next message needs no reading.
+    add_a_word(&conn, 20);
+    touch(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+}
+
+#[test]
+fn the_queue_does_not_read_a_mail_whose_doubt_ended() {
+    let mut store = disagreement(false);
+    keep_only(&mut store.0, &mut store.1, store.2);
+    check(&mut store, 20, NEWS, 0.5, Some(0.95));
+    let mut conn = store.0;
+    withdraw(&mut conn);
+    assert_eq!(doubt(&conn, 20), Some((-1, false)));
+    add_a_word(&conn, 20);
+    touch(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+}
+
+/// The own choice decides about this mail, and the answer with the hint is no doubt.
+#[test]
+fn the_queue_does_not_read_a_mail_for_an_answer_that_is_no_doubt() {
+    let (mut conn, mut snapshot, split) = hint_in_use();
+    keep_only(&mut conn, &mut snapshot, split);
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.5, Some(0.95)));
+    file(&mut conn, &snapshot, id, split, true);
+    steps(&mut conn);
+    let expected = ("hint".to_owned(), Some(0.5), Some(0.95), true);
+    assert_eq!(stored(&conn, id, split), Some(expected));
+    add_a_word(&conn, id);
+    touch(&mut conn, id);
+    assert!(!waits(&conn, id));
 }
 
 #[test]
@@ -303,7 +440,31 @@ fn a_failure_of_the_disk_is_not_taken_for_a_mail_that_nobody_can_read() {
     let tx = conn.transaction().unwrap();
     decide_again(&tx, 20).unwrap();
     tx.execute_batch("ROLLBACK").unwrap();
-    assert!(decide_again(&tx, 20).is_err());
+    let error = decide_again(&tx, 20).unwrap_err();
+    assert_eq!(
+        (error.class(), error.code()),
+        (ErrorClass::Permanent, "storage_failed")
+    );
+}
+
+/// The step fails, so Rail does it again later. Without this, the lessons would never look at the
+/// mail again.
+#[test]
+fn a_busy_store_is_not_taken_for_a_mail_that_nobody_can_read() {
+    let (mut conn, ..) = doubted();
+    conn.create_scalar_function("busy", 0, FunctionFlags::SQLITE_UTF8, |_| {
+        let code = ffi::Error::new(ffi::SQLITE_BUSY);
+        Err::<String, _>(rusqlite::Error::SqliteFailure(code, None))
+    })
+    .unwrap();
+    let columns = "SELECT group_concat(CASE name WHEN 'subject' THEN 'busy() AS subject'
+        ELSE name END) FROM pragma_table_info('messages')";
+    let columns: String = conn.query_row(columns, [], |row| row.get(0)).unwrap();
+    let view = format!("CREATE TEMP VIEW messages AS SELECT {columns} FROM main.messages");
+    conn.execute_batch(&view).unwrap();
+    let tx = conn.transaction().unwrap();
+    let error = decide_again(&tx, 20).unwrap_err();
+    assert_eq!(error.class(), ErrorClass::Transient);
 }
 
 /// The other steps would never come when one mail stops this one.
@@ -366,14 +527,42 @@ fn a_lesson_from_after_the_doubt_stays_when_the_doubt_comes_back() {
     assert_eq!(asked(&conn), (vec![], 0));
 }
 
+/// Nobody looks at mail outside the Inbox when a doubt ends. The lesson files it later.
+#[test]
+fn a_mail_comes_back_after_the_end_of_its_doubt() {
+    let (mut conn, _, split) = doubted();
+    let folder = leave_the_inbox(&mut conn, 20);
+    withdraw(&mut conn);
+    assert_eq!(doubt(&conn, 20), Some((1, false)));
+    assert_eq!(filed(&conn, 20, split), None);
+    come_back(&mut conn, 20, folder);
+    assert_eq!(verdict(&conn, 20, split), (Personal, Included));
+    assert_eq!(asked(&conn), (vec![], 0));
+}
+
+/// The lesson filed this mail before it left the Inbox, and then the doubt came back.
+#[test]
+fn a_mail_comes_back_after_the_return_of_its_doubt() {
+    let (mut conn, _, split) = doubted();
+    withdraw(&mut conn);
+    let folder = leave_the_inbox(&mut conn, 20);
+    agree_again(&mut conn, split);
+    assert_eq!(doubt(&conn, 20), Some((1, true)));
+    assert_eq!(asked(&conn), (vec![], 0));
+    come_back(&mut conn, 20, folder);
+    assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
+    assert_eq!(asked(&conn), (vec![20], 1));
+}
+
 /// Rail cannot read the mail of this account any more. This must not stop the work for others.
 #[test]
 fn the_end_of_hosted_sorting_ends_a_doubt_without_an_error() {
-    let (mut conn, _, _) = doubted();
+    let (mut conn, _, split) = doubted();
     let sql = "DELETE FROM split_accounts WHERE account_id=1";
     assert_eq!(conn.execute(sql, []).unwrap(), 1);
     assert_eq!(steps(&mut conn), 1);
     assert_eq!(doubt(&conn, 20), Some((1, false)));
+    assert_eq!(filed(&conn, 20, split), None);
     assert_eq!(asked(&conn), (vec![], 0));
 }
 
@@ -392,136 +581,12 @@ fn an_own_choice_ends_the_waiting_and_undo_brings_it_back() {
     assert_eq!(asked(&conn), (vec![20], 1));
 }
 
-/// Jev questions one mail of each new sender. The person answers with this choice, and Rail looks
-/// at the hints.
-fn answer_doubts(store: &mut Store, answers: &[bool]) {
-    for (n, included) in (0..).zip(answers) {
-        let sender = format!("news{n}@example.test");
-        habit(store, [100 + n, 200 + n], &sender, false);
-        check(store, 300 + n, &sender, 0.5, Some(0.05));
-        assert_eq!(doubt(&store.0, 300 + n), Some((1, true)), "round {n}");
-        file(&mut store.0, &store.1, 300 + n, store.2, *included);
-        steps(&mut store.0);
-    }
-}
-
-/// Whether Rail asks Jev about the next mail that a lesson files, here of a new sender.
-fn checks_the_next(store: &mut Store) -> bool {
-    habit(store, [13, 14], NEWS, false);
-    let (conn, snapshot, split) = store;
-    alert_from(conn, 20, NEWS, NOW);
-    assert_eq!(source(conn, 20, *split), Personal);
-    let claimed = ask(conn, snapshot, 20);
-    claimed.is_some_and(|claimed| claimed.lease.hints.contains_key(split))
-}
-
-#[test]
-fn three_answers_against_jev_end_the_checks() {
-    let mut store = lessons_from(true, NOW - 90);
-    answer_doubts(&mut store, &[true, true, true]);
-    assert!(!checks_the_next(&mut store));
-}
-
-#[test]
-fn checks_go_on_while_doubts_help() {
-    for answers in [
-        &[true, true][..],
-        &[false, false, false, true, true, true][..],
-    ] {
-        let mut store = lessons_from(true, NOW - 90);
-        answer_doubts(&mut store, answers);
-        assert!(checks_the_next(&mut store), "{answers:?}");
-    }
-}
-
-/// The same for lessons that keep mail out: here the answer "not in this split" is against Jev.
-#[test]
-fn answers_against_jev_about_an_out_lesson_end_the_checks_too() {
-    for (included, expected) in [(false, false), (true, true)] {
-        let mut store = lessons_from(false, NOW - 90);
-        for n in 0..3 {
-            let sender = format!("news{n}@example.test");
-            habit(&mut store, [100 + n, 200 + n], &sender, true);
-            check(&mut store, 300 + n, &sender, 0.5, Some(0.95));
-            file(&mut store.0, &store.1, 300 + n, store.2, included);
-        }
-        assert_eq!(checks_the_next(&mut store), expected, "{included}");
-    }
-}
-
-#[test]
-fn a_check_on_its_way_starts_no_doubt_after_the_third_answer() {
-    let mut store = lessons_from(true, NOW - 90);
-    answer_doubts(&mut store, &[true, true]);
-    // Jev questions a third mail, and a fourth question is on its way when the person answers.
-    habit(&mut store, [13, 14], NEWS, false);
-    check(&mut store, 20, NEWS, 0.5, Some(0.05));
-    let other = "letters@example.test";
-    habit(&mut store, [15, 16], other, false);
-    let (mut conn, snapshot, split) = store;
-    alert_from(&mut conn, 21, other, NOW);
-    let claimed = ask(&mut conn, &snapshot, 21).unwrap();
-    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
-    file(&mut conn, &snapshot, 20, split, true);
-    assert!(reply(&mut conn, &claimed, 0.5, Some(0.05)));
-    assert_eq!(doubt(&conn, 21), None);
-    assert_eq!(source(&conn, 21, split), Personal);
-    assert!(!waits(&conn, 21));
-}
-
-#[test]
-fn a_new_test_starts_the_count_again() {
-    let mut store = lessons_from(true, NOW - 90);
-    answer_doubts(&mut store, &[true, true, true]);
-    let later = "UPDATE split_hint_uses SET decided_at=?1 WHERE state='in_use'";
-    assert_eq!(store.0.execute(later, [NOW + 1]).unwrap(), 1);
-    habit(&mut store, [13, 14], NEWS, false);
-    let (mut conn, snapshot, split) = store;
-    // The next mail comes after the new start.
-    alert_from(&mut conn, 20, NEWS, NOW + 2);
-    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
-    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
-    assert!(reply(&mut conn, &claimed, 0.5, Some(0.05)));
-    assert_eq!(doubt(&conn, 20), Some((1, true)));
-}
-
-#[test]
-fn the_waiting_list_has_the_newest_mail_first_and_counts_all() {
-    let mut store = doubted();
-    for id in [21, 22] {
-        check(&mut store, id, NEWS, 0.5, Some(0.05));
-    }
-    let conn = &store.0;
-    conn.execute("UPDATE threads SET last_date=?1 WHERE id=21", [NOW + 5])
-        .unwrap();
-    assert_eq!(asked(conn), (vec![21, 22], 3));
-    assert_eq!(waiting(conn, &[2]).unwrap().total, 0, "another account");
-    assert_eq!(waiting(conn, &[]).unwrap().total, 0, "no account");
-}
-
-#[test]
-fn mail_that_the_person_does_not_see_in_the_inbox_does_not_wait() {
-    let archived = &["DELETE FROM message_folders WHERE message_id=20"][..];
-    let snoozed = &[
-        "INSERT INTO outbox(id,account_id,kind,payload,client_token)
-         VALUES(1,1,'move','{}','snooze')",
-        "INSERT INTO snoozes(account_id,thread_remote,until,archive_row,created_at)
-         SELECT account_id,remote_id,1800000000,1,1 FROM threads WHERE id=20",
-    ][..];
-    let switched_off = &["UPDATE split_definitions SET enabled=0"][..];
-    for hidden in [archived, snoozed, switched_off] {
-        let (conn, _, _) = doubted();
-        for change in hidden {
-            assert!(conn.execute(change, []).unwrap() > 0, "{change}");
-        }
-        assert_eq!(asked(&conn), (vec![], 0), "{hidden:?}");
-    }
-}
-
 /// An older Rail made this store, and no doubt can stand in it.
 #[test]
 fn without_the_tables_lessons_file_as_before() {
-    let (mut conn, _, split) = disagreement(true);
+    let (mut conn, mut snapshot, split) = disagreement(true);
+    // No question of another split is open, so the queue asks about the doubts.
+    keep_only(&mut conn, &mut snapshot, split);
     conn.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE split_hint_answers;")
         .unwrap();
     alert_from(&mut conn, 20, NEWS, NOW);

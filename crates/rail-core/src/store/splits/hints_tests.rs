@@ -14,6 +14,8 @@ use crate::ops::splits::{
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 use crate::splits::*;
 
+#[path = "hints_tests/answered_doubts.rs"]
+mod answered_doubts;
 #[path = "hints_tests/bounds.rs"]
 mod bounds;
 #[path = "hints_tests/checks.rs"]
@@ -38,6 +40,10 @@ mod plan;
 mod queue;
 #[path = "hints_tests/settle.rs"]
 mod settle;
+#[path = "hints_tests/settled_doubts.rs"]
+mod settled_doubts;
+#[path = "hints_tests/waiting.rs"]
+mod waiting;
 #[path = "hints_tests/withdrawn.rs"]
 mod withdrawn;
 
@@ -102,6 +108,21 @@ fn look(conn: &mut Connection, id: i64) {
 fn touch(conn: &mut Connection, id: i64) {
     mark_fetched_thread_bodies(conn, id);
     write(conn, |tx| mark_dirty(tx, &[id], DirtyReason::Semantic));
+}
+
+/// The sync takes this mail out of the Inbox. Returns the folder where it was.
+pub(super) fn leave_the_inbox(conn: &mut Connection, id: i64) -> i64 {
+    let gone = "DELETE FROM message_folders WHERE message_id=?1 RETURNING folder_id";
+    let folder = conn.query_row(gone, [id], |row| row.get(0)).unwrap();
+    write(conn, |tx| mark_dirty(tx, &[id], DirtyReason::Eligibility));
+    folder
+}
+
+/// The sync finds this mail in the Inbox again.
+pub(super) fn come_back(conn: &mut Connection, id: i64, folder: i64) {
+    let back = "INSERT INTO message_folders(message_id,folder_id) VALUES(?1,?2)";
+    conn.execute(back, [id, folder]).unwrap();
+    write(conn, |tx| mark_dirty(tx, &[id], DirtyReason::Eligibility));
 }
 
 /// The worker reads this conversation for the queue.
@@ -308,7 +329,7 @@ fn teach_as(
     teach_at(conn, snapshot, (id, split), decision, NOW - 90);
 }
 
-fn teach_at(
+pub(super) fn teach_at(
     conn: &mut Connection,
     snapshot: &SplitSnapshot,
     (id, split): (i64, SplitId),

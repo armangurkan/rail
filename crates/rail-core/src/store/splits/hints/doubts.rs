@@ -24,12 +24,16 @@ use crate::store::splits::{reward, view};
 /// as they are wrong.
 const WRONG_DOUBTS: i64 = 3;
 
+/// Most mail leaves the Inbox without an answer, and its doubt stays in the store. So the number of
+/// doubts grows for years, and Rail looks only at the newest ones.
+const NEWEST: i64 = 200;
+
 /// A window that shows one waiting conversation can name another one.
 const NAMED: i64 = 2;
 
 /// Whether the doubts of Jev help in this split. When the person says too often that the lesson was
 /// right, they only disturb, and Rail asks no more checks there. The next test of the hint starts
-/// the count again. Doubts that ended count too.
+/// the count again. Doubts that ended count too, and of all doubts the newest ones.
 pub(in crate::store::splits) fn help(
     conn: &Connection,
     account: i64,
@@ -37,24 +41,23 @@ pub(in crate::store::splits) fn help(
 ) -> StoreResult<bool> {
     let (wrong, right): (i64, i64) = conn
         .prepare_cached(&help_sql())?
-        .query_row(params![account, split], |row| {
+        .query_row(params![account, split, NEWEST], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     Ok(wrong < WRONG_DOUBTS || wrong <= right)
 }
 
-/// From the doubts to their choices, because a split can have a lot of choices and no doubt. The
-/// index of the doubts starts with `in_use`, so both values stand here.
+/// From the doubts to their choices, because a split can have a lot of choices and no doubt.
 pub(in crate::store::splits) fn help_sql() -> String {
     format!(
         "SELECT count(*) FILTER (WHERE (r.decision='include')=(h.doubted>0)),
             count(*) FILTER (WHERE (r.decision='include')<>(h.doubted>0))
-         FROM split_hint_uses u
-         CROSS JOIN split_hint_answers h ON h.account_id=u.account_id AND h.split_id=u.split_id
-            AND h.doubted IS NOT NULL AND h.in_use IN (0,1) AND h.answered_at>=u.decided_at
-         CROSS JOIN split_rules r ON r.thread_id=h.thread_id AND r.split_id=h.split_id
-            AND r.account_id=h.account_id AND {OWN}
-         WHERE u.account_id=?1 AND u.split_id=?2"
+         FROM (SELECT thread_id,split_id,doubted FROM split_hint_answers
+               WHERE account_id=?1 AND split_id=?2 AND doubted IS NOT NULL
+                 AND answered_at>=(SELECT decided_at FROM split_hint_uses
+                                   WHERE account_id=?1 AND split_id=?2)
+               ORDER BY answered_at DESC LIMIT ?3) h
+         CROSS JOIN split_rules r ON r.thread_id=h.thread_id AND r.split_id=h.split_id AND {OWN}"
     )
 }
 
@@ -161,14 +164,13 @@ fn readable(tx: &Transaction<'_>, thread: &ThreadRef) -> StoreResult<Option<Prep
     }
 }
 
-/// Whether the person filed this conversation in this way after a doubt started.
+/// Whether the person filed this conversation in this way after a doubt started. A choice for a
+/// sender or a domain names no conversation.
 pub(in crate::store::splits) const CHOICE_AFTER: &str = "SELECT 1 FROM split_rules
-     WHERE thread_id=?1 AND account_id=?2 AND split_id=?3 AND scope='conversation'
-       AND decision=?4 AND revision>?5 AND updated_at>=?6";
+     WHERE thread_id=?1 AND split_id=?2 AND decision=?3 AND revision>?4 AND updated_at>=?5";
 
 /// A doubt about mail that a lesson would file into a split.
 pub(in crate::store::splits) struct Doubt<'a> {
-    account: i64,
     split: &'a str,
     /// The number of the newest choice when the doubt started.
     revision: i64,
@@ -180,7 +182,7 @@ impl Doubt<'_> {
     /// number of the choice does not say it alone: an Undo writes an older choice again, with a new
     /// number and with its old time. The lesson does not say it at all: Rail writes the lesson of
     /// an old choice again too.
-    pub(in crate::store::splits) fn is_before_choice(
+    pub(in crate::store::splits) fn has_later_choice(
         &self,
         conn: &Connection,
         thread_id: i64,
@@ -188,7 +190,6 @@ impl Doubt<'_> {
     ) -> StoreResult<bool> {
         Ok(conn.prepare_cached(CHOICE_AFTER)?.exists(params![
             thread_id,
-            self.account,
             self.split,
             decision_word(Some(choice)),
             self.revision,
@@ -200,7 +201,7 @@ impl Doubt<'_> {
 /// The doubt that stands for the present text and question.
 fn standing<'a>(
     conn: &Connection,
-    thread: &ThreadRef,
+    thread_id: i64,
     split: &'a str,
 ) -> StoreResult<Option<Doubt<'a>>> {
     if !installed(conn)? {
@@ -214,14 +215,13 @@ fn standing<'a>(
     )?;
     let doubt = |row: &rusqlite::Row<'_>| {
         Ok(Doubt {
-            account: thread.account_id,
             split,
             revision: row.get(0)?,
             at: row.get(1)?,
         })
     };
     Ok(statement
-        .query_row(params![thread.thread_id, split], doubt)
+        .query_row(params![thread_id, split], doubt)
         .optional()?)
 }
 
@@ -239,10 +239,10 @@ pub(in crate::store::splits) fn respecting_doubt(
     if !matches!(found, Some((RuleDecision::Include, _))) {
         return Ok(found);
     }
-    let Some(doubt) = standing(conn, thread, split)? else {
+    let Some(doubt) = standing(conn, thread.thread_id, split)? else {
         return Ok(found);
     };
-    Ok(decide(Some(&doubt))?.filter(|(choice, _)| *choice == RuleDecision::Include))
+    decide(Some(&doubt))
 }
 
 /// Whether Jev questioned this vote after the worker computed it. The worker computes votes without
@@ -257,7 +257,7 @@ pub(in crate::store::splits) fn questions_vote(
     if vote != RuleDecision::Include {
         return Ok(false);
     }
-    let Some(doubt) = standing(conn, thread, split)? else {
+    let Some(doubt) = standing(conn, thread.thread_id, split)? else {
         return Ok(false);
     };
     let about: Option<i64> = conn
@@ -265,7 +265,7 @@ pub(in crate::store::splits) fn questions_vote(
         .query_row([answer], |row| row.get(0))
         .optional()?;
     Ok(match about {
-        Some(other) => !doubt.is_before_choice(conn, other, vote)?,
+        Some(other) => !doubt.has_later_choice(conn, other, vote)?,
         None => true,
     })
 }
@@ -286,14 +286,14 @@ pub(in crate::store::splits) fn unread(conn: &Connection, thread_id: i64) -> Sto
 }
 
 /// The conversations in the Inbox about which Jev and a lesson disagree, and about which the person
-/// has not decided yet, newest mail first.
+/// has not decided yet, newest mail first. Each one counts once, however many splits it is about.
 pub(crate) fn waiting(conn: &Connection, accounts: &[i64]) -> StoreResult<WaitingMail> {
     let mut mail = WaitingMail::default();
     if !installed(conn)? {
         return Ok(mail);
     }
     let mut statement = conn.prepare_cached(&waiting_sql())?;
-    let mut rows = statement.query(params![serde_json::to_string(accounts)?, NAMED])?;
+    let mut rows = statement.query(params![serde_json::to_string(accounts)?, NAMED, NEWEST])?;
     while let Some(row) = rows.next()? {
         let split: String = row.get(1)?;
         mail.total = row.get(3)?;
@@ -306,20 +306,28 @@ pub(crate) fn waiting(conn: &Connection, accounts: &[i64]) -> StoreResult<Waitin
     Ok(mail)
 }
 
+/// From the newest doubts to their mail. A doubt waits while its lesson would still decide: a doubt
+/// that holds the mail in the Inbox released its lesson, and any other lesson came later. The
+/// lesson that keeps the mail out of the split stays at the mail.
 pub(in crate::store::splits) fn waiting_sql() -> String {
     let inbox = view::inbox_eligible_sql();
     format!(
-        "SELECT h.thread_id,h.split_id,t.subject,count(*) OVER ()
-         FROM split_hint_answers h
-         JOIN split_thread_state s ON s.thread_id=h.thread_id AND s.input_hash=h.input_hash
-         JOIN split_definitions d
+        "SELECT h.thread_id,min(h.split_id),t.subject,count(*) OVER ()
+         FROM json_each(?1) a
+         CROSS JOIN split_hint_answers h ON h.account_id=a.value AND h.doubted IS NOT NULL
+            AND h.in_use=1 AND h.answered_at>=(SELECT min(answered_at) FROM (
+                SELECT answered_at FROM split_hint_answers
+                WHERE account_id=a.value AND doubted IS NOT NULL AND in_use=1
+                ORDER BY answered_at DESC LIMIT ?3))
+         CROSS JOIN split_thread_state s ON s.thread_id=h.thread_id AND s.input_hash=h.input_hash
+         CROSS JOIN split_definitions d
             ON d.id=h.split_id AND d.question_hash=h.question_hash AND d.enabled=1
-         JOIN split_memberships m
+         CROSS JOIN split_memberships m
             ON m.thread_id=h.thread_id AND m.split_id=h.split_id AND m.source IN ('none','model')
-         JOIN threads t ON t.id=h.thread_id
-         WHERE h.doubted IS NOT NULL AND h.in_use=1
-           AND h.account_id IN (SELECT value FROM json_each(?1))
-           AND (h.doubted<0 OR m.personal_revision IS NULL) AND {inbox}
+         CROSS JOIN threads t ON t.id=h.thread_id
+         WHERE (h.doubted>0 AND m.personal_revision IS NULL
+                OR h.doubted<0 AND m.personal_revision<0) AND {inbox}
+         GROUP BY h.thread_id
          ORDER BY t.last_date DESC,t.id DESC LIMIT ?2"
     )
 }

@@ -86,7 +86,7 @@ fn events(
     while let Some(row) = rows.next()? {
         let decision = personal::decision(row.get(2)?)?;
         if let Some(doubt) = doubt
-            && !doubt.is_before_choice(conn, row.get(5)?, decision)?
+            && !doubt.has_later_choice(conn, row.get(5)?, decision)?
         {
             continue;
         }

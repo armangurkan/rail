@@ -6,7 +6,7 @@ use std::ops::Range;
 use rusqlite::StatementStatus;
 
 use super::super::hints::doubts::{
-    CHOICE_AFTER, UNREAD, decide_again, help, help_sql, unread, waiting_sql,
+    CHOICE_AFTER, UNREAD, decide_again, help, help_sql, unread, waiting, waiting_sql,
 };
 use super::super::hints::settle::READS_ANSWERS;
 use super::doubts::{asked, doubted};
@@ -111,29 +111,52 @@ fn a_look_costs_the_same_with_four_times_as_many_answers() {
     assert_eq!(cost(&all.conn, &READS_ANSWERS), few);
 }
 
-/// Jev questioned a lot of mail with an earlier hint. These doubts have no effect now.
+/// Jev questioned a lot of mail. These doubts have no effect after an earlier hint and for a sender
+/// without a habit, and the others stand.
 #[test]
 fn a_look_costs_the_same_with_four_times_as_many_doubts() {
-    let mut all = corrected_on_both_sides();
-    let answers = Answers {
-        split: all.split,
-        sender: SHOP,
-        arm: "check",
-        decides: false,
-        at: NOW,
-    };
-    let earlier = "UPDATE split_hint_answers SET doubted=1,hinted=0.05,form=2
-        WHERE arm='check' AND doubted IS NULL";
-    answers.store(&mut all.conn, 10_000..10_300);
-    assert_eq!(all.conn.execute(earlier, []).unwrap(), 300);
-    let few = cost(&all.conn, &READS_ANSWERS);
-    answers.store(&mut all.conn, 10_300..11_200);
-    assert_eq!(all.conn.execute(earlier, []).unwrap(), 900);
-    assert_eq!(cost(&all.conn, &READS_ANSWERS), few);
+    for (sender, kind) in [
+        (SHOP, "form=2"),
+        ("letters@example.test", "in_use=0"),
+        (SHOP, "in_use=1"),
+    ] {
+        let mut all = corrected_on_both_sides();
+        let answers = Answers {
+            split: all.split,
+            sender,
+            arm: "check",
+            decides: false,
+            at: NOW,
+        };
+        let doubts = format!(
+            "UPDATE split_hint_answers SET doubted=1,hinted=0.05,{kind}
+             WHERE arm='check' AND doubted IS NULL"
+        );
+        answers.store(&mut all.conn, 10_000..10_300);
+        assert_eq!(all.conn.execute(&doubts, []).unwrap(), 300);
+        let few = cost(&all.conn, &READS_ANSWERS);
+        answers.store(&mut all.conn, 10_300..11_200);
+        assert_eq!(all.conn.execute(&doubts, []).unwrap(), 900);
+        assert_eq!(cost(&all.conn, &READS_ANSWERS), few, "{sender} {kind}");
+    }
 }
 
 /// The hint decides about a lot of mail. Jev also checks a lot of mail and questions little of it,
 /// and most of these doubts end later.
+/// The plan names each column that makes a habit, so a step reads no doubt of another one.
+#[test]
+fn a_step_finds_the_doubts_of_one_habit_by_an_index() {
+    let (conn, ..) = hint_in_use();
+    let [_, _, _, doubts, ..] = READS_ANSWERS;
+    let explained = format!("EXPLAIN QUERY PLAN {doubts}");
+    let mut statement = conn.prepare(&explained).unwrap();
+    let mut rows = statement.raw_query();
+    let plan: String = rows.next().unwrap().unwrap().get(3).unwrap();
+    let columns = "split_hint_answers_doubted (in_use=? AND account_id=? AND split_id=? \
+        AND sender=? AND direction=? AND form=? AND question_hash=?)";
+    assert!(plan.ends_with(columns), "{plan}");
+}
+
 #[test]
 fn the_waiting_mail_costs_the_same_with_four_times_as_many_answers() {
     let (mut conn, _, split) = doubted();
@@ -168,6 +191,106 @@ fn the_waiting_mail_costs_the_same_with_four_times_as_many_answers() {
     assert_eq!(cost(&conn)[0], few[0]);
 }
 
+/// Jev questioned a lot of other mail in the same way as alert 20, and this mail left the Inbox
+/// without an answer. `at` is the time of its doubts, as SQL.
+fn question_old_mail(conn: &Connection, numbers: Range<i64>, at: &str) {
+    let count = usize::try_from(numbers.end - numbers.start).unwrap();
+    let insert = |copy: &str| {
+        let sql = format!(
+            "WITH RECURSIVE old(id) AS (SELECT ?1 UNION ALL SELECT id+1 FROM old WHERE id+1<?2)
+             INSERT INTO {copy}"
+        );
+        conn.execute(&sql, [numbers.start, numbers.end]).unwrap()
+    };
+    insert("threads(id,account_id,remote_id) SELECT id,1,'many' || id FROM old");
+    insert(
+        "split_thread_state(thread_id,incarnation,prepared_revision,input_hash)
+         SELECT id,'many' || id,1,input_hash FROM old,split_thread_state WHERE thread_id=20",
+    );
+    insert(
+        "split_memberships(thread_id,split_id,definition_hash,input_hash,kind,source,removal_safe)
+         SELECT id,split_id,definition_hash,input_hash,kind,source,removal_safe
+         FROM old,split_memberships WHERE thread_id=20",
+    );
+    let stored = insert(&format!(
+        "split_hint_answers(thread_id,split_id,account_id,sender,direction,arm,form,input_hash,
+                            question_hash,plain,hinted,in_use,doubted,answered_at)
+         SELECT id,split_id,account_id,sender,direction,arm,form,input_hash,
+                question_hash,plain,hinted,in_use,doubted,{at}
+         FROM old,split_hint_answers WHERE thread_id=20"
+    ));
+    assert_eq!(stored, count);
+}
+
+/// Jev questioned mail 9,999 at the same time as alert 20, and each next one a second earlier.
+const EARLIER: &str = "answered_at-(id-9999)";
+
+/// Most mail leaves the Inbox without an answer, and its doubt stays in the store for years.
+#[test]
+fn the_waiting_mail_costs_the_same_with_four_times_as_many_doubts() {
+    let (conn, ..) = doubted();
+    let list = waiting_sql();
+    let cost = || {
+        steps_during(&conn, &[&list], || {
+            assert_eq!(asked(&conn), (vec![20], 1));
+        })
+    };
+    question_old_mail(&conn, 10_000..10_300, EARLIER);
+    let few = cost();
+    question_old_mail(&conn, 10_300..11_200, EARLIER);
+    assert_eq!(cost(), few);
+}
+
+/// Rail looks at the two hundred newest doubts of each account. Mail behind them stays in the
+/// Inbox, but the list does not name it.
+#[test]
+fn the_waiting_list_ends_after_two_hundred_newer_doubts_of_the_account() {
+    let (conn, ..) = doubted();
+    question_old_mail(&conn, 10_000..10_199, "answered_at+1");
+    assert_eq!(asked(&conn), (vec![20], 1));
+    question_old_mail(&conn, 10_199..10_200, "answered_at+1");
+    assert_eq!(asked(&conn), (vec![], 0));
+    let other = "UPDATE split_hint_answers SET account_id=2 WHERE thread_id=10199";
+    assert_eq!(conn.execute(other, []).unwrap(), 1);
+    assert_eq!(waiting(&conn, &[1, 2]).unwrap().total, 1);
+}
+
+/// The person answered a lot of doubts since the hint passed its test.
+#[test]
+fn the_use_of_doubts_costs_the_same_with_four_times_as_many_answers() {
+    let (mut conn, _, split) = doubted();
+    let useful = help_sql();
+    let cost = |conn: &Connection| {
+        steps_during(conn, &[&useful], || {
+            assert!(!help(conn, 1, &split.to_string()).unwrap());
+        })
+    };
+    let answer = |conn: &mut Connection, numbers: Range<i64>| {
+        question_old_mail(conn, numbers.clone(), "answered_at");
+        choose_many(conn, split, numbers);
+    };
+    answer(&mut conn, 10_000..10_300);
+    let few = cost(&conn);
+    answer(&mut conn, 10_300..11_200);
+    assert_eq!(cost(&conn), few);
+}
+
+/// Three answers were against Jev. They count as long as they are among the two hundred newest
+/// doubts of the split.
+#[test]
+fn answers_about_the_two_hundred_newest_doubts_say_whether_checks_help() {
+    let (mut conn, _, split) = doubted();
+    let helps = |conn: &Connection| help(conn, 1, &split.to_string()).unwrap();
+    question_old_mail(&conn, 10_000..10_003, EARLIER);
+    choose_many(&mut conn, split, 10_000..10_003);
+    assert!(!helps(&conn));
+    // Alert 20 is newer too.
+    question_old_mail(&conn, 10_003..10_199, "answered_at");
+    assert!(!helps(&conn));
+    question_old_mail(&conn, 10_199..10_200, "answered_at");
+    assert!(helps(&conn));
+}
+
 /// The person files a lot of other mail into the split, and Jev questions none of it.
 #[test]
 fn a_doubt_costs_the_same_with_four_times_as_many_choices() {
@@ -186,11 +309,12 @@ fn a_doubt_costs_the_same_with_four_times_as_many_choices() {
     assert_eq!(cost(&conn), few);
 }
 
-/// Choices of the person about other mail, one for each number.
+/// Choices of the person about other mail, one for each number. Some of it can be in the store.
 fn choose_many(conn: &mut Connection, split: SplitId, numbers: Range<i64>) {
     let tx = conn.transaction().unwrap();
     for number in numbers {
-        let thread = "INSERT INTO threads(id,account_id,remote_id) VALUES (?1,1,'many' || ?1)";
+        let thread = "INSERT OR IGNORE INTO threads(id,account_id,remote_id)
+            VALUES (?1,1,'many' || ?1)";
         tx.execute(thread, [number]).unwrap();
         let choice = "INSERT INTO split_rules
                 (id,account_id,split_id,scope,subject,thread_id,decision,revision,updated_at)

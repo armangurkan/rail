@@ -657,7 +657,7 @@ fn lessons_about_other_mail(
     while let Some(record) = records.next()? {
         let decision = decision(record.get(0)?)?;
         if let Some(doubt) = doubt
-            && !doubt.is_before_choice(conn, record.get(4)?, decision)?
+            && !doubt.has_later_choice(conn, record.get(4)?, decision)?
         {
             continue;
         }
