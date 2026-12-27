@@ -303,6 +303,41 @@ async fn a_running_test_leaves_a_slot_for_new_mail() {
 }
 
 /// Each answer ends inside the look that asked for it, and no other wake comes.
+/// New mail comes into the conversation that is being tested. Its job belongs to the mail then, so
+/// only the worker knows that the request of the test is still open.
+#[tokio::test]
+async fn new_mail_in_the_tested_conversation_starts_no_second_test() {
+    let (mut fixture, split) = filed(&[1, 3]).await;
+    start_test(&fixture, split, &[(1, 0), (3, 0)]);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(is_test(&test, split));
+    another_message(&fixture, 1).await;
+    fixture.no_call().await;
+    assert!(test.complete());
+    let mail = fixture.call().await;
+    assert!(mail.request.hinted.is_empty(), "the new mail goes first");
+    let next = fixture.call().await;
+    assert!(is_test(&next, split));
+    assert_ne!(fixture.read(|conn| row(conn, 1)).0, "answered");
+    fixture.shutdown().await;
+}
+
+/// The conversation comes back to the Inbox with another text.
+async fn another_message(fixture: &Fixture, id: i64) {
+    let sql = connection(fixture);
+    let back = "UPDATE messages SET body_text='Something else happened' WHERE id=?1";
+    sql.execute(back, [id]).unwrap();
+    let inbox = "INSERT INTO message_folders(message_id,folder_id) VALUES(?1,1)";
+    sql.execute(inbox, [id]).unwrap();
+    crate::store::mark_split_fixture_bodies(&sql).unwrap();
+    let arrived = SplitWrite::MarkDirty {
+        threads: vec![id],
+        reason: DirtyReason::Semantic,
+    };
+    fixture.writer.split_at(arrived, NOW).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_test_goes_on_when_jev_answers_at_once() {
     let (fixture, split) = filed(&[1, 3, 5, 7]).await;

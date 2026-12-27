@@ -77,13 +77,12 @@ fn in_use(conn: &Connection, account: i64, split: &str) -> StoreResult<Option<Hi
     }))
 }
 
-/// Fewer than half of the requests of the day are used, or the day has no limit. New mail keeps the
-/// other half.
+/// One more request leaves new mail at least half of the daily limit, or the day has no limit.
 pub(super) fn budget_has_room(conn: &Connection, now: i64) -> StoreResult<bool> {
     let limit = runtime(conn)?.daily_request_limit;
     if limit == UNLIMITED_DAILY_REQUESTS {
         return Ok(true);
     }
     let started = requests_started(conn, &effective_day(conn, now)?)?;
-    Ok(u64::from(started) * 2 < u64::from(limit))
+    Ok((u64::from(started) + 1) * 2 <= u64::from(limit))
 }

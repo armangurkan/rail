@@ -334,8 +334,21 @@ fn a_test_waits_during_an_outage_and_a_rate_limit() {
     assert_eq!(due(&conn, NOW + 2), Some(21));
 }
 
+/// New mail keeps the larger half of an odd limit.
 #[test]
-fn a_test_uses_less_than_half_of_the_daily_limit() {
+fn a_test_leaves_new_mail_at_least_half_of_the_daily_limit() {
+    let (conn, ..) = running_test(&[20]);
+    for (limit, for_tests) in [(1, 0), (2, 1), (3, 1), (4, 2), (5, 2)] {
+        for started in 0..=limit {
+            start_of_the_day(&conn, limit, started);
+            let expected = (started < for_tests).then_some(20);
+            assert_eq!(due(&conn, NOW), expected, "{started} of {limit}");
+        }
+    }
+}
+
+#[test]
+fn a_test_uses_at_most_half_of_the_daily_limit() {
     let (mut conn, ..) = running_test(&[20, 21]);
     conn.execute("UPDATE split_runtime SET daily_request_limit=2", [])
         .unwrap();

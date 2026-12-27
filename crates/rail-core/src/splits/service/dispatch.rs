@@ -43,7 +43,7 @@ impl Actor {
             .await?;
             let Some(thread) = candidates
                 .into_iter()
-                .find(|thread| !self.active.contains(&thread.thread_id))
+                .find(|thread| !self.active.contains_key(&thread.thread_id))
             else {
                 without_mail += 1;
                 continue;
@@ -230,7 +230,8 @@ impl Actor {
         };
         let evaluator = self.evaluator.clone();
         let gate = self.epoch.clone();
-        self.active.insert(claim.lease.thread.thread_id);
+        self.active
+            .insert(claim.lease.thread.thread_id, claim.lease.purpose);
         let attempt = async move {
             let result = if gate.current() == epoch {
                 answer_or_stop(evaluator.evaluate(&claim.request, &key), stop).await

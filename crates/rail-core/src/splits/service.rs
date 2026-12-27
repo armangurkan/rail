@@ -4,13 +4,13 @@
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::jev::JevError;
-use super::{ClaimedEvaluation, SplitSnapshot, ValidatedBatch};
+use super::{ClaimedEvaluation, LeasePurpose, SplitSnapshot, ValidatedBatch};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::{SplitLearnedNotice, SplitPauseReason, SplitServiceStatus};
@@ -212,7 +212,7 @@ struct Actor {
     attempts: FuturesUnordered<BoxFuture<'static, AttemptResult>>,
     /// Answers that were ready when the gate closed.
     ready: Vec<AttemptResult>,
-    active: HashSet<i64>,
+    active: HashMap<i64, LeasePurpose>,
     account_cursor: usize,
     next_wake: Option<i64>,
     undo_wake: Option<i64>,
@@ -263,7 +263,7 @@ impl Actor {
             deferred: Vec::new(),
             attempts: FuturesUnordered::new(),
             ready: Vec::new(),
-            active: HashSet::new(),
+            active: HashMap::new(),
             account_cursor: 0,
             next_wake: None,
             undo_wake: None,

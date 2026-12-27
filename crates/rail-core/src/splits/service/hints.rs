@@ -9,7 +9,7 @@ use super::Actor;
 use super::support::{obsolete, read, unexpected};
 use crate::error::ErrorClass;
 use crate::ops::OpError;
-use crate::splits::{PreparedInput, SplitViewRevision, ThreadRef, canonical_input};
+use crate::splits::{LeasePurpose, PreparedInput, SplitViewRevision, ThreadRef, canonical_input};
 use crate::store::splits::{self as repository, DispatchStatus, SplitWrite, SplitWriteOutcome};
 
 /// How many small steps one look does. New mail waits until they are done.
@@ -75,7 +75,10 @@ impl Actor {
     /// waits, and one request at a time runs for all tests, so tests never take all places from
     /// new mail.
     pub(super) async fn start_hint_test(&mut self, accounts: &[i64], state: &DispatchStatus) {
-        if self.hints.failed == self.hints.seen {
+        // The store knows an open request by the job of its conversation. New mail in this
+        // conversation takes the job over, so the worker looks at its own requests too.
+        let is_test = |purpose: &LeasePurpose| *purpose == LeasePurpose::HintTest;
+        if self.active.values().any(is_test) || self.hints.failed == self.hints.seen {
             return;
         }
         if let Err(error) = self.ask_for_a_test(accounts, &state.utc_day).await {
@@ -97,7 +100,7 @@ impl Actor {
             }
             // The rows of the last conversation ended, and more can wait than one look reads.
             self.cycle_requested |= last.is_some();
-            let Some(thread) = next.filter(|thread| !self.active.contains(&thread.thread_id))
+            let Some(thread) = next.filter(|thread| !self.active.contains_key(&thread.thread_id))
             else {
                 break;
             };

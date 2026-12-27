@@ -401,3 +401,14 @@ fn decides(conn: &Connection, id: i64, split: SplitId) -> Option<f64> {
     .optional()
     .unwrap()
 }
+
+/// The person allows this number of requests on a day, and Rail sent some of them already.
+fn start_of_the_day(conn: &Connection, limit: i64, started: i64) {
+    conn.execute("UPDATE split_runtime SET daily_request_limit=?1", [limit])
+        .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO split_budget(utc_day,requests_started) VALUES(?1,?2)",
+        params![DAY, started],
+    )
+    .unwrap();
+}

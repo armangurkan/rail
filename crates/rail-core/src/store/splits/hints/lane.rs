@@ -66,7 +66,7 @@ pub(crate) fn due_test(
         if agreed.is_empty() || !may_ask(conn, now)? {
             return Ok(None);
         }
-        // One request of a test at a time: new mail always finds the other place free.
+        // One request of a test at a time, so tests never take every place from new mail.
         let next: Option<i64> = conn
             .prepare_cached(
                 "SELECT t.thread_id FROM split_hint_uses u
@@ -97,7 +97,7 @@ fn is_sorting(conn: &Connection) -> StoreResult<bool> {
     Ok(state.enabled && state.ready && status::pause(conn)?.is_none())
 }
 
-/// A test takes less than half of the daily limit. It rests while the provider does not answer, or
+/// A test takes at most half of the daily limit. It rests while the provider does not answer, or
 /// while the provider wants Rail to wait.
 fn may_ask(conn: &Connection, now: i64) -> StoreResult<bool> {
     Ok(budget_has_room(conn, now)?

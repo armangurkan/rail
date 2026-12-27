@@ -248,17 +248,6 @@ fn half_of_the_daily_limit_stops_a_check_for_good() {
     assert!(!waits(&conn, 21));
 }
 
-/// The person allows this number of requests on a day, and Rail sent some of them already.
-fn start_of_the_day(conn: &Connection, limit: i64, started: i64) {
-    conn.execute("UPDATE split_runtime SET daily_request_limit=?1", [limit])
-        .unwrap();
-    conn.execute(
-        "INSERT INTO split_budget(utc_day,requests_started) VALUES(?1,?2)",
-        params![DAY, started],
-    )
-    .unwrap();
-}
-
 #[test]
 fn an_open_question_is_asked_when_half_of_the_daily_limit_is_used() {
     let (mut conn, snapshot, split) = lesson_and_hint(2);
