@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use super::answers::PLAIN_ONE_IN;
 use super::evidence::{OWN, stands};
 use crate::splits::{HintForm, INCLUDED_ABOVE};
 use crate::store::splits::types::StoreResult;
@@ -139,9 +140,8 @@ pub(super) fn own_choices(conn: &Connection, account: i64, split: &str) -> Store
         .query_row(params![account, split], |row| row.get(0))?)
 }
 
-/// The number of the newest answers that say how often a question had the hint. The number of a
-/// conversation decides which question it gets, and not the time, so they speak for the older ones.
-const NEWEST: i64 = 1_000;
+/// Up to this number Rail counts the answers of a hint. One look reads no more of them.
+const COUNTED: i64 = 1_000;
 
 /// The answers with the hint and without it.
 struct Arms {
@@ -174,12 +174,29 @@ pub(super) const CORRECTED: &str =
            WHEN (CASE h.arm WHEN 'hint' THEN h.hinted ELSE h.plain END)>?4 THEN 'exclude'
            ELSE 'include' END";
 
-/// The newest answers to open questions.
+/// The answers to open questions, at most `?4` of them.
 pub(super) const ASKED: &str =
     "SELECT count(*) FILTER (WHERE arm='hint'),count(*) FILTER (WHERE arm='plain')
      FROM (SELECT arm FROM split_hint_answers
-           WHERE account_id=?1 AND split_id=?2 AND arm<>'check' AND answered_at>=?3
-           ORDER BY answered_at DESC LIMIT ?4)";
+           WHERE account_id=?1 AND split_id=?2 AND arm<>'check' AND answered_at>=?3 LIMIT ?4)";
+
+/// How many questions had the hint, and how many had none. After many answers this is the share
+/// that Rail chose. Their exact number would cost a longer read with each new answer, and the share
+/// among some of them goes up and down by chance: Rail would take back a good hint for that.
+fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
+    let counted = conn.prepare_cached(ASKED)?.query_row(
+        params![hint.account, hint.split, since, COUNTED],
+        Arms::read,
+    )?;
+    if counted.hinted + counted.plain < COUNTED {
+        return Ok(counted);
+    }
+    let plain = COUNTED / i64::from(PLAIN_ONE_IN);
+    Ok(Arms {
+        hinted: COUNTED - plain,
+        plain,
+    })
+}
 
 /// Whether the person corrected a larger part of the answers with the hint than of the plain ones
 /// since the hint is in use, and there are enough of both to say so.
@@ -191,9 +208,7 @@ fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> 
     if corrected.hinted < MIN_CORRECTED {
         return Ok(false);
     }
-    let asked = conn
-        .prepare_cached(ASKED)?
-        .query_row(params![hint.account, hint.split, since, NEWEST], Arms::read)?;
+    let asked = asked(conn, hint, since)?;
     Ok(asked.plain >= i64::from(MIN_PAIRS)
         && corrected.hinted * asked.plain > corrected.plain * asked.hinted)
 }

@@ -18,7 +18,7 @@ use crate::splits::{
 };
 
 /// One conversation in five gets the plain question only, so that Rail can compare both parts.
-const PLAIN_ONE_IN: u32 = 5;
+pub(super) const PLAIN_ONE_IN: u32 = 5;
 
 /// Splits into which a lesson or a trained vote filed conversation `?1`, and in which a hint is in
 /// use since before a message that somebody sent to the person. Jev was not asked yet about the

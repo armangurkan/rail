@@ -119,10 +119,10 @@ fn after_a_stop_a_look_costs_the_same_with_four_times_as_many_answers() {
     assert_eq!(cost(&conn, &READS_ANSWERS[..1]), few);
 }
 
-/// How often a question had the hint comes from the newest answers. Which conversation gets the
-/// plain question does not depend on the time, so the older answers say the same.
+/// The number of a conversation decides whether it gets the plain question. So after a thousand
+/// answers Rail knows the share, one in five, and no older answer changes it.
 #[test]
-fn the_share_of_the_plain_question_comes_from_the_newest_thousand_answers() {
+fn after_a_thousand_answers_the_share_of_the_plain_question_is_one_in_five() {
     let mut all = live::compared(4, 1);
     assert_eq!(all.choose(all.plain.clone(), true), "in_use");
     assert_eq!(all.choose(all.hinted.clone(), false), "in_use");
@@ -141,6 +141,36 @@ fn the_share_of_the_plain_question_comes_from_the_newest_thousand_answers() {
     answers.at = NOW - 1;
     answers.store(&mut all.conn, 11_000..12_000);
     assert_eq!(all.state(), "in_use");
+}
+
+/// Of 1,600 answers with the hint 4 are corrected, of 400 plain ones 1: as many of each hundred.
+/// Among some of these answers the plain ones are more than one in five, by chance or by the order
+/// inside one second. That says nothing about the hint.
+#[test]
+fn an_uneven_part_of_the_answers_takes_no_hint_back() {
+    for older in [NOW - 1, NOW] {
+        let mut all = live::compared(5, 1);
+        assert_eq!(all.choose(all.plain.clone(), true), "in_use");
+        assert_eq!(all.choose(all.hinted[..4].to_vec(), false), "in_use");
+        let hinted = Answers {
+            split: all.split,
+            sender: SHOP,
+            arm: "hint",
+            decides: false,
+            at: older,
+        };
+        let plain = Answers {
+            arm: "plain",
+            ..hinted
+        };
+        hinted.store(&mut all.conn, 10_000..10_850);
+        plain.store(&mut all.conn, 10_850..11_000);
+        Answers { at: NOW, ..hinted }.store(&mut all.conn, 11_000..11_745);
+        Answers { at: NOW, ..plain }.store(&mut all.conn, 11_745..11_994);
+        assert_eq!(all.state(), "in_use", "the older answers are from {older}");
+        // One more correction makes the hint worse.
+        assert_eq!(all.choose(all.hinted[4..].to_vec(), false), "taken_back");
+    }
 }
 
 #[test]
@@ -263,6 +293,37 @@ fn each_answer_of_many_kinds_gets_its_right_effect() {
     assert!(before > 100 && right > 50, "{before} wrong, {right} decide");
     assert!(steps(&mut conn) > 5);
     assert_eq!(wrong(&conn), (400, 0, right));
+}
+
+/// The search goes from sender to sender in the order of their text, whatever letters they have.
+#[test]
+fn the_search_passes_each_unusual_sender() {
+    let habits = ["%_@x.test", "o'hara@x.test", "\u{f6}@x.test"];
+    let others = ["o'hara@x.test.example", "\u{fc}@x.test"];
+    let (mut conn, snapshot, split) = hint_in_use();
+    for (id, sender) in (21..).zip(habits.iter().flat_map(|sender| [sender; 2])) {
+        mail(&mut conn, 1, id, sender);
+        file(&mut conn, &snapshot, id, split, true);
+    }
+    for (first, sender) in (10_000..).step_by(10).zip(habits.iter().chain(&others)) {
+        let answers = Answers {
+            split,
+            sender,
+            arm: "hint",
+            decides: true,
+            at: NOW,
+        };
+        answers.store(&mut conn, first..first + 2);
+    }
+    steps(&mut conn);
+    let decide: Vec<String> = conn
+        .prepare("SELECT DISTINCT sender FROM split_hint_answers WHERE in_use=1 ORDER BY sender")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(decide, habits);
 }
 
 /// The number of answers for one split.
