@@ -2,11 +2,15 @@
 //! with mail that the person filed, while no new mail waits.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior, params};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::withdrawn::{connection, filed_locally, incident_arrives, teach};
+use crate::ops::OpError;
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 use crate::splits::jev::JevErrorKind;
 use crate::splits::service_test_support::{Call, Fixture, NOW, seed};
@@ -243,6 +247,70 @@ async fn a_running_test_leaves_a_slot_for_new_mail() {
         .until(|conn| answered(conn, 1) && answered(conn, 3))
         .await;
     fixture.shutdown().await;
+}
+
+/// Each answer ends inside the look that asked for it, and no other wake comes.
+#[tokio::test]
+async fn a_test_goes_on_when_jev_answers_at_once() {
+    let (fixture, split) = filed(&[1, 3, 5, 7]).await;
+    start_test(&fixture, split, &[(1, 0), (3, 0), (5, 0), (7, TOMORROW)]);
+    fixture.evaluator.immediate.store(true, Ordering::SeqCst);
+    fixture.service.wake().await.unwrap();
+    fixture
+        .until(|conn| [1, 3, 5].iter().all(|id| answered(conn, *id)))
+        .await;
+    fixture.shutdown().await;
+}
+
+/// The answer comes while a look still starts the request for new mail.
+#[tokio::test]
+async fn a_test_goes_on_when_the_answer_comes_during_a_look() {
+    let (mut fixture, split) = filed(&[1, 3, 5]).await;
+    start_test(&fixture, split, &[(1, 0), (3, 0), (5, TOMORROW)]);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    incident_arrives(&fixture, 9, 1, 0).await;
+    let (look, release) = held_look(&fixture).await;
+    assert!(test.complete());
+    release.send(()).unwrap();
+    look.await.unwrap().unwrap();
+    let mail = fixture.call().await;
+    assert!(mail.request.hinted.is_empty());
+    let next = fixture.call().await;
+    assert!(is_test(&next, split), "it does not wait for the new mail");
+    assert!(mail.complete() && next.complete());
+    fixture
+        .until(|conn| answered(conn, 1) && answered(conn, 3))
+        .await;
+    fixture.shutdown().await;
+}
+
+/// Whoever closes the gate learns that no store job is left, so no look may follow.
+#[tokio::test]
+async fn an_answer_that_a_stop_takes_in_starts_no_look() {
+    let (mut fixture, split) = filed(&[1]).await;
+    start_test(&fixture, split, &[(1, 0)]);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(test.complete());
+    // A look after the first stop would end before the second one.
+    fixture.service.close_gate().await.unwrap();
+    fixture.service.close_gate().await.unwrap();
+    assert!(fixture.read(|conn| answered(conn, 1)));
+    assert_eq!(fixture.read(|conn| state(conn, split)), "testing");
+    fixture.shutdown().await;
+}
+
+/// A look of the worker that waits after Rail counted its next request, and before that leaves.
+async fn held_look(fixture: &Fixture) -> (JoinHandle<Result<(), OpError>>, oneshot::Sender<()>) {
+    let (reserved, release) = fixture.service.pause_before_admission(0);
+    let service = fixture.service.clone();
+    let look = tokio::spawn(async move { service.wake().await });
+    tokio::time::timeout(Duration::from_secs(3), reserved)
+        .await
+        .unwrap()
+        .unwrap();
+    (look, release)
 }
 
 fn make_unreadable(fixture: &Fixture, id: i64) {

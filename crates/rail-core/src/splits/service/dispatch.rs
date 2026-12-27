@@ -8,7 +8,8 @@ use super::{ACCOUNT_PAGE, Actor, AttemptResult, CONCURRENCY};
 use crate::ops::OpError;
 use crate::splits::input::evaluation_request;
 use crate::splits::{
-    ClaimedEvaluation, PreparedInput, RuntimeGeneration, SplitSnapshot, ThreadRef, canonical_input,
+    ClaimedEvaluation, LeasePurpose, PreparedInput, RuntimeGeneration, SplitSnapshot, ThreadRef,
+    canonical_input,
 };
 use crate::store::splits::{
     self as repository, DispatchStatus, FailureKind, RequestReservation, SplitWrite,
@@ -272,6 +273,11 @@ impl Actor {
         (claim, result): AttemptResult,
     ) -> Result<(), OpError> {
         self.active.remove(&claim.lease.thread.thread_id);
+        // An answer can end inside a look, and then nothing else asks for the next one. Mail that
+        // waits wakes the worker by itself (`next_wake_at`), the next question of a test does not.
+        // No look follows a closed gate: whoever closed it relies on that.
+        let is_test = claim.lease.purpose == LeasePurpose::HintTest;
+        self.cycle_requested |= is_test && self.permit_epoch.is_some();
         let Some(result) = result else {
             return Ok(());
         };
