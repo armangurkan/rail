@@ -40,6 +40,7 @@ fn new_mail_that_a_lesson_filed_is_checked_once() {
     assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
     let expected = ("check".to_owned(), Some(0.8), Some(0.9), false);
     assert_eq!(stored(&conn, 20, split), Some(expected));
+    assert_eq!(decides(&conn, 20, split), Some(0.8), "the plain answer");
     assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
     look(&mut conn, 20);
     assert!(!waits(&conn, 20));
@@ -83,9 +84,24 @@ fn only_the_split_without_an_answer_is_checked_again() {
 }
 
 #[test]
+fn a_split_that_is_switched_off_is_not_checked() {
+    let (mut conn, mut snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    assert!(waits(&conn, 20));
+    switch_off(&mut conn, &mut snapshot, split);
+    look(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+    assert!(hints::answers::checks(&conn, 20).unwrap().is_empty());
+}
+
+#[test]
 fn each_split_is_checked_from_the_start_of_its_own_hint() {
-    let (mut conn, snapshot, first) = lesson_and_hint(2);
+    let (mut conn, mut snapshot, first) = lesson_and_hint(2);
     let second = snapshot.definitions[1].id;
+    // Two splits with the same question also have the same definition.
+    snapshot.definitions[1].question = snapshot.definitions[0].question.clone();
+    snapshot.revision = ConfigRevision::from_bytes(b"one question");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
     for id in [11, 12] {
         teach(&mut conn, &snapshot, id, second);
     }

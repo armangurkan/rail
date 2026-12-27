@@ -198,6 +198,15 @@ pub(super) fn ask(
     write(conn, |tx| claim(tx, &input, &request, NOW))
 }
 
+/// The person switches this split off in the configuration.
+fn switch_off(conn: &mut Connection, snapshot: &mut SplitSnapshot, split: SplitId) {
+    for definition in &mut snapshot.definitions {
+        definition.enabled &= definition.id != split;
+    }
+    snapshot.revision = ConfigRevision::from_bytes(b"one split is off");
+    write(conn, |tx| reconcile(tx, snapshot));
+}
+
 /// Whether the queue has this conversation now.
 fn waits(conn: &Connection, id: i64) -> bool {
     let due = due_threads(conn, NOW, 100).unwrap();

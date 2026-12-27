@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
-use super::super::{install_split_schema, uninstall_split_schema};
+use super::super::{install_foundation_for_test, install_split_schema, uninstall_split_schema};
 use crate::store::Store;
 use crate::store::splits::test_support::{dump, persisted_fixture};
 
@@ -82,6 +82,24 @@ fn storage_with_rows() -> (tempfile::TempDir, Connection) {
 fn count(conn: &Connection, table: &str, condition: &str) -> i64 {
     let sql = format!("SELECT count(*) FROM {table} WHERE {condition}");
     conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+}
+
+fn rows_of(conn: &Connection, account: i64) -> [i64; 5] {
+    TABLES.map(|table| count(conn, table, &format!("account_id={account}")))
+}
+
+#[test]
+fn a_store_with_only_the_foundation_gets_the_tables_of_the_hint_with_its_adoption() {
+    let profile = tempfile::tempdir().unwrap();
+    let path = profile.path().join("mail.sqlite");
+    let mut conn = Store::open(&path).unwrap().into_connection();
+    for install in [install_foundation_for_test, install_split_schema] {
+        assert_eq!(objects(&conn), <[&str; 0]>::default());
+        let tx = conn.transaction().unwrap();
+        install(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(objects(&conn), all());
 }
 
 #[test]
@@ -172,9 +190,7 @@ fn a_conversation_can_go_from_a_store_that_has_lost_its_consents() {
 #[test]
 fn the_end_of_the_consent_for_an_account_removes_its_hint() {
     let (_dir, conn) = storage_with_rows();
-    let of =
-        |account: i64| TABLES.map(|table| count(&conn, table, &format!("account_id={account}")));
-    let (first, second) = (of(1), of(2));
+    let (first, second) = (rows_of(&conn, 1), rows_of(&conn, 2));
     assert!(first.iter().chain(&second).all(|rows| *rows > 0));
 
     conn.execute("DELETE FROM split_accounts WHERE account_id=1", [])
@@ -182,8 +198,20 @@ fn the_end_of_the_consent_for_an_account_removes_its_hint() {
 
     // The answers stay: Rail reads them to put the plain answers back.
     let [_, answers, _, _, trainings] = first;
-    assert_eq!(of(1), [0, answers, 0, 0, trainings]);
-    assert_eq!(of(2), second);
+    assert_eq!(rows_of(&conn, 1), [0, answers, 0, 0, trainings]);
+    assert_eq!(rows_of(&conn, 2), second);
+}
+
+#[test]
+fn a_removed_account_takes_all_its_hint_rows_with_it() {
+    let (_dir, conn) = storage_with_rows();
+    let (first, second) = (rows_of(&conn, 1), rows_of(&conn, 2));
+    assert!(first.iter().chain(&second).all(|rows| *rows > 0));
+
+    conn.execute("DELETE FROM accounts WHERE id=1", []).unwrap();
+
+    assert_eq!(rows_of(&conn, 1), [0; 5]);
+    assert_eq!(rows_of(&conn, 2), second);
 }
 
 #[test]

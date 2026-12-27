@@ -40,6 +40,19 @@ fn without_a_hint_in_use_a_claim_is_the_one_of_today() {
 }
 
 #[test]
+fn a_split_that_is_switched_off_is_not_asked_with_a_hint() {
+    let (mut conn, mut snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    switch_off(&mut conn, &mut snapshot, split);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    let other = snapshot.definitions[1].id;
+    assert!(claimed.lease.question_hashes.keys().eq([&other]));
+    assert!(claimed.request.hinted.is_empty());
+    assert!(claimed.lease.hints.is_empty());
+}
+
+#[test]
 fn an_open_question_gets_the_hint_and_its_answer_decides() {
     let (mut conn, snapshot, split) = hint_in_use();
     let id = conversation(split, false);
@@ -349,6 +362,29 @@ fn a_store_that_lacks_a_table_of_the_hint_asks_as_today() {
         assert!(reply(&mut conn, &claimed, 0.8, None));
         assert_eq!(decides(&conn, id, split), Some(0.8), "{table}");
     }
+}
+
+/// A row belongs to the text that Jev read.
+#[test]
+fn an_answer_without_a_hint_removes_the_row_of_the_older_text() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.1, Some(0.9)));
+    assert!(stored(&conn, id, split).is_some());
+
+    conn.execute(
+        "UPDATE messages SET body_text='A correction.' WHERE thread_id=?1",
+        [id],
+    )
+    .unwrap();
+    look(&mut conn, id);
+    conn.execute("DELETE FROM split_hint_accounts", []).unwrap();
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(claimed.lease.hints.is_empty());
+    assert!(reply(&mut conn, &claimed, 0.3, None));
+    assert_eq!(stored(&conn, id, split), None);
 }
 
 #[test]
