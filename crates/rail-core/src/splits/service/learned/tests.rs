@@ -367,6 +367,18 @@ async fn failed_training() -> (Fixture, Connection, Receiver<SplitLearnedNotice>
     (fixture, store, reports)
 }
 
+/// The worker can read a new model before the training says that it worked.
+async fn training_worked(fixture: &Fixture) {
+    let training = fixture.service.subscribe_training();
+    let said = async {
+        while training.borrow().failed {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let said = tokio::time::timeout(Duration::from_secs(30), said).await;
+    said.expect("a training that worked");
+}
+
 /// The worker answers a wake with the next try. A wake for each failure would never end.
 #[test]
 fn only_the_first_of_several_failures_wakes_the_worker() {
@@ -443,6 +455,7 @@ async fn an_answer_waits_again_after_a_training_that_works() {
     store.execute_batch("DROP TRIGGER refused").unwrap();
     // The look at the Inbox with the new model is news.
     assert_eq!(reported(&fixture, &mut reports).await, None);
+    training_worked(&fixture).await;
     let again = "UPDATE split_reward_models SET wanted=wanted+1";
     assert_eq!(store.execute(again, []).unwrap(), 1);
     choose(&fixture, fixture.snapshot.definitions[0].id, 1, Include).await;
