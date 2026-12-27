@@ -302,7 +302,6 @@ async fn a_running_test_leaves_a_slot_for_new_mail() {
     fixture.shutdown().await;
 }
 
-/// Each answer ends inside the look that asked for it, and no other wake comes.
 /// New mail comes into the conversation that is being tested. Its job belongs to the mail then, so
 /// only the worker knows that the request of the test is still open.
 #[tokio::test]
@@ -338,6 +337,7 @@ async fn another_message(fixture: &Fixture, id: i64) {
     fixture.writer.split_at(arrived, NOW).await.unwrap();
 }
 
+/// Each answer ends inside the look that asked for it, and no other wake comes.
 #[tokio::test]
 async fn a_test_goes_on_when_jev_answers_at_once() {
     let (fixture, split) = filed(&[1, 3, 5, 7]).await;
@@ -619,6 +619,33 @@ async fn the_rest_of_a_row_ends_and_the_test_ends() {
     let again = fixture.call().await;
     assert!(is_test(&again, split));
     assert!(again.complete());
+    fixture.until(|conn| state(conn, split) == "few").await;
+    fixture.shutdown().await;
+}
+
+/// The wait that the provider names counts for every request. It says nothing about the
+/// conversation, so the row of the test stays.
+#[tokio::test]
+async fn a_rate_limit_during_a_test_holds_every_request_and_keeps_the_row() {
+    let (mut fixture, split) = filed(&[1]).await;
+    start_test(&fixture, split, &[(1, 0)]);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(is_test(&test, split));
+    assert!(test.rate_limited(Duration::from_secs(7200)));
+    fixture
+        .status_until(|status| status.next_retry_at == Some(NOW + 7200))
+        .await;
+    incident_arrives(&fixture, 9, 1, 0).await;
+    fixture.clock.set(NOW + 7199);
+    fixture.no_call().await;
+    fixture.clock.set(NOW + 7200);
+    fixture.service.wake().await.unwrap();
+    let mail = fixture.call().await;
+    assert!(mail.request.hinted.is_empty(), "new mail goes first");
+    let again = fixture.call().await;
+    assert!(is_test(&again, split));
+    assert!(mail.complete() && again.complete());
     fixture.until(|conn| state(conn, split) == "few").await;
     fixture.shutdown().await;
 }
