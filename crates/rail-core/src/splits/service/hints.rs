@@ -145,7 +145,14 @@ async fn filed_text(db: PathBuf, thread: ThreadRef) -> Result<Filed, OpError> {
     {
         Ok(raw) => raw,
         Err(error) if obsolete(&error) => return Ok(Filed::Unwanted),
-        Err(error) if error.class == ErrorClass::Permanent => return Ok(Filed::Unreadable),
+        Err(error) if error.class == ErrorClass::Permanent => {
+            tracing::warn!(
+                class = ?error.class,
+                code = ?error.code,
+                "a filed conversation cannot be read, so the test of a hint goes on without it"
+            );
+            return Ok(Filed::Unreadable);
+        }
         Err(error) => return Err(error),
     };
     let Ok(canonical) = canonical_input(&raw) else {

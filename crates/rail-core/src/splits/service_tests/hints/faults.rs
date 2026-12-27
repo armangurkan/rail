@@ -86,6 +86,25 @@ async fn a_step_that_met_a_busy_store_is_tried_again_at_the_next_look() {
     fixture.shutdown().await;
 }
 
+/// The test goes on without this mail. The store can have the same fault, so the log names it.
+#[test]
+fn a_filed_conversation_that_cannot_be_read_is_in_the_log() {
+    let ((), log) = logged(async {
+        let (fixture, split) = filed(&[1, 3]).await;
+        make_unreadable(&fixture, 1);
+        start_test(&fixture, split, &[(1, 0), (3, TOMORROW)]);
+        fixture.service.wake().await.unwrap();
+        fixture.until(|conn| row(conn, 1).0 == "failed").await;
+        fixture.shutdown().await;
+    });
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("a filed conversation cannot be read"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(lines[0].contains("Permanent"), "{log}");
+}
+
 /// After this time the claim of a request ended, and each row can be asked again.
 const LATER: i64 = NOW + 2 * 60 * 60;
 
