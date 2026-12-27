@@ -1,7 +1,7 @@
 //! What Rail found out about the hint of a split: the result of its test, and the comparison with
 //! the plain question while the hint is in use.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::evidence::{OWN, stands};
 use crate::splits::{HintForm, INCLUDED_ABOVE};
@@ -139,50 +139,63 @@ pub(super) fn own_choices(conn: &Connection, account: i64, split: &str) -> Store
         .query_row(params![account, split], |row| row.get(0))?)
 }
 
-/// The answers to open questions since a hint is in use, and those that the person corrected.
-struct Live {
+/// The number of the newest answers that say how often a question had the hint. The number of a
+/// conversation decides which question it gets, and not the time, so they speak for the older ones.
+const NEWEST: i64 = 1_000;
+
+/// The answers with the hint and without it.
+struct Arms {
     hinted: i64,
-    hinted_corrected: i64,
     plain: i64,
-    plain_corrected: i64,
 }
 
-impl Live {
-    /// Whether the person corrected a larger part of the answers with the hint than of the plain
-    /// ones, and there are enough of both to say so.
-    fn is_worse(&self) -> bool {
-        self.plain >= i64::from(MIN_PAIRS)
-            && self.hinted_corrected >= MIN_CORRECTED
-            && self.hinted_corrected * self.plain > self.plain_corrected * self.hinted
+impl Arms {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            hinted: row.get(0)?,
+            plain: row.get(1)?,
+        })
     }
 }
 
+/// The answers that the person corrected. The choices lead to them, because a person makes fewer
+/// choices than Jev gives answers.
+///
 /// An answer counts as the one that its question got, also when the habit ended since then: the
 /// correction itself can end the habit. The times are not compared. Such an answer is stored only
 /// while its question is open, so each standing choice is newer.
-fn live(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Live> {
-    const CORRECTED: &str = "EXISTS(SELECT 1 FROM split_rules r
-        WHERE r.thread_id=h.thread_id AND r.split_id=h.split_id AND r.account_id=h.account_id
-          AND r.scope='conversation' AND r.decision=CASE
-              WHEN (CASE h.arm WHEN 'hint' THEN h.hinted ELSE h.plain END)>?4 THEN 'exclude'
-              ELSE 'include' END)";
-    let sql = format!(
-        "SELECT count(*) FILTER (WHERE h.arm='hint'),
-             count(*) FILTER (WHERE h.arm='hint' AND {CORRECTED}),
-             count(*) FILTER (WHERE h.arm='plain'),
-             count(*) FILTER (WHERE h.arm='plain' AND {CORRECTED})
-         FROM split_hint_answers h
-         WHERE h.account_id=?1 AND h.split_id=?2 AND h.answered_at>=?3"
-    );
-    let values = params![hint.account, hint.split, since, INCLUDED_ABOVE];
-    Ok(conn.prepare_cached(&sql)?.query_row(values, |row| {
-        Ok(Live {
-            hinted: row.get(0)?,
-            hinted_corrected: row.get(1)?,
-            plain: row.get(2)?,
-            plain_corrected: row.get(3)?,
-        })
-    })?)
+pub(super) const CORRECTED: &str =
+    "SELECT count(*) FILTER (WHERE h.arm='hint'),count(*) FILTER (WHERE h.arm='plain')
+     FROM split_rules r CROSS JOIN split_hint_answers h
+       ON h.thread_id=r.thread_id AND h.split_id=r.split_id AND h.account_id=r.account_id
+     WHERE r.account_id=?1 AND r.split_id=?2 AND r.scope='conversation'
+       AND h.answered_at>=?3 AND h.arm<>'check'
+       AND r.decision=CASE
+           WHEN (CASE h.arm WHEN 'hint' THEN h.hinted ELSE h.plain END)>?4 THEN 'exclude'
+           ELSE 'include' END";
+
+/// The newest answers to open questions.
+pub(super) const ASKED: &str =
+    "SELECT count(*) FILTER (WHERE arm='hint'),count(*) FILTER (WHERE arm='plain')
+     FROM (SELECT arm FROM split_hint_answers
+           WHERE account_id=?1 AND split_id=?2 AND arm<>'check' AND answered_at>=?3
+           ORDER BY answered_at DESC LIMIT ?4)";
+
+/// Whether the person corrected a larger part of the answers with the hint than of the plain ones
+/// since the hint is in use, and there are enough of both to say so.
+fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> {
+    let corrected = conn.prepare_cached(CORRECTED)?.query_row(
+        params![hint.account, hint.split, since, INCLUDED_ABOVE],
+        Arms::read,
+    )?;
+    if corrected.hinted < MIN_CORRECTED {
+        return Ok(false);
+    }
+    let asked = conn
+        .prepare_cached(ASKED)?
+        .query_row(params![hint.account, hint.split, since, NEWEST], Arms::read)?;
+    Ok(asked.plain >= i64::from(MIN_PAIRS)
+        && corrected.hinted * asked.plain > corrected.plain * asked.hinted)
 }
 
 /// A hint in use that the person corrects more often than the plain question.
@@ -197,7 +210,7 @@ pub(super) fn worse_hint(conn: &Connection) -> StoreResult<Option<HintUse>> {
             account: row.get(0)?,
             split: row.get(1)?,
         };
-        if live(conn, &hint, row.get(2)?)?.is_worse() {
+        if is_worse(conn, &hint, row.get(2)?)? {
             return Ok(Some(hint));
         }
     }

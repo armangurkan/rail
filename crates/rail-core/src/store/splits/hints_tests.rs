@@ -14,6 +14,8 @@ use crate::ops::splits::{
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 use crate::splits::*;
 
+#[path = "hints_tests/bounds.rs"]
+mod bounds;
 #[path = "hints_tests/checks.rs"]
 mod checks;
 #[path = "hints_tests/consent.rs"]

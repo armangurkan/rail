@@ -309,3 +309,21 @@ fn store(
     ])?;
     Ok(())
 }
+
+/// Forget the next hundred answers about splits that are not in the settings any more. `kept` is
+/// the JSON list of the splits that are. Returns how many answers went.
+pub(in crate::store::splits) fn forget_removed_splits(
+    tx: &Transaction<'_>,
+    kept: &str,
+) -> StoreResult<usize> {
+    if !installed(tx)? {
+        return Ok(0);
+    }
+    let mut statement = tx.prepare_cached(
+        "DELETE FROM split_hint_answers WHERE rowid IN (
+             SELECT a.rowid
+             FROM split_definitions d CROSS JOIN split_hint_answers a ON a.split_id=d.id
+             WHERE d.id NOT IN (SELECT value FROM json_each(?1)) LIMIT 100)",
+    )?;
+    Ok(statement.execute([kept])?)
+}

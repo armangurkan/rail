@@ -124,11 +124,11 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
 pub(in crate::store) fn ensure_split_tables(conn: &mut Connection) -> Result<(), StoreError> {
     // With everything there, an open of the store must not wait for another writer.
     let complete: bool = conn.query_row(
-        "SELECT count(*)=11 FROM main.sqlite_schema WHERE name IN
+        "SELECT count(*)=13 FROM main.sqlite_schema WHERE name IN
          ('split_choice_notes','split_choice_notes_by_split','split_memberships_by_lesson',
           'split_hint_accounts','split_hint_uses','split_hint_tests','split_hint_tests_by_use',
-          'split_hint_answers','split_hint_answers_by_sender','split_hint_answers_doubted',
-          'split_trainings')",
+          'split_hint_answers','split_hint_answers_by_sender','split_hint_answers_by_time',
+          'split_hint_answers_by_split','split_hint_answers_doubted','split_trainings')",
         [],
         |row| row.get(0),
     )?;

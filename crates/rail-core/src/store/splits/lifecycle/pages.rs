@@ -4,6 +4,7 @@ use rusqlite::{Connection, Transaction, params, params_from_iter};
 
 use super::{CONFIGURED_THREAD, Rebuild, checked, dirty_exists, progress};
 use crate::store::splits::common::{atomic, runtime};
+use crate::store::splits::hints::answers::forget_removed_splits;
 use crate::store::splits::schema::{ensure_state, refresh_job_with_eligibility};
 use crate::store::splits::types::StoreResult;
 use crate::store::splits::{
@@ -219,6 +220,13 @@ fn dirty_page(tx: &Transaction<'_>, state: &mut Rebuild) -> StoreResult<usize> {
 }
 
 fn cleanup_page(tx: &Transaction<'_>, state: &mut Rebuild) -> StoreResult<usize> {
+    if state.phase == ReconcilePhase::Definitions {
+        // The foreign key would take all of them away in one write.
+        let count = forget_removed_splits(tx, &state.definitions)?;
+        if count > 0 {
+            return Ok(count);
+        }
+    }
     let count = cleanup(tx, state)?;
     if count < 100 {
         state.phase = state.phase.next();

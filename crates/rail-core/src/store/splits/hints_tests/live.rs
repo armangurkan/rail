@@ -1,16 +1,16 @@
 use super::*;
 
 /// A hint in use, and new mail that Jev answered with it and without it.
-struct Compared {
-    conn: Connection,
+pub(super) struct Compared {
+    pub(super) conn: Connection,
     snapshot: SplitSnapshot,
-    split: SplitId,
-    hinted: Vec<i64>,
-    plain: Vec<i64>,
+    pub(super) split: SplitId,
+    pub(super) hinted: Vec<i64>,
+    pub(super) plain: Vec<i64>,
 }
 
 /// The answers with the hint say "in this split", the plain ones say "not in this split".
-fn compared(hinted: usize, plain: usize) -> Compared {
+pub(super) fn compared(hinted: usize, plain: usize) -> Compared {
     compared_with(hinted, plain, 0.9)
 }
 
@@ -34,7 +34,7 @@ fn compared_with(hinted: usize, plain: usize, answer: f64) -> Compared {
 impl Compared {
     /// The person files each of these mails. Rail looks at the hint after each choice, so the
     /// first look can already end the habit. Returns the state of the hint after all of them.
-    fn choose(&mut self, ids: Vec<i64>, included: bool) -> String {
+    pub(super) fn choose(&mut self, ids: Vec<i64>, included: bool) -> String {
         for id in ids {
             file(&mut self.conn, &self.snapshot, id, self.split, included);
             steps(&mut self.conn);
@@ -42,12 +42,12 @@ impl Compared {
         self.state()
     }
 
-    fn state(&mut self) -> String {
+    pub(super) fn state(&mut self) -> String {
         steps(&mut self.conn);
         known(&self.conn, self.split).unwrap().0
     }
 
-    fn change(&self, id: i64, change: &str) {
+    pub(super) fn change(&self, id: i64, change: &str) {
         let sql = format!("UPDATE split_hint_answers SET {change} WHERE thread_id=?1");
         assert_eq!(self.conn.execute(&sql, [id]).unwrap(), 1);
     }

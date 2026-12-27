@@ -81,8 +81,13 @@ CREATE TABLE IF NOT EXISTS split_hint_answers (
     CHECK (doubted IS NULL OR arm = 'check'),
     CHECK (arm <> 'check' OR in_use <= (doubted IS NOT NULL))
 );
+-- Rail looks at the answers after each choice and each new mail. These indexes let it find the few
+-- rows that it needs, however many answers there are.
 CREATE INDEX IF NOT EXISTS split_hint_answers_by_sender ON split_hint_answers
-    (account_id, split_id, sender, direction, form, question_hash, arm, in_use);
+    (in_use, arm, account_id, split_id, sender, direction, form, question_hash);
+CREATE INDEX IF NOT EXISTS split_hint_answers_by_time ON split_hint_answers
+    (account_id, split_id, answered_at, arm) WHERE arm <> 'check';
+CREATE INDEX IF NOT EXISTS split_hint_answers_by_split ON split_hint_answers(split_id);
 CREATE INDEX IF NOT EXISTS split_hint_answers_doubted ON split_hint_answers(account_id, split_id)
     WHERE doubted IS NOT NULL;
 
