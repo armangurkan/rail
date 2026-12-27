@@ -59,6 +59,7 @@ pub enum HintArm {
 #[serde(deny_unknown_fields)]
 pub struct HintAsk {
     pub sender: String,
+    /// What the person did with earlier mail of this sender.
     pub direction: RuleDecision,
     pub form: HintForm,
     pub arm: HintArm,

@@ -546,7 +546,8 @@ pub struct EvaluationRequest {
     pub(crate) collect_mail_evidence: bool,
     pub state: serde_json::Value,
     pub questions: BTreeMap<String, Question>,
-    /// Questions with a hint. The transport adds each one only while the request fits.
+    /// Questions with a hint. The transport adds each one only while the request fits. The
+    /// serialized form of this type leaves them out.
     #[serde(skip)]
     pub(crate) hinted: BTreeMap<String, Question>,
 }

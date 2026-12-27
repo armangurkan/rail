@@ -207,11 +207,11 @@ fn claim_inner(
     if pending.questions.is_empty() {
         return Ok(None);
     }
-    let Some(attempts) = claim_attempt(tx, input, &existing, &pending, state.generation, now)?
-    else {
+    let encoded = pending.encoded()?;
+    let asked = (&pending, encoded.as_str());
+    let Some(attempts) = claim_attempt(tx, input, &existing, asked, state.generation, now)? else {
         return Ok(None);
     };
-    let encoded = pending.encoded()?;
     let mut request = pending.request;
     request.collect_mail_evidence = needs_mail_evidence(tx, &request, input)?;
     let lease_until = now.checked_add(45).ok_or(SplitStoreError::InvalidInput)?;
@@ -262,16 +262,18 @@ fn claimable_job(
     Ok(Some((state, existing)))
 }
 
+/// How often these questions were sent already. `None`: they are not sent now. Another list of
+/// questions starts at zero, so a new check of the same mail also sends a failed question again.
 fn claim_attempt(
     tx: &Transaction<'_>,
     input: &PreparedInput,
     existing: &Job,
-    pending: &Pending,
+    (pending, encoded): (&Pending, &str),
     generation: RuntimeGeneration,
     now: i64,
 ) -> StoreResult<Option<u32>> {
     let same = existing.input_hash.as_deref() == Some(input.canonical.hash.as_str())
-        && existing.questions == pending.encoded()?;
+        && existing.questions == encoded;
     if same && existing.state == "error" {
         if existing.generation != Some(generation.0) {
             rebind_terminal_error(tx, input.thread.thread_id, generation)?;

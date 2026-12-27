@@ -112,7 +112,8 @@ fn request_definition(conn: &Connection, id: SplitId) -> StoreResult<(String, St
 }
 
 /// Mail that a lesson filed never uses the second half of a daily limit: new mail needs it. The
-/// checks leave the request, and nobody asks them again.
+/// checks leave the request, and nobody asks them again. The worker reserves each request before it
+/// claims the next one, so the count of the day is right here.
 pub(super) fn leave_room_for_new_mail(
     tx: &Transaction<'_>,
     input: &PreparedInput,
