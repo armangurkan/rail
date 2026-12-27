@@ -1,3 +1,4 @@
+use super::super::hints::consent as grants;
 use super::*;
 
 const BANK: &str = "bank@example.test";
@@ -243,6 +244,24 @@ fn the_next_test_of_the_same_question_waits_a_day() {
         assert_eq!(steps_at(&mut conn, NOW + REST), 1, "{state}");
         assert_eq!(known(&conn, split), begun("testing", choices), "{state}");
     }
+}
+
+/// A second yes keeps what Rail knows, so it starts no test. A stop forgets it, and the next yes
+/// starts like the first one.
+#[test]
+fn only_a_yes_after_a_stop_starts_a_test_inside_the_day() {
+    let (mut conn, _, split) = chosen(6);
+    assert_eq!(steps(&mut conn), 1);
+    end_with(&conn, "not_better", NOW);
+    let later = NOW + 60;
+    write(&mut conn, |tx| grants::allow(tx, 1, true, later));
+    assert_eq!(steps_at(&mut conn, later), 0);
+    assert_eq!(known(&conn, split), begun("not_better", 6));
+
+    assert!(write(&mut conn, |tx| grants::stop(tx, 1)));
+    write(&mut conn, |tx| grants::allow(tx, 1, true, later));
+    assert_eq!(steps_at(&mut conn, later), 1);
+    assert_eq!(known(&conn, split), begun("testing", 6));
 }
 
 /// The provider answers with one of two models in turn. Then no result holds for long, but Rail

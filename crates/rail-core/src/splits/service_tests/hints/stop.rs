@@ -71,6 +71,34 @@ async fn a_stop_calls_new_mail_with_a_hint_back_and_rail_asks_again_without_it()
     fixture.shutdown().await;
 }
 
+/// A check exists only with a hint. So after the stop Rail asks only the question of the other
+/// split, which no lesson decided.
+#[tokio::test]
+async fn a_stop_calls_the_check_of_filed_mail_back_for_good() {
+    let (mut fixture, split) = lessons_and_hint().await;
+    let check = new_mail(&mut fixture, 9).await;
+    let request = &check.request;
+    assert_eq!((request.questions.len(), request.hinted.len()), (2, 1));
+    assert!(filed_locally(&fixture, split, 9));
+
+    stop(&fixture).await;
+
+    assert_eq!(open(&fixture), 0);
+    assert!(!check.complete(), "nobody waits for this answer any more");
+    fixture.clock.set(NOW + 46);
+    let again = fixture.call().await;
+    let other = fixture.snapshot.definitions[1].id.question_id();
+    assert!(again.request.questions.keys().eq([&other]));
+    assert!(again.request.hinted.is_empty() && again.complete());
+    all_answered(&fixture).await;
+    fixture.no_call().await;
+    assert!(
+        filed_locally(&fixture, split, 9),
+        "the lesson still decides"
+    );
+    fixture.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_stop_for_one_account_leaves_the_requests_of_another() {
     let (mut fixture, split) = five_choices().await;

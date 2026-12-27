@@ -248,6 +248,17 @@ fn half_of_the_daily_limit_stops_a_check_for_good() {
     assert!(!waits(&conn, 21));
 }
 
+/// Two of five requests are gone. A third one for a check would be more than half.
+#[test]
+fn a_check_never_uses_more_than_half_of_an_odd_limit() {
+    for (started, is_asked) in [(1, true), (2, false)] {
+        let (mut conn, snapshot, _) = lesson_and_hint(1);
+        start_of_the_day(&conn, 5, started);
+        alert(&mut conn, 20, NOW);
+        assert_eq!(ask(&mut conn, &snapshot, 20).is_some(), is_asked);
+    }
+}
+
 #[test]
 fn an_open_question_is_asked_when_half_of_the_daily_limit_is_used() {
     let (mut conn, snapshot, split) = lesson_and_hint(2);
