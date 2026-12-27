@@ -2,7 +2,7 @@
 
 use tokio::task::JoinHandle;
 
-use super::{OpError, SplitRuntime, SplitService};
+use super::{OpError, Running, SplitRuntime, SplitService};
 
 /// The actor at the moment of its suspension, and the reconcile that it still finishes.
 type Suspended = (SplitService, Option<JoinHandle<()>>);
@@ -46,8 +46,17 @@ impl SplitRuntime {
         Ok(epoch)
     }
 
+    /// Take the actor away, after the end of each request that it has open.
+    pub(super) async fn take_actor(&self) -> Option<Running> {
+        let mut running = self.running.lock().await;
+        if let Some(active) = running.as_ref() {
+            active.service.withdraw().await;
+        }
+        running.take()
+    }
+
     /// End each open request with a hint of this account, and wait until none is left. Without an
-    /// actor no request is open.
+    /// actor no request is open: see `take_actor`.
     pub(in crate::daemon) async fn recall_hints(&self, account: i64) {
         let running = self.running.lock().await;
         let service = running.as_ref().map(|active| active.service.clone());

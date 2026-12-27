@@ -289,6 +289,16 @@ impl Session {
         self.until(ACTIVE, active).await;
     }
 
+    /// The person switches split inboxes off in the file.
+    fn switch_off(&self) {
+        let file = self.paths.config_file();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let on = "[split_inboxes]\nenabled=true";
+        assert_eq!(text.matches(on).count(), 1);
+        let off = text.replace(on, "[split_inboxes]\nenabled=false");
+        std::fs::write(&file, off).unwrap();
+    }
+
     /// Say yes or stop, as any program on this computer can.
     async fn request(&self, account: &str, allow: bool) -> Result<Vec<String>, OpError> {
         let request = SplitHintConsentRequest {
@@ -460,18 +470,37 @@ async fn a_stop_works_while_split_inboxes_are_off() {
     let s = Session::start().await;
     s.agree(ACCOUNT).await.unwrap();
     assert_eq!(s.count(APPROVED), 1);
-    let text = std::fs::read_to_string(s.paths.config_file()).unwrap();
-    let off = text.replace(
-        "[split_inboxes]\nenabled=true",
-        "[split_inboxes]\nenabled=false",
-    );
-    assert_ne!(off, text);
-    std::fs::write(s.paths.config_file(), off).unwrap();
+    s.switch_off();
     let request = SplitListRequest::default();
     let listed = s.client.call::<op::SplitList>(&request).await.unwrap();
     assert_eq!(listed.feature_state, SplitFeatureState::Disabled);
     s.until(APPROVED, 0).await;
     assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    s.daemon.stop().await;
+}
+
+/// The new settings take the worker away. A stop that finds no worker answers at once, so then no
+/// request of the old one may be open.
+#[tokio::test]
+async fn a_stop_while_split_inboxes_go_off_leaves_no_request_with_a_hint_open() {
+    let s = Session::start_with_an_open_test().await;
+    let gate = &s.daemon.runtime.before_actor_ends;
+    gate.armed.store(true, Ordering::SeqCst);
+    s.switch_off();
+    let window = s.daemon.connect().await;
+    let request = SplitListRequest::default();
+    let listed = tokio::spawn(async move { window.call::<op::SplitList>(&request).await });
+    tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
+        .await
+        .expect("the daemon takes the worker away");
+
+    assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    assert_eq!(s.open(), 0);
+
+    gate.armed.store(false, Ordering::SeqCst);
+    gate.release.notify_one();
+    let listed = listed.await.unwrap().unwrap();
+    assert_eq!(listed.feature_state, SplitFeatureState::Disabled);
     s.daemon.stop().await;
 }
 

@@ -88,6 +88,8 @@ pub(crate) struct SplitRuntime {
     #[cfg(test)]
     pub(super) before_hint_stop: super::context::SaveGate,
     #[cfg(test)]
+    pub(super) before_actor_ends: super::context::SaveGate,
+    #[cfg(test)]
     pub(super) before_settings_lock: super::context::SaveGate,
     #[cfg(test)]
     pub(super) before_bulk_read_return: super::context::SaveGate,
@@ -121,6 +123,8 @@ impl SplitRuntime {
             before_teach_write: super::context::SaveGate::default(),
             #[cfg(test)]
             before_hint_stop: super::context::SaveGate::default(),
+            #[cfg(test)]
+            before_actor_ends: super::context::SaveGate::default(),
             #[cfg(test)]
             before_settings_lock: super::context::SaveGate::default(),
             #[cfg(test)]

@@ -1,8 +1,17 @@
 use std::time::Duration;
 
+use tokio::io::AsyncReadExt;
+
 use crate::splits::jev::{JevClient, JevErrorKind, ReqwestTransport};
 
 use super::fixtures::*;
+
+/// The bytes of the body of `request`.
+fn canonical_request() -> Vec<u8> {
+    let request: serde_json::Value =
+        serde_json::from_str(include_str!("../../splits/fixtures/request.json")).unwrap();
+    crate::splits::input::canonical_json(&request).unwrap()
+}
 
 #[tokio::test]
 async fn split_endpoint_invalid_origins_are_redacted_and_send_nothing() {
@@ -111,6 +120,42 @@ async fn split_endpoint_request_validation_sends_nothing() {
         "invalid request cannot reach transport"
     );
     server.stop().await;
+}
+
+/// Rail drops a request that it does not want any more. The server sees the end at once.
+#[tokio::test]
+async fn split_endpoint_dropped_request_ends_its_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let client = JevClient::new(ReqwestTransport::for_loopback_fixture(&base).unwrap());
+    let (request, key) = (request(), key());
+    let mut answer = Box::pin(client.evaluate(&request, &key));
+    let whole_request = async {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(&canonical_request()) {
+            assert_ne!(connection.read_buf(&mut bytes).await.unwrap(), 0);
+        }
+        connection
+    };
+    let mut connection = tokio::select! {
+        connection = whole_request => connection,
+        _ = &mut answer => panic!("nobody sent an answer"),
+    };
+    let mut more = [0; 1];
+    let waits = async {
+        tokio::select! {
+            _ = connection.read(&mut more) => (),
+            _ = &mut answer => (),
+        }
+    };
+    let waits = tokio::time::timeout(Duration::from_millis(50), waits).await;
+    assert!(waits.is_err(), "the request waits for its answer");
+
+    drop(answer);
+
+    let end = tokio::time::timeout(Duration::from_secs(3), connection.read(&mut more)).await;
+    assert!(matches!(end, Ok(Ok(0) | Err(_))), "{end:?}");
 }
 
 #[tokio::test]

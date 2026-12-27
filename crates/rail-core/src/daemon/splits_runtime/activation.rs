@@ -96,14 +96,15 @@ impl SplitRuntime {
         if self.disabled_checked.load(Ordering::Acquire) {
             return Ok(());
         }
-        let active = self.running.lock().await.take();
-        if let Some(active) = active {
+        if let Some(active) = self.take_actor().await {
             if reason.is_none() {
                 ctx.split_sessions.invalidate_consent();
             }
             self.next_epoch();
             *lock(&self.training) = None;
             self.publish_training();
+            #[cfg(test)]
+            self.before_actor_ends.pass().await;
             stop_running(active).await?;
         }
         let db = ctx.paths.db_file();
