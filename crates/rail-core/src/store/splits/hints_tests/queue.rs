@@ -156,6 +156,44 @@ fn a_choice_between_the_question_and_the_answer_makes_the_plain_answer_count() {
     assert_eq!(stored(&conn, id, split), None);
 }
 
+#[test]
+fn a_habit_that_turned_during_the_request_makes_the_plain_answer_count() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    for earlier in [11, 12] {
+        file(&mut conn, &snapshot, earlier, split, false);
+    }
+    assert!(reply(&mut conn, &claimed, 0.1, Some(0.9)));
+    assert_eq!(decides(&conn, id, split), Some(0.1));
+    assert_eq!(stored(&conn, id, split), None);
+}
+
+#[test]
+fn an_answer_to_a_hint_that_the_lease_did_not_ask_is_refused() {
+    for (what, is_plain, split, form, answer) in [
+        ("another form", false, 0, HintForm::Firm, 0.9),
+        ("another split", false, 1, HintForm::Soft, 0.9),
+        ("no probability", false, 0, HintForm::Soft, 1.5),
+        ("the plain part", true, 0, HintForm::Soft, 0.9),
+    ] {
+        let (mut conn, snapshot, asked) = hint_in_use();
+        mail(&mut conn, 1, conversation(asked, is_plain), NEWS);
+        let claimed = ask(&mut conn, &snapshot, conversation(asked, is_plain)).unwrap();
+        assert_eq!(claimed.lease.hints.keys().collect::<Vec<_>>(), [&asked]);
+        reserved(write(&mut conn, |tx| {
+            reserve_request(tx, &claimed.lease, DAY, NOW)
+        }));
+        let mut batch = answers_of(&claimed, 0.1, None);
+        let split = snapshot.definitions[split].id;
+        batch.hinted.insert(split, [(form, answer)].into());
+        let tx = conn.transaction().unwrap();
+        let refused = complete(&tx, &claimed.lease, &batch, NOW).unwrap_err();
+        assert_eq!(refused, SplitStoreError::InvalidInput, "{what}");
+    }
+}
+
 /// The provider can put another model behind the same name at any time.
 #[test]
 fn another_model_ends_the_use_and_the_plain_answer_decides() {
@@ -192,18 +230,75 @@ fn uses(conn: &Connection) -> Vec<(i64, SplitId)> {
         .unwrap()
 }
 
+/// The hint was taken back and a new test began, while a question with the hint was on its way.
+#[test]
+fn an_answer_of_another_model_leaves_a_test_that_began_meanwhile() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Hint);
+    conn.execute("UPDATE split_hint_uses SET state='testing'", [])
+        .unwrap();
+    let mut batch = answers_of(&claimed, 0.1, Some(0.9));
+    batch.model = "jev-1.16.0".into();
+    assert!(finish(&mut conn, &claimed, &batch));
+    assert_eq!(decides(&conn, id, split), Some(0.1));
+    let tests: i64 = conn
+        .query_row("SELECT count(*) FROM split_hint_uses", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tests, 1);
+}
+
 #[test]
 fn a_withdrawn_consent_stops_the_request_before_it_leaves() {
     let (mut conn, snapshot, split) = hint_in_use();
     let id = conversation(split, false);
     mail(&mut conn, 1, id, NEWS);
     let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(lease_is_current(&conn, &claimed.lease, NOW).unwrap());
     conn.execute("DELETE FROM split_hint_accounts", []).unwrap();
+    assert!(!lease_is_current(&conn, &claimed.lease, NOW).unwrap());
     let tx = conn.transaction().unwrap();
     assert_eq!(
         reserve_request(&tx, &claimed.lease, DAY, NOW).unwrap_err(),
         SplitStoreError::StaleLease
     );
+}
+
+/// The question of the plain part is the one of today, so it needs no approval for hints.
+#[test]
+fn the_plain_part_leaves_after_the_consent_was_withdrawn() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, true);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Plain);
+    conn.execute("DELETE FROM split_hint_accounts", []).unwrap();
+    assert!(lease_is_current(&conn, &claimed.lease, NOW).unwrap());
+    assert!(reply(&mut conn, &claimed, 0.2, None));
+    assert_eq!(decides(&conn, id, split), Some(0.2));
+    assert_eq!(stored(&conn, id, split), None);
+}
+
+/// The open of a damaged store can leave a table out. Its mail still goes to Jev.
+#[test]
+fn a_store_that_lacks_a_table_of_the_hint_asks_as_today() {
+    for table in [
+        "split_hint_accounts",
+        "split_hint_uses",
+        "split_hint_tests",
+        "split_hint_answers",
+    ] {
+        let (mut conn, snapshot, split) = hint_in_use();
+        conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        let id = conversation(split, false);
+        mail(&mut conn, 1, id, NEWS);
+        let claimed = ask(&mut conn, &snapshot, id).expect(table);
+        assert!(claimed.request.hinted.is_empty() && claimed.lease.hints.is_empty());
+        assert!(reply(&mut conn, &claimed, 0.8, None));
+        assert_eq!(decides(&conn, id, split), Some(0.8), "{table}");
+    }
 }
 
 #[test]

@@ -246,7 +246,31 @@ fn removing_split_storage_drops_the_tables_of_the_hint() {
 }
 
 /// Rows that no rule of the hint can read, and the statement that would write each of them.
-const REFUSED: [(&str, &str); 9] = [
+const REFUSED: [(&str, &str); 15] = [
+    (
+        "a use in a state that no rule knows",
+        "UPDATE split_hint_uses SET state='paused'",
+    ),
+    (
+        "a row of a test in a state that no rule knows",
+        "UPDATE split_hint_tests SET state='paused'",
+    ),
+    (
+        "an answer to a kind of question that does not exist",
+        "UPDATE split_hint_answers SET arm='guess'",
+    ),
+    (
+        "a habit without a direction",
+        "UPDATE split_hint_answers SET direction=0",
+    ),
+    (
+        "an answer that is no probability",
+        "UPDATE split_hint_answers SET plain=1.5",
+    ),
+    (
+        "a doubt that names no choice",
+        "UPDATE split_hint_answers SET arm='check',doubted=0",
+    ),
     (
         "an answer in use that is not there",
         "UPDATE split_hint_answers SET in_use=1,hinted=NULL",

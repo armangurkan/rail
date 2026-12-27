@@ -57,6 +57,31 @@ fn mail_that_only_a_lesson_filed_goes_to_the_queue_for_its_check() {
     assert!(ask(&mut conn, &snapshot, 20).is_none());
 }
 
+/// Two lessons filed the mail into two splits. Each split has its own check.
+#[test]
+fn only_the_split_without_an_answer_is_checked_again() {
+    let (mut conn, snapshot, first) = lesson_and_hint(2);
+    let second = snapshot.definitions[1].id;
+    for id in [11, 12] {
+        teach(&mut conn, &snapshot, id, second);
+    }
+    put_in_use(&conn, second, HintForm::Soft);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    let mut both = [first, second];
+    both.sort();
+    assert!(claimed.lease.hints.keys().eq(&both));
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    conn.execute(
+        "DELETE FROM split_hint_answers WHERE split_id=?1",
+        [second.to_string()],
+    )
+    .unwrap();
+    look(&mut conn, 20);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(claimed.lease.question_hashes.keys().eq([&second]));
+}
+
 #[test]
 fn mail_from_before_the_hint_is_not_checked() {
     let (mut conn, snapshot, split) = lesson_and_hint(1);

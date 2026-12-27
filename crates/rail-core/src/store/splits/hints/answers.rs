@@ -134,9 +134,6 @@ pub(in crate::store::splits) fn end_uses_of_another_model(
     lease: &LeaseToken,
     model: &str,
 ) -> StoreResult<()> {
-    if !installed(tx)? {
-        return Ok(());
-    }
     for split in lease.hints.keys() {
         tx.prepare_cached(
             "DELETE FROM split_hint_uses
