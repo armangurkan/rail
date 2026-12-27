@@ -2,6 +2,7 @@
 //! for nothing, and no question holds a hint before the yes.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +10,9 @@ use std::time::Duration;
 use super::TestDaemon;
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
 use crate::daemon::DaemonClient;
-use crate::ops::{DaemonInfo, DaemonInfoRequest, OpError, StatusRequest, op, splits::*};
+use crate::ops::{
+    DaemonInfo, DaemonInfoRequest, OpError, StatusRequest, SyncNowRequest, op, splits::*,
+};
 use crate::paths::Paths;
 use crate::provider::mock::{MockProvider, envelope};
 use crate::splits::hosted_consent::{confirm_hint, record_fixture_consent};
@@ -20,13 +23,18 @@ use crate::splits::{
     question_id,
 };
 use crate::store::{Store, splits};
-use crate::test_support::{daemon_context, logged, mock_factory};
+use crate::sync::ProviderFactory;
+use crate::test_support::{daemon_context, logged};
 
 const ACCOUNT: &str = "owner@example.test";
 /// An account of Rail whose mail is not sorted by Jev.
 const OTHER: &str = "other@example.test";
 /// Conversations of one sender. A test of a hint needs at least five choices.
 const MAILS: usize = 5;
+/// With this split, Jev gets the plain question alone about the ninth conversation, and a hint
+/// about each other one from the sixth to the twentieth.
+const NINTH_IS_PLAIN: &str = "00000000-0000-4000-8000-000000000015";
+const ANSWERED: &str = "SELECT count(*) FROM split_predictions";
 const APPROVED: &str = "SELECT count(*) FROM split_hint_accounts";
 const TESTED: &str = "SELECT count(*) FROM split_hint_uses WHERE state='in_use'";
 const ACTIVE: &str = "SELECT count(*) FROM split_hint_accounts WHERE enabled=1";
@@ -85,18 +93,18 @@ struct Session {
     paths: Paths,
     daemon: TestDaemon,
     client: DaemonClient,
+    mailbox: MockProvider,
     jev: Arc<Jev>,
     listed: SplitListResponse,
     _dir: tempfile::TempDir,
 }
 
-fn configure(paths: &Paths) -> SplitId {
+fn configure(paths: &Paths, split: SplitId) {
     crate::paths::create_private_dir(&paths.config_dir).unwrap();
     let key = CredentialRef::new();
     FileJevKeyStore::new(&paths.data_dir)
         .put(&key, &JevApiKey::new("synthetic-local-key").unwrap())
         .unwrap();
-    let split = SplitId::new();
     let text = format!(
         "{}[[accounts]]\nname='home'\nkind='gmail'\naddress='{OTHER}'\n\
          client_id='synthetic-client'\n[split_inboxes]\nenabled=true\naccounts=['{ACCOUNT}']\n\
@@ -108,7 +116,6 @@ fn configure(paths: &Paths) -> SplitId {
     std::fs::write(paths.config_file(), text).unwrap();
     let config = crate::config::load(&paths.config_file()).unwrap();
     record_fixture_consent(paths, &config.split_inboxes).unwrap();
-    split
 }
 
 fn seed(paths: &Paths) -> MockProvider {
@@ -133,12 +140,30 @@ fn seed(paths: &Paths) -> MockProvider {
     provider
 }
 
+/// Each account has a mailbox of its own. Nothing is in the one of `OTHER`.
+fn mailboxes(mailbox: &MockProvider) -> ProviderFactory {
+    let mailbox = mailbox.clone();
+    Arc::new(move |request| {
+        let is_sorted = request.account.address == ACCOUNT;
+        let own = if is_sorted {
+            mailbox.clone()
+        } else {
+            MockProvider::new()
+        };
+        Ok(Arc::new(own))
+    })
+}
+
 impl Session {
     async fn start() -> Self {
+        Self::start_with(SplitId::new()).await
+    }
+
+    async fn start_with(split: SplitId) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
-        let split = configure(&paths);
-        let provider = seed(&paths);
+        configure(&paths, split);
+        let mailbox = seed(&paths);
         let jev = Arc::new(Jev {
             split,
             hints: Mutex::default(),
@@ -148,7 +173,7 @@ impl Session {
         let (ctx, _) = daemon_context(&paths);
         let verifier = ctx.split_verifier().unwrap();
         let ctx = ctx
-            .with_provider_factory(mock_factory(&provider))
+            .with_provider_factory(mailboxes(&mailbox))
             .with_split_dependencies(jev.clone(), Arc::new(SystemClock), verifier);
         let daemon = TestDaemon::start(ctx).await;
         let client = daemon.connect().await;
@@ -157,12 +182,12 @@ impl Session {
             paths,
             daemon,
             client,
+            mailbox,
             jev,
             listed,
             _dir: dir,
         };
-        let answered = "SELECT count(*) FROM split_predictions";
-        session.until(answered, i64::try_from(MAILS).unwrap()).await;
+        session.until(ANSWERED, i64::try_from(MAILS).unwrap()).await;
         session
     }
 
@@ -242,6 +267,39 @@ impl Session {
             "{sql}: {}, not {expected}",
             self.count(sql)
         );
+    }
+
+    /// New conversations of the same sender arrive in the mailbox. After Jev answered all: the
+    /// number of hints in each request about them.
+    async fn receive(&self, numbers: Range<usize>) -> Vec<usize> {
+        let earlier = self.hints().len();
+        let answered = i64::try_from(numbers.end).unwrap();
+        for number in numbers {
+            let id = format!("mail-{number}");
+            let now = crate::auth::unix_now() * 1000;
+            self.mailbox.add(envelope(&id, &id, now));
+        }
+        let request = SyncNowRequest {
+            account: Some("work".into()),
+            watch: false,
+        };
+        self.client.call::<op::SyncNow>(&request).await.unwrap();
+        self.until(ANSWERED, answered).await;
+        self.hints().split_off(earlier)
+    }
+
+    /// Wait until a window shows this number of conversations in the split.
+    async fn until_shown(&self, expected: usize) {
+        let expected = u64::try_from(expected).ok();
+        let mut shown = None;
+        let reached = tokio::time::timeout(Duration::from_secs(10), async {
+            while shown != expected {
+                let listed = super::teach::published(&self.client).await;
+                shown = listed.counts.splits[&self.jev.split];
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert!(reached.await.is_ok(), "{shown:?}, not {expected:?}");
     }
 
     /// The person puts each conversation into the split.
@@ -354,6 +412,28 @@ async fn no_question_holds_a_hint_before_the_yes_and_the_yes_starts_the_test() {
     s.until(TESTED, 1).await;
     let (before, test) = ([0; MAILS], [HintForm::ALL.len(); MAILS]);
     assert_eq!(s.hints(), [before, test].concat());
+    s.daemon.stop().await;
+}
+
+/// The plain answer to all this mail is no. So a new conversation stands in the split only
+/// because of the hint, and only until the stop.
+#[tokio::test]
+async fn new_mail_is_sorted_with_the_hint_until_the_stop() {
+    let s = Session::start_with(NINTH_IS_PLAIN.parse().unwrap()).await;
+    s.file_all().await;
+    s.agree(ACCOUNT).await.unwrap();
+    s.until(TESTED, 1).await;
+    s.until_shown(MAILS).await;
+
+    let mut hints = s.receive(5..10).await;
+    hints.sort_unstable();
+    assert_eq!(hints, [0, 1, 1, 1, 1]);
+    s.until_shown(MAILS + 4).await;
+
+    assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    s.until_shown(MAILS).await;
+    assert_eq!(s.receive(10..12).await, [0, 0]);
+    s.until_shown(MAILS).await;
     s.daemon.stop().await;
 }
 
