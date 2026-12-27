@@ -98,10 +98,19 @@ fn answers(request: &EvaluationRequest) -> ValidatedBatch {
             .keys()
             .map(|id| (id.strip_prefix("split_").unwrap().parse().unwrap(), 0.9))
             .collect(),
-        hinted: BTreeMap::default(),
+        hinted: hinted_answers(request),
         model: "jev-1.14.0".into(),
         usage: None,
     }
+}
+
+fn hinted_answers(request: &EvaluationRequest) -> BTreeMap<SplitId, BTreeMap<HintForm, f64>> {
+    let mut hinted = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for id in request.hinted.keys() {
+        let (split, form) = hints::parse_question_id(id).unwrap();
+        hinted.entry(split).or_default().insert(form, 0.9);
+    }
+    hinted
 }
 
 struct Active<'a>(&'a AtomicUsize);

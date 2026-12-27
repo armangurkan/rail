@@ -25,7 +25,9 @@ pub(crate) use common::snapshot_read;
 pub use common::{runtime, thread_ref};
 pub use consent::consent_covers;
 pub(in crate::store) use consent::current_sql;
+pub(crate) use hints::lane::due_test;
 pub use input::raw_conversation;
+pub(crate) use input::raw_filed_conversation;
 pub use jobs::{
     claim, complete, due_threads, due_threads_for_account, fail, lease_is_current,
     preparation_failed, reserve_request, retry,

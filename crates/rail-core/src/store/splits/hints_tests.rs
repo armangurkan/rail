@@ -16,6 +16,10 @@ use crate::splits::*;
 mod checks;
 #[path = "hints_tests/evidence.rs"]
 mod evidence;
+#[path = "hints_tests/lane.rs"]
+mod lane;
+#[path = "hints_tests/lane_ends.rs"]
+mod lane_ends;
 #[path = "hints_tests/queue.rs"]
 mod queue;
 

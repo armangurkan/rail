@@ -2,6 +2,7 @@
 
 pub(crate) mod answers;
 pub(crate) mod evidence;
+pub(crate) mod lane;
 
 use rusqlite::{Connection, OptionalExtension, params};
 

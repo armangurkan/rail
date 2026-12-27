@@ -3,7 +3,7 @@ use rusqlite::{Connection, params, params_from_iter};
 
 use super::common::{check_thread, consented, snapshot_read, thread_ref};
 use super::types::StoreResult;
-use super::{SplitStoreError, view};
+use super::{SplitStoreError, hints, view};
 use crate::provider::{Mailbox, gmail::TRUNCATED_MARKER};
 use crate::splits::input::MAX_BODY_BYTES;
 use crate::splits::{RawConversation, RawMessage, RoutingSender, ThreadRef, normalize_sender};
@@ -37,6 +37,21 @@ pub(super) fn there_at(time: &str) -> String {
 /// Internal dates remain milliseconds; provider dates are Unix seconds.
 pub fn raw_conversation(conn: &Connection, thread: &ThreadRef) -> StoreResult<RawConversation> {
     snapshot_read(conn, |snapshot| raw_snapshot(snapshot, thread))
+}
+
+/// The text of a conversation that a running test wants to ask about. No other question to Jev
+/// holds mail that is not in the Inbox.
+pub(crate) fn raw_filed_conversation(
+    conn: &Connection,
+    thread: &ThreadRef,
+) -> StoreResult<RawConversation> {
+    snapshot_read(conn, |snapshot| {
+        check_thread(snapshot, thread)?;
+        if !hints::lane::is_waiting(snapshot, thread)? {
+            return Err(SplitStoreError::NotReady);
+        }
+        checked_raw_snapshot(snapshot, thread)
+    })
 }
 
 fn raw_snapshot(conn: &Connection, thread: &ThreadRef) -> StoreResult<RawConversation> {

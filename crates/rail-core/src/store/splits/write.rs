@@ -83,6 +83,11 @@ pub enum SplitWrite {
         input: Box<PreparedInput>,
         request: Box<EvaluationRequest>,
     },
+    /// Ask about a conversation of a running test. Without an input nobody can read it any more.
+    ClaimHintTest {
+        thread: ThreadRef,
+        input: Option<Box<PreparedInput>>,
+    },
     ReserveRequest {
         lease: LeaseToken,
         utc_day: String,
@@ -225,6 +230,10 @@ pub fn apply(tx: &Transaction<'_>, command: &SplitWrite, now: i64) -> Result<Spl
         ExpireBulkTeachUndo => super::expire_bulk_undo(tx, now).map(Applied),
         Claim { input, request } => {
             jobs::claim(tx, input, request, now).map(|claim| Claimed(claim.map(Box::new)))
+        }
+        ClaimHintTest { thread, input } => {
+            super::hints::lane::claim(tx, thread, input.as_deref(), now)
+                .map(|claim| Claimed(claim.map(Box::new)))
         }
         ReserveRequest { lease, utc_day } => {
             jobs::reserve_request(tx, lease, utc_day, now).map(Reservation)

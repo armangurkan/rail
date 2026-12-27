@@ -27,6 +27,7 @@ impl Actor {
             return Ok(());
         }
         let visits = accounts.len().saturating_mul(CONCURRENCY).min(ACCOUNT_PAGE);
+        let mut without_mail = 0;
         for _ in 0..visits {
             if self.attempts.len() >= CONCURRENCY || !self.allowed(state) {
                 break;
@@ -43,11 +44,17 @@ impl Actor {
                 .into_iter()
                 .find(|thread| !self.active.contains(&thread.thread_id))
             else {
+                without_mail += 1;
                 continue;
             };
+            without_mail = 0;
             if !self.prepare_attempt(thread, &snapshot, state).await? {
                 break;
             }
+        }
+        let is_mail_done = without_mail >= accounts.len().min(ACCOUNT_PAGE);
+        if is_mail_done && self.attempts.len() < CONCURRENCY && self.allowed(state) {
+            self.start_hint_test(&accounts, state).await?;
         }
         Ok(())
     }
@@ -150,7 +157,11 @@ impl Actor {
         .map(|_| ())
     }
 
-    async fn admit(&mut self, claim: ClaimedEvaluation, utc_day: &str) -> Result<bool, OpError> {
+    pub(super) async fn admit(
+        &mut self,
+        claim: ClaimedEvaluation,
+        utc_day: &str,
+    ) -> Result<bool, OpError> {
         let reserved = match self
             .write(SplitWrite::ReserveRequest {
                 lease: claim.lease.clone(),

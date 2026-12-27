@@ -274,6 +274,12 @@ fn full_request(request: &EvaluationRequest) -> Result<(Vec<u8>, Extras), JevErr
     Ok((bytes, Extras { evidence, hinted }))
 }
 
+/// Whether the request has room for each of its questions with a hint. A request that is too long
+/// even without them has none.
+pub(crate) fn every_hint_fits(request: &EvaluationRequest) -> bool {
+    full_request(request).is_ok_and(|(_, extras)| extras.hinted.len() == request.hinted.len())
+}
+
 /// Add one more question if the request stays inside both limits. Else leave it as it was.
 fn with_question(
     value: &mut Value,

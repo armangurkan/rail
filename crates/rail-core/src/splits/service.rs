@@ -23,6 +23,7 @@ use crate::sync::writer::WriterHandle;
 mod choices;
 mod dispatch;
 mod gate;
+mod hints;
 mod learned;
 #[path = "reward_worker.rs"]
 mod reward_worker;

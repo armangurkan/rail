@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::common::{
     atomic, bump_view, check_thread, consented, current_input, runtime, snapshot_read, thread_ref,
 };
-use super::hints::{self, answers};
+use super::hints::{self, answers, lane};
 use super::schema::refresh_job;
 use super::types::StoreResult;
 use super::{BudgetReservation, FailureKind, RequestReservation, SplitStoreError, view};
@@ -20,20 +20,23 @@ mod pending;
 
 use pending::{Pending, end_checks, leave_room_for_new_mail, pending_request};
 
-struct Job {
-    state: String,
-    suspended: bool,
+/// How many requests run at the same time.
+pub(super) const LIVE_LEASES: i64 = 2;
+
+pub(super) struct Job {
+    pub(super) state: String,
+    pub(super) suspended: bool,
     lease_id: Option<String>,
     lease_until: Option<i64>,
     generation: Option<i64>,
     input_hash: Option<String>,
     questions: String,
     attempts: u32,
-    due: i64,
+    pub(super) due: i64,
     reserved: bool,
 }
 
-fn job(conn: &Connection, id: i64) -> StoreResult<Option<Job>> {
+pub(super) fn job(conn: &Connection, id: i64) -> StoreResult<Option<Job>> {
     Ok(conn
         .query_row(
             "SELECT state,lease_id,lease_until,generation,input_hash,question_hashes_json,
@@ -128,12 +131,16 @@ pub fn lease_is_current(conn: &Connection, lease: &LeaseToken, now: i64) -> Stor
 }
 
 /// Whether this request may still leave. The mail is in the Inbox, and for a question with a hint
-/// the person still agrees to hints.
+/// the person still agrees to hints. A test asks about mail in every folder.
 fn still_wanted(conn: &Connection, lease: &LeaseToken) -> StoreResult<bool> {
+    if lease.purpose == LeasePurpose::HintTest {
+        return lane::waits(conn, lease);
+    }
     let has_hint = lease.hints.values().any(|ask| ask.arm != HintArm::Plain);
-    Ok(lease.purpose == LeasePurpose::Mail
-        && (!has_hint || hints::allowed(conn, lease.thread.account_id)?)
-        && view::eligible_thread(conn, lease.thread.thread_id)?)
+    Ok(
+        (!has_hint || hints::allowed(conn, lease.thread.account_id)?)
+            && view::eligible_thread(conn, lease.thread.thread_id)?,
+    )
 }
 
 pub fn preparation_failed(
@@ -214,7 +221,6 @@ fn claim_inner(
     };
     let mut request = pending.request;
     request.collect_mail_evidence = needs_mail_evidence(tx, &request, input)?;
-    let lease_until = now.checked_add(45).ok_or(SplitStoreError::InvalidInput)?;
     let lease = LeaseToken {
         thread: input.thread.clone(),
         lease_id: Uuid::new_v4(),
@@ -226,16 +232,29 @@ fn claim_inner(
         purpose: LeasePurpose::Mail,
         hints: pending.hints,
     };
+    grant(tx, lease, request, (&encoded, attempts), now).map(Some)
+}
+
+/// The job of this conversation belongs to one request for 45 seconds. `questions` is the list of
+/// the lease as the job keeps it, and `attempts` says how often it was sent already.
+pub(super) fn grant(
+    tx: &Transaction<'_>,
+    lease: LeaseToken,
+    request: EvaluationRequest,
+    (questions, attempts): (&str, u32),
+    now: i64,
+) -> StoreResult<ClaimedEvaluation> {
+    let lease_until = now.checked_add(45).ok_or(SplitStoreError::InvalidInput)?;
     tx.execute("UPDATE split_jobs SET state='leased',generation=?2,input_hash=?3,question_hashes_json=?4,
         lease_id=?5,lease_until=?6,attempts=?7,request_reserved=0,error_code=NULL WHERE thread_id=?1",
-        params![input.thread.thread_id,lease.generation.0,lease.input_hash.as_str(),encoded,
+        params![lease.thread.thread_id,lease.generation.0,lease.input_hash.as_str(),questions,
             lease.storage_id(),lease_until,attempts])?;
-    Ok(Some(ClaimedEvaluation {
+    Ok(ClaimedEvaluation {
         lease,
         request,
         lease_until,
         attempt: attempts + 1,
-    }))
+    })
 }
 
 fn claimable_job(
@@ -297,7 +316,7 @@ fn claim_attempt(
         [now],
         |r| r.get(0),
     )?;
-    if inflight >= 2 {
+    if inflight >= LIVE_LEASES {
         return Ok(None);
     }
     Ok(Some(attempts))
@@ -392,7 +411,10 @@ fn lease_current(
     let Some(current) = job(conn, lease.thread.thread_id)? else {
         return Ok(false);
     };
-    if (current.suspended && !(accept_reserved_response && current.reserved))
+    // The job of a test is suspended, and it can open again while the request runs. The id proves
+    // whose lease it is.
+    let is_test = lease.purpose == LeasePurpose::HintTest;
+    if (current.suspended && !is_test && !(accept_reserved_response && current.reserved))
         || current.state != "leased"
         || current.lease_id.as_deref() != Some(lease.storage_id().as_str())
         || current.generation != Some(lease.generation.0)
@@ -402,10 +424,11 @@ fn lease_current(
     {
         return Ok(false);
     }
+    // Rail prepares no mail outside the Inbox, so for a test only the revision counts.
     if !current_input(conn, lease.thread.thread_id)?.is_some_and(|(dirty, prepared, hash)| {
-        dirty == lease.dirty_revision
-            && prepared == dirty
-            && hash.as_deref() == Some(lease.input_hash.as_str())
+        let is_prepared =
+            || prepared == dirty && hash.as_deref() == Some(lease.input_hash.as_str());
+        dirty == lease.dirty_revision && (is_test || is_prepared())
     }) {
         return Ok(false);
     }
@@ -494,10 +517,15 @@ fn reserve_from_budget(
             ON CONFLICT(utc_day) DO UPDATE SET requests_started=requests_started+1",
         [&day],
     )?;
+    // The row of a test counts its own tries, so nothing of them stays for the mail itself.
+    let is_mail = lease.purpose == LeasePurpose::Mail;
     tx.execute(
-        "UPDATE split_jobs SET request_reserved=1,attempts=attempts+1 WHERE thread_id=?1",
-        [lease.thread.thread_id],
+        "UPDATE split_jobs SET request_reserved=1,attempts=attempts+?2 WHERE thread_id=?1",
+        params![lease.thread.thread_id, i64::from(is_mail)],
     )?;
+    if !is_mail {
+        lane::sent(tx, lease, now)?;
+    }
     Ok(RequestReservation::Reserved(BudgetReservation {
         utc_day: day,
         requests_started,
@@ -523,21 +551,14 @@ pub fn complete(
                     || !p.is_finite()
                     || !(0.0..=1.0).contains(p)
             })
-            || !answers::fits(lease, batch)
+            || !hints_fit(lease, batch)
         {
             return Err(SplitStoreError::InvalidInput);
         }
         super::recovery::responded(tx, lease, now)?;
-        answers::end_uses_of_another_model(tx, lease, &batch.model)?;
-        // Before the answer closes a question, and before the fact about the mail clears a vote.
-        let standing = answers::standing(tx, lease)?;
-        store_predictions(tx, lease, &answers::deciding(batch, &standing), now)?;
-        answers::record(tx, lease, batch, &standing, now)?;
-        if let Some(evidence) = batch.mail_evidence
-            && super::mail_evidence::save(tx, lease, evidence)?
-            && evidence != crate::splits::MailEvidence::Unknown
-        {
-            super::reward::evidence_available(tx, &lease.thread)?;
+        match lease.purpose {
+            LeasePurpose::Mail => keep_answers(tx, lease, batch, now)?,
+            LeasePurpose::HintTest => lane::answered(tx, lease, batch, now)?,
         }
         tx.execute("UPDATE split_jobs SET state='queued',lease_id=NULL,lease_until=NULL,request_reserved=0,
             attempts=0,question_hashes_json='{}',next_attempt_at=0,error_code=NULL WHERE thread_id=?1",[lease.thread.thread_id])?;
@@ -546,6 +567,35 @@ pub fn complete(
         bump_view(tx)?;
         Ok(true)
     })
+}
+
+fn hints_fit(lease: &LeaseToken, batch: &ValidatedBatch) -> bool {
+    match lease.purpose {
+        LeasePurpose::Mail => answers::fits(lease, batch),
+        LeasePurpose::HintTest => lane::fits(lease, batch),
+    }
+}
+
+/// What the answers about a mail change: its filing, the records of the hints, and the fact about
+/// the mail.
+fn keep_answers(
+    tx: &Transaction<'_>,
+    lease: &LeaseToken,
+    batch: &ValidatedBatch,
+    now: i64,
+) -> StoreResult<()> {
+    answers::end_uses_of_another_model(tx, lease, &batch.model)?;
+    // Before the answer closes a question, and before the fact about the mail clears a vote.
+    let standing = answers::standing(tx, lease)?;
+    store_predictions(tx, lease, &answers::deciding(batch, &standing), now)?;
+    answers::record(tx, lease, batch, &standing, now)?;
+    if let Some(evidence) = batch.mail_evidence
+        && super::mail_evidence::save(tx, lease, evidence)?
+        && evidence != crate::splits::MailEvidence::Unknown
+    {
+        super::reward::evidence_available(tx, &lease.thread)?;
+    }
+    Ok(())
 }
 
 fn store_predictions(
@@ -598,18 +648,20 @@ pub fn fail(
                 super::recovery::responded(tx, lease, now)?;
             }
         }
+        let (state, next, code) = match lease.purpose {
+            LeasePurpose::Mail if retry => ("retry", retry_at.unwrap_or(0), Some(kind.code())),
+            LeasePurpose::Mail => ("error", 0, Some(kind.code())),
+            LeasePurpose::HintTest => ("queued", 0, None),
+        };
         tx.execute(
             "UPDATE split_jobs SET state=?2,lease_id=NULL,lease_until=NULL,request_reserved=0,
             next_attempt_at=?3,error_code=?4 WHERE thread_id=?1",
-            params![
-                lease.thread.thread_id,
-                if retry { "retry" } else { "error" },
-                if retry { retry_at.unwrap_or(0) } else { 0 },
-                kind.code()
-            ],
+            params![lease.thread.thread_id, state, next, code],
         )?;
         apply_provider_failure(tx, kind, retry_at, now)?;
-        if !retry {
+        if lease.purpose == LeasePurpose::HintTest {
+            lane::failed(tx, lease, kind)?;
+        } else if !retry {
             let of = (&lease.thread, &lease.input_hash);
             end_checks(tx, of, (&lease.question_hashes, &lease.hints), now)?;
         }

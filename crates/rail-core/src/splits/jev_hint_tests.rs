@@ -141,6 +141,23 @@ fn a_hint_that_does_not_fit_is_left_out_and_the_plain_questions_stay() {
     }
 }
 
+/// A test compares three answers, so it asks about a split only when both hints have room.
+#[test]
+fn a_request_knows_whether_every_hint_fits() {
+    let both = length(&hinted_request());
+    for (used, expected) in [(both, true), (both - 1, false)] {
+        let mut request = hinted_request();
+        fill(&mut request, MAX_REQUEST_BYTES - used);
+        assert_eq!(every_hint_fits(&request), expected, "{used}");
+    }
+    assert!(every_hint_fits(&plain_questions(MAX_QUESTIONS - 2)));
+    assert!(!every_hint_fits(&plain_questions(MAX_QUESTIONS - 1)));
+    // The plain questions alone are too long.
+    let mut request = hinted_request();
+    fill(&mut request, MAX_REQUEST_BYTES);
+    assert!(!every_hint_fits(&request));
+}
+
 #[test]
 fn the_question_about_the_facts_goes_before_a_hint() {
     let mut request = plain_questions(MAX_QUESTIONS);
