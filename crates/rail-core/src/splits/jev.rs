@@ -327,8 +327,8 @@ pub fn validate_response(
 }
 
 /// Each plain question needs an answer. The answer to the question about the facts of the mail, or
-/// to a question with a hint, can be missing. An answer that nobody asked for makes the whole
-/// response invalid.
+/// to a question with a hint, can be missing, and a broken one counts as missing. An answer that
+/// nobody asked for makes the whole response invalid.
 fn decode_response(
     bytes: &[u8],
     request: &EvaluationRequest,
@@ -359,8 +359,9 @@ fn decode_response(
                 .answers
                 .insert(requested_split(id)?, probability(answer)?);
         } else if let Some((split, form)) = asked_with_a_hint(extras, id) {
-            let forms = batch.hinted.entry(split).or_default();
-            forms.insert(form, probability(answer)?);
+            if let Ok(answer) = probability(answer) {
+                batch.hinted.entry(split).or_default().insert(form, answer);
+            }
         } else {
             return invalid_response();
         }

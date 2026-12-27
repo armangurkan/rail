@@ -261,19 +261,19 @@ fn an_answer_to_a_hint_that_was_not_asked_is_refused() {
     assert!(validate_response(&body(&answers), &full).is_err());
 }
 
+/// A hint only helps the plain question. So a broken answer to it takes no plain answer away.
 #[test]
-fn a_broken_answer_to_a_hint_makes_the_response_invalid() {
+fn a_broken_answer_to_a_hint_counts_as_missing() {
     let answered = |noul: f64| {
         let mut answers = plain_answers();
         answers.push((question_id(first(), HintForm::Soft), noul));
-        validate_response(&body(&answers), &hinted_request())
+        validate_response(&body(&answers), &hinted_request()).unwrap()
     };
-    let hinted = answered(0.9).unwrap().hinted;
-    assert_eq!(hinted[&first()], [(HintForm::Soft, 0.9)].into());
-    assert_eq!(
-        answered(1.5).unwrap_err().kind,
-        JevErrorKind::InvalidResponse
-    );
+    let whole = answered(0.9);
+    assert_eq!(whole.hinted[&first()], [(HintForm::Soft, 0.9)].into());
+    let broken = answered(1.5);
+    assert!(broken.hinted.is_empty());
+    assert_eq!(broken.answers, whole.answers);
 }
 
 #[test]
