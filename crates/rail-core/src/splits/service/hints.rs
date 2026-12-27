@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use rusqlite::Connection;
+
 use super::Actor;
 use super::support::{obsolete, read, unexpected};
 use crate::error::ErrorClass;
@@ -24,7 +26,9 @@ impl Actor {
             return Ok(());
         }
         for _ in 0..HINT_STEPS {
-            if !read(self.db.clone(), repository::needs_step).await? {
+            let now = self.clock.now();
+            let look = move |conn: &Connection| repository::needs_step(conn, now);
+            if !read(self.db.clone(), look).await? {
                 // A change since `state` was read has a newer revision, so the next look sees it.
                 self.settled_hints = Some(revision);
                 return Ok(());

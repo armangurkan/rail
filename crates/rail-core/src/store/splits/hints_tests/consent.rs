@@ -221,6 +221,20 @@ fn a_reset_touches_one_split_of_one_account() {
 }
 
 /// Another program can damage the store. Rail then works without hints.
+/// A second press of the key must not send the conversations of the test again.
+#[test]
+fn a_reset_during_a_test_changes_nothing() {
+    let (mut conn, _, split) = lane::running_test(&[20, 21]);
+    let before = view_revision(&conn);
+    assert!(!write(&mut conn, |tx| grants::reset(tx, 1, split)));
+    assert_eq!(view_revision(&conn), before);
+    assert_eq!(lane::due(&conn, NOW), Some(20));
+    let ended = "UPDATE split_hint_uses SET state='not_better',tested_at=?1";
+    assert_eq!(conn.execute(ended, [NOW]).unwrap(), 1);
+    assert!(write(&mut conn, |tx| grants::reset(tx, 1, split)));
+    assert_eq!(known(&conn, split), None);
+}
+
 #[test]
 fn a_store_without_the_tables_answers_no() {
     let (mut conn, _, split) = hint_in_use();
@@ -232,7 +246,7 @@ fn a_store_without_the_tables_answers_no() {
     assert!(!allowed(&conn, 1).unwrap());
     assert!(grants::accounts(&conn).unwrap().is_empty());
     assert!(grants::active_accounts(&conn).unwrap().is_empty());
-    assert!(!needs_step(&conn).unwrap());
+    assert!(!needs_step(&conn, NOW).unwrap());
     write(&mut conn, |tx| grants::follow_switch(tx, false));
     assert!(!write(&mut conn, |tx| grants::stop(tx, 1)));
     assert!(!write(&mut conn, |tx| grants::reset(tx, 1, split)));

@@ -263,6 +263,15 @@ fn another_model_ends_the_use_and_the_plain_answer_decides() {
     assert_eq!(stored(&conn, first, split), None);
     // The answer says nothing about the hint of another split or another account.
     assert_eq!(uses(&conn), [(1, other), (2, split)]);
+    let ended: (String, i64, i64) = conn
+        .query_row(
+            "SELECT state,decided_at,tested_at FROM split_hint_uses
+             WHERE account_id=1 AND split_id=?1",
+            [split.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(ended, ("model_changed".to_owned(), NOW, NOW - 50));
     mail(&mut conn, 1, second, NEWS);
     let claimed = ask(&mut conn, &snapshot, second).unwrap();
     assert!(claimed.lease.hints.is_empty());
@@ -294,7 +303,11 @@ fn an_answer_of_another_model_leaves_a_test_that_began_meanwhile() {
     assert!(finish(&mut conn, &claimed, &batch));
     assert_eq!(decides(&conn, id, split), Some(0.1));
     let tests: i64 = conn
-        .query_row("SELECT count(*) FROM split_hint_uses", [], |row| row.get(0))
+        .query_row(
+            "SELECT count(*) FROM split_hint_uses WHERE state='testing'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(tests, 1);
 }

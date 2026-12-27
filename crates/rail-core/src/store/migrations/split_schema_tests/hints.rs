@@ -274,7 +274,7 @@ fn removing_split_storage_drops_the_tables_of_the_hint() {
 }
 
 /// Rows that no rule of the hint can read, and the statement that would write each of them.
-const REFUSED: [(&str, &str); 15] = [
+const REFUSED: [(&str, &str); 16] = [
     (
         "a use in a state that no rule knows",
         "UPDATE split_hint_uses SET state='paused'",
@@ -332,6 +332,10 @@ const REFUSED: [(&str, &str); 15] = [
         "UPDATE split_hint_uses SET model=''",
     ),
     (
+        "a test that ended before all time",
+        "UPDATE split_hint_uses SET tested_at=-1",
+    ),
+    (
         "an account that is half allowed",
         "UPDATE split_hint_accounts SET enabled=2",
     ),
@@ -348,6 +352,10 @@ fn the_store_refuses_a_row_that_no_rule_of_the_hint_can_read() {
             "{what}: {error}"
         );
     }
-    let whole = "UPDATE split_hint_uses SET state='in_use',form=1,model='jev-1.14.0'";
-    assert!(conn.execute(whole, []).unwrap() > 0);
+    for whole in [
+        "UPDATE split_hint_uses SET state='in_use',form=1,model='jev-1.14.0'",
+        "UPDATE split_hint_uses SET state='model_changed',tested_at=0",
+    ] {
+        assert!(conn.execute(whole, []).unwrap() > 0, "{whole}");
+    }
 }

@@ -4,7 +4,7 @@ use super::lane::*;
 use super::*;
 
 /// Ask the next conversation of the test. This model answers.
-fn answer_as(conn: &mut Connection, name: &str) -> i64 {
+pub(super) fn answer_as(conn: &mut Connection, name: &str) -> i64 {
     let id = due(conn, NOW).unwrap();
     let claimed = claim_test(conn, id, NOW).unwrap();
     send(conn, &claimed, NOW);

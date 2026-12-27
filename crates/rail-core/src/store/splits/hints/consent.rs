@@ -42,7 +42,8 @@ pub(in crate::store::splits) fn stop(tx: &Transaction<'_>, account: i64) -> Stor
     )
 }
 
-/// Forget what Rail found out about the hint of a split, so that a new test begins.
+/// Forget what Rail found out about the hint of a split, so that a new test begins. A test that
+/// runs goes on, because a new one would send its conversations again.
 pub(in crate::store::splits) fn reset(
     tx: &Transaction<'_>,
     account: i64,
@@ -50,7 +51,7 @@ pub(in crate::store::splits) fn reset(
 ) -> StoreResult<bool> {
     change(
         tx,
-        "DELETE FROM split_hint_uses WHERE account_id=?1 AND split_id=?2",
+        "DELETE FROM split_hint_uses WHERE account_id=?1 AND split_id=?2 AND state<>'testing'",
         params![account, split.to_string()],
     )
 }

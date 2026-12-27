@@ -88,7 +88,7 @@ pub(super) fn judge(tx: &Transaction<'_>, test: &HintUse, now: i64) -> StoreResu
     let choices = own_choices(tx, test.account, &test.split)?;
     tx.prepare_cached(
         "UPDATE split_hint_uses SET state=?3,form=?4,choices=?5,pairs=?6,wrong_plain=?7,
-             wrong_soft=?8,wrong_firm=?9,decided_at=?10
+             wrong_soft=?8,wrong_firm=?9,decided_at=?10,tested_at=?10
          WHERE account_id=?1 AND split_id=?2",
     )?
     .execute(params![

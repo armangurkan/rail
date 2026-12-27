@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS split_hint_uses (
     account_id INTEGER NOT NULL REFERENCES split_hint_accounts(account_id) ON DELETE CASCADE,
     split_id TEXT NOT NULL REFERENCES split_definitions(id) ON DELETE CASCADE,
     question_hash TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('few','testing','in_use','not_better','taken_back')),
+    state TEXT NOT NULL CHECK (state IN
+        ('few','testing','in_use','not_better','taken_back','model_changed')),
     form INTEGER CHECK (form > 0),
     model TEXT CHECK (model <> ''),
     choices INTEGER NOT NULL CHECK (choices >= 0),
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS split_hint_uses (
     wrong_soft INTEGER NOT NULL DEFAULT 0 CHECK (wrong_soft >= 0),
     wrong_firm INTEGER NOT NULL DEFAULT 0 CHECK (wrong_firm >= 0),
     decided_at INTEGER NOT NULL CHECK (decided_at >= 0),
+    -- The end of the last test of this question. Empty: this question had no test yet.
+    tested_at INTEGER CHECK (tested_at >= 0),
     PRIMARY KEY (account_id, split_id),
     CHECK ((state = 'in_use') <= (form IS NOT NULL AND model IS NOT NULL))
 );

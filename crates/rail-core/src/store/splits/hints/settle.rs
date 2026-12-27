@@ -31,13 +31,13 @@ enum Work {
 }
 
 /// Whether a small step is left to do.
-pub(crate) fn needs_step(conn: &Connection) -> StoreResult<bool> {
-    snapshot_read(conn, |conn| Ok(next(conn)?.is_some()))
+pub(crate) fn needs_step(conn: &Connection, now: i64) -> StoreResult<bool> {
+    snapshot_read(conn, |conn| Ok(next(conn, now)?.is_some()))
 }
 
 /// Do the next small step. `false`: nothing was left to do.
 pub(in crate::store::splits) fn step(tx: &Transaction<'_>, now: i64) -> StoreResult<bool> {
-    let Some(work) = next(tx)? else {
+    let Some(work) = next(tx, now)? else {
         return Ok(false);
     };
     atomic(tx, || {
@@ -54,7 +54,7 @@ pub(in crate::store::splits) fn step(tx: &Transaction<'_>, now: i64) -> StoreRes
 
 /// A key that the provider refuses stops no step: none of them asks Jev, and the person can still
 /// end a hint.
-fn next(conn: &Connection) -> StoreResult<Option<Work>> {
+fn next(conn: &Connection, now: i64) -> StoreResult<Option<Work>> {
     let state = runtime(conn)?;
     if !(state.enabled && state.ready && installed(conn)? && concerns_someone(conn)?) {
         return Ok(None);
@@ -68,7 +68,7 @@ fn next(conn: &Connection) -> StoreResult<Option<Work>> {
     if let Some(hint) = uses::worse_hint(conn)? {
         return Ok(Some(Work::TakeBack(hint)));
     }
-    Ok(plan::unplanned(conn)?.map(Work::Plan))
+    Ok(plan::unplanned(conn, now)?.map(Work::Plan))
 }
 
 /// For a person who never agreed to hints the look ends here.

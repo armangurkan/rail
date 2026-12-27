@@ -584,7 +584,7 @@ fn keep_answers(
     batch: &ValidatedBatch,
     now: i64,
 ) -> StoreResult<()> {
-    answers::end_uses_of_another_model(tx, lease, &batch.model)?;
+    answers::end_uses_of_another_model(tx, lease, &batch.model, now)?;
     // Before the answer closes a question, and before the fact about the mail clears a vote.
     let standing = answers::standing(tx, lease)?;
     store_predictions(tx, lease, &answers::deciding(batch, &standing), now)?;

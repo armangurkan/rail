@@ -3,6 +3,9 @@ use super::*;
 const BANK: &str = "bank@example.test";
 const SHOP: &str = "shop@example.test";
 
+/// Rail starts a test of the same question by itself at most once in this time.
+const REST: i64 = 24 * 60 * 60;
+
 /// A mail of this sender came, Jev answered, and the person filed it at this time.
 fn choice(
     conn: &mut Connection,
@@ -53,10 +56,11 @@ fn begun(state: &str, choices: i64) -> Option<(String, Option<i64>, i64, [i64; 4
     Some((state.to_owned(), None, choices, [0; 4]))
 }
 
-/// The test of the split ended with this state.
-fn end_with(conn: &Connection, state: &str) {
-    let ended = "UPDATE split_hint_uses SET state=?1 WHERE state='testing'";
-    assert_eq!(conn.execute(ended, [state]).unwrap(), 1);
+/// The test of the split ended at this time, and this state followed.
+fn end_with(conn: &Connection, state: &str, at: i64) {
+    let ended = "UPDATE split_hint_uses SET state=?1,decided_at=?2,tested_at=?2
+                 WHERE state='testing'";
+    assert_eq!(conn.execute(ended, params![state, at]).unwrap(), 1);
     conn.execute("DELETE FROM split_hint_tests", []).unwrap();
 }
 
@@ -205,7 +209,7 @@ fn a_split_without_a_choice_has_too_few() {
 fn ten_more_choices_start_a_new_test_after_not_better_and_nine_do_not() {
     let (mut conn, snapshot, split) = chosen(6);
     assert_eq!(steps(&mut conn), 1);
-    end_with(&conn, "not_better");
+    end_with(&conn, "not_better", NOW - REST);
     more(&mut conn, &snapshot, 107..=115);
     assert_eq!(steps(&mut conn), 0);
     assert_eq!(known(&conn, split), begun("not_better", 6));
@@ -218,10 +222,73 @@ fn ten_more_choices_start_a_new_test_after_not_better_and_nine_do_not() {
 fn a_taken_back_hint_stays_so_after_twenty_more_choices() {
     let (mut conn, snapshot, split) = chosen(6);
     assert_eq!(steps(&mut conn), 1);
-    end_with(&conn, "taken_back");
+    end_with(&conn, "taken_back", NOW - REST);
     more(&mut conn, &snapshot, 107..=126);
     assert_eq!(steps(&mut conn), 0);
     assert_eq!(known(&conn, split), begun("taken_back", 6));
+}
+
+/// Each test sends its conversations again. So none of these causes starts one right after
+/// another.
+#[test]
+fn the_next_test_of_the_same_question_waits_a_day() {
+    for (state, more_choices) in [("few", 1), ("not_better", 10), ("model_changed", 0)] {
+        let (mut conn, snapshot, split) = chosen(6);
+        assert_eq!(steps(&mut conn), 1);
+        end_with(&conn, state, NOW);
+        let choices = 6 + more_choices;
+        more(&mut conn, &snapshot, 107..=100 + choices);
+        assert_eq!(steps_at(&mut conn, NOW + REST - 1), 0, "{state}");
+        assert_eq!(known(&conn, split), begun(state, 6), "{state}");
+        assert_eq!(steps_at(&mut conn, NOW + REST), 1, "{state}");
+        assert_eq!(known(&conn, split), begun("testing", choices), "{state}");
+    }
+}
+
+/// The provider answers with one of two models in turn. Then no result holds for long, but Rail
+/// does not send the conversations of the test again and again.
+#[test]
+fn two_models_in_turn_get_one_test_a_day() {
+    let (mut conn, snapshot, split) = chosen(6);
+    assert_eq!(steps(&mut conn), 1);
+    for _ in 101..=106 {
+        lane_ends::answer_as(&mut conn, "jev-1.16.0");
+    }
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split).unwrap().0, "in_use");
+    let new = conversations(split, false).find(|id| *id > 200).unwrap();
+    mail(&mut conn, 1, new, NEWS);
+    let claimed = ask(&mut conn, &snapshot, new).unwrap();
+    assert!(claimed.lease.hints.contains_key(&split));
+    assert!(reply(&mut conn, &claimed, 0.1, Some(0.9)));
+    assert_eq!(steps_at(&mut conn, NOW + REST - 1), 0);
+    assert_eq!(known(&conn, split).unwrap().0, "model_changed");
+    assert_eq!(steps_at(&mut conn, NOW + REST), 1);
+    assert_eq!(known(&conn, split), begun("testing", 6));
+}
+
+/// The clock of the computer was wrong when the test ended. That must not hold the next one for
+/// years.
+#[test]
+fn a_test_that_ended_in_the_future_holds_no_other() {
+    let (mut conn, _, split) = chosen(6);
+    assert_eq!(steps(&mut conn), 1);
+    end_with(&conn, "model_changed", NOW + 1);
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("testing", 6));
+}
+
+/// Too few choices are no test. So the next choice does not wait.
+#[test]
+fn a_look_that_found_too_few_choices_holds_no_test() {
+    let (mut conn, snapshot, split) = chosen(3);
+    for count in [3, 4] {
+        assert_eq!(steps(&mut conn), 1);
+        assert_eq!(known(&conn, split), begun("few", count));
+        more(&mut conn, &snapshot, 101 + count..=101 + count);
+    }
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("testing", 5));
 }
 
 /// The question changes when its test has all answers, or later.
@@ -231,8 +298,8 @@ fn older_question(state: &str) -> (Connection, SplitId) {
     let form = (state == "in_use").then_some(1);
     conn.execute(
         "UPDATE split_hint_uses SET state=?1,form=?2,model=?3,question_hash='older',pairs=6,
-            wrong_plain=3,wrong_soft=2,wrong_firm=1",
-        params![state, form, MODEL],
+            wrong_plain=3,wrong_soft=2,wrong_firm=1,tested_at=?4",
+        params![state, form, MODEL, NOW],
     )
     .unwrap();
     let answers =
@@ -241,20 +308,29 @@ fn older_question(state: &str) -> (Connection, SplitId) {
     (conn, split)
 }
 
-/// The rows of the older test go: they would count in the new one, or hold it back.
+/// The rows of the older test go: they would count in the new one, or hold it back. The new
+/// question also does not wait for the day of the older one.
 #[test]
 fn a_changed_question_starts_a_new_test_in_every_state() {
-    for state in ["few", "testing", "in_use", "not_better", "taken_back"] {
+    const STATES: [&str; 6] = [
+        "few",
+        "testing",
+        "in_use",
+        "not_better",
+        "taken_back",
+        "model_changed",
+    ];
+    for state in STATES {
         let (mut conn, split) = older_question(state);
         assert_eq!(steps(&mut conn), 1, "{state}");
         assert_eq!(known(&conn, split), begun("testing", 6), "{state}");
-        let [open, models]: [i64; 2] = [
+        let [open, older]: [i64; 2] = [
             "SELECT count(*) FROM split_hint_tests
              WHERE state='waiting' AND plain IS NULL AND soft IS NULL AND firm IS NULL AND tries=0",
-            "SELECT count(model) FROM split_hint_uses",
+            "SELECT count(model)+count(tested_at) FROM split_hint_uses",
         ]
         .map(|sql| conn.query_row(sql, [], |row| row.get(0)).unwrap());
-        assert_eq!((open, models), (6, 0), "{state}");
+        assert_eq!((open, older), (6, 0), "{state}");
         assert_eq!(numbers(&conn, split).len(), 6, "{state}");
     }
 }

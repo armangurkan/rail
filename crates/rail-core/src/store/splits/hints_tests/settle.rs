@@ -113,6 +113,7 @@ fn the_end_of_a_hint_brings_every_plain_answer_back() {
             1,
         ),
         ("UPDATE split_hint_uses SET state='taken_back'", 1),
+        ("UPDATE split_hint_uses SET state='model_changed'", 1),
         ("UPDATE split_hint_uses SET form=2", 1),
         ("DELETE FROM split_hint_uses", 2),
     ] {
@@ -199,11 +200,11 @@ fn a_group_of_seventy_needs_three_steps() {
         .unwrap()
     };
     for expected in [38, 6, 0] {
-        assert!(needs_step(&conn).unwrap());
+        assert!(needs_step(&conn, NOW).unwrap());
         assert!(write(&mut conn, |tx| step(tx, NOW)));
         assert_eq!(left(&conn), expected);
     }
-    assert!(!needs_step(&conn).unwrap());
+    assert!(!needs_step(&conn, NOW).unwrap());
     assert_eq!(shown(&conn, &ids, split), vec![without_hint(); 70]);
 }
 
@@ -250,7 +251,7 @@ fn a_settled_store_is_left_alone() {
 fn a_store_without_the_tables_has_no_step() {
     let (mut conn, _) = fixture();
     allow(&conn, 1);
-    assert!(needs_step(&conn).unwrap());
+    assert!(needs_step(&conn, NOW).unwrap());
     conn.execute_batch(
         "DROP TABLE split_hint_answers; DROP TABLE split_hint_tests;
          DROP TABLE split_hint_uses; DROP TABLE split_hint_accounts;",

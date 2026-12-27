@@ -166,7 +166,7 @@ pub(super) fn allow(conn: &Connection, account: i64) {
     .unwrap();
 }
 
-/// The hint passed its test for this split of account 1, some time before the newest mail.
+/// The hint passed its test for this split of account 1, shortly before the newest mail.
 pub(super) fn put_in_use(conn: &Connection, split: SplitId, form: HintForm) {
     put_in_use_for(conn, 1, split, form);
 }
@@ -174,8 +174,8 @@ pub(super) fn put_in_use(conn: &Connection, split: SplitId, form: HintForm) {
 fn put_in_use_for(conn: &Connection, account: i64, split: SplitId, form: HintForm) {
     conn.execute(
         "INSERT INTO split_hint_uses
-            (account_id,split_id,question_hash,state,form,choices,decided_at,model)
-         SELECT ?1,id,question_hash,'in_use',?3,5,?4,?5 FROM split_definitions WHERE id=?2",
+            (account_id,split_id,question_hash,state,form,choices,decided_at,tested_at,model)
+         SELECT ?1,id,question_hash,'in_use',?3,5,?4,?4,?5 FROM split_definitions WHERE id=?2",
         params![account, split.to_string(), form.number(), NOW - 50, MODEL],
     )
     .unwrap();
@@ -247,13 +247,17 @@ fn asked_and_answered(
 
 /// The worker does the small steps of the hints until none is left. Returns their number.
 pub(super) fn steps(conn: &mut Connection) -> usize {
+    steps_at(conn, NOW)
+}
+
+fn steps_at(conn: &mut Connection, now: i64) -> usize {
     let mut count = 0;
-    while needs_step(conn).unwrap() {
-        assert!(write(conn, |tx| step(tx, NOW)), "a step without an effect");
+    while needs_step(conn, now).unwrap() {
+        assert!(write(conn, |tx| step(tx, now)), "a step without an effect");
         count += 1;
         assert!(count < 50, "the steps do not end");
     }
-    assert!(!write(conn, |tx| step(tx, NOW)));
+    assert!(!write(conn, |tx| step(tx, now)));
     count
 }
 

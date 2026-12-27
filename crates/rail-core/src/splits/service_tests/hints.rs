@@ -426,6 +426,26 @@ async fn consent_leads_to_a_test_and_then_to_use() {
     fixture.shutdown().await;
 }
 
+/// The look has no clock of its own: the next change after the day starts the test.
+#[tokio::test]
+async fn another_model_leads_to_a_test_a_day_after_the_last_one() {
+    let (mut fixture, split) = five_choices().await;
+    change(&fixture, |conn| {
+        agree(conn);
+        hint(conn, split, "model_changed", None);
+        let tested = "UPDATE split_hint_uses SET tested_at=?1";
+        conn.execute(tested, [NOW - 86_400 + 100]).unwrap();
+    });
+    fixture.no_call().await;
+    assert_eq!(state(&connection(&fixture), split), "model_changed");
+    fixture.clock.set(NOW + 100);
+    change(&fixture, |_| {});
+    fixture.service.wake().await.unwrap();
+    assert!(is_test(&fixture.call().await, split));
+    assert_eq!(state(&connection(&fixture), split), "testing");
+    fixture.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_stop_during_the_test_ends_it() {
     let (mut fixture, split) = five_choices().await;

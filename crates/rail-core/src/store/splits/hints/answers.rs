@@ -163,13 +163,19 @@ pub(in crate::store::splits) fn end_uses_of_another_model(
     tx: &Transaction<'_>,
     lease: &LeaseToken,
     model: &str,
+    now: i64,
 ) -> StoreResult<()> {
     for split in lease.hints.keys() {
         tx.prepare_cached(
-            "DELETE FROM split_hint_uses
+            "UPDATE split_hint_uses SET state='model_changed',decided_at=?4
              WHERE account_id=?1 AND split_id=?2 AND state='in_use' AND model<>?3",
         )?
-        .execute(params![lease.thread.account_id, split.to_string(), model])?;
+        .execute(params![
+            lease.thread.account_id,
+            split.to_string(),
+            model,
+            now
+        ])?;
     }
     Ok(())
 }

@@ -15,6 +15,10 @@ const TEST_CHOICES: usize = 20;
 /// The choices that a split needs for a new test after the plain question was as good.
 const MORE_CHOICES: i64 = 10;
 
+/// Rail starts a test of the same question by itself at most once in this time, because each test
+/// sends its conversations again.
+const TEST_REST: i64 = 24 * 60 * 60;
+
 /// A split of an account that needs a look at its choices.
 pub(super) struct Unplanned {
     account: i64,
@@ -28,25 +32,36 @@ struct Known {
     state: String,
     question_hash: String,
     choices: i64,
+    tested_at: Option<i64>,
 }
 
 impl Known {
     /// Another question makes each earlier result worthless. Rail took a hint back for errors in
     /// real use, so more choices do not bring it back.
-    fn is_outdated(&self, split: &Unplanned) -> bool {
-        self.question_hash != split.question_hash
-            || match self.state.as_str() {
+    fn is_outdated(&self, split: &Unplanned, now: i64) -> bool {
+        if self.question_hash != split.question_hash {
+            return true;
+        }
+        !self.rests(now)
+            && match self.state.as_str() {
                 "few" => self.choices != split.choices,
                 "not_better" => split.choices >= self.choices + MORE_CHOICES,
+                "model_changed" => true,
                 _ => false,
             }
+    }
+
+    /// A test that ended in the future ended under a wrong clock, and holds no other one.
+    fn rests(&self, now: i64) -> bool {
+        self.tested_at
+            .is_some_and(|at| (0..TEST_REST).contains(&(now - at)))
     }
 }
 
 /// The next split whose choices can start a test, or are too few for one.
-pub(super) fn unplanned(conn: &Connection) -> StoreResult<Option<Unplanned>> {
+pub(super) fn unplanned(conn: &Connection, now: i64) -> StoreResult<Option<Unplanned>> {
     let mut statement = conn.prepare_cached(
-        "SELECT a.account_id,d.id,d.question_hash,u.state,u.question_hash,u.choices
+        "SELECT a.account_id,d.id,d.question_hash,u.state,u.question_hash,u.choices,u.tested_at
          FROM split_hint_accounts a CROSS JOIN split_definitions d
          LEFT JOIN split_hint_uses u ON u.account_id=a.account_id AND u.split_id=d.id
          WHERE d.enabled=1 AND d.question_hash<>''
@@ -67,10 +82,11 @@ pub(super) fn unplanned(conn: &Connection) -> StoreResult<Option<Unplanned>> {
                 state,
                 question_hash: row.get(4)?,
                 choices: row.get(5)?,
+                tested_at: row.get(6)?,
             }),
             None => None,
         };
-        if known.is_none_or(|known| known.is_outdated(&split)) && allowed(conn, account)? {
+        if known.is_none_or(|known| known.is_outdated(&split, now)) && allowed(conn, account)? {
             return Ok(Some(split));
         }
     }

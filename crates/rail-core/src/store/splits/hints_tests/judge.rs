@@ -42,12 +42,16 @@ fn judged(rows: &[Tested], failed: i64) -> (String, Option<i64>, [i64; 4]) {
         })
         .unwrap();
     assert_eq!(left, 0, "the rows of a finished test go");
-    let [model, decided]: [bool; 2] = ["model='jev-1.14.0'", "decided_at=1700000000"]
-        .map(|same| format!("SELECT {same} FROM split_hint_uses"))
-        .map(|sql| conn.query_row(&sql, [], |row| row.get(0)).unwrap());
+    let [model, decided, tested]: [bool; 3] = [
+        "model='jev-1.14.0'",
+        "decided_at=1700000000",
+        "tested_at IS 1700000000",
+    ]
+    .map(|same| format!("SELECT {same} FROM split_hint_uses"))
+    .map(|sql| conn.query_row(&sql, [], |row| row.get(0)).unwrap());
     assert!(
-        model && decided,
-        "the model of the test and the time of the result"
+        model && decided && tested,
+        "the model of the test, and the time of the result and of the test"
     );
     let (state, form, choices, numbers) = known(&conn, split).unwrap();
     assert_eq!(choices, i64::try_from(rows.len()).unwrap() + failed);
