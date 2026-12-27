@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use super::doubts;
 use super::evidence::{Tally, direction_number, tallies};
 use super::plan::{self, Unplanned};
 use super::uses::{self, HintUse};
@@ -19,9 +20,12 @@ use crate::store::splits::types::StoreResult;
 /// write lock is held for longer than 10 ms.
 const PAGE: i64 = 16;
 
+/// The same for doubts. The lessons read each of these mails again.
+const DOUBTS: i64 = 4;
+
 /// The next work, in the order in which it is done.
 enum Work {
-    /// Some answers do not have the effect that they should have now.
+    /// Some answers or doubts do not have the effect that they should have now.
     Settle(Unsettled),
     /// A test compares a choice that the person took back or changed.
     EndOldChoices,
@@ -35,10 +39,11 @@ enum Work {
 
 /// The statements of a look that read answers. A test counts their steps.
 #[cfg(test)]
-pub(in crate::store::splits) const READS_ANSWERS: [&str; 5] = [
+pub(in crate::store::splits) const READS_ANSWERS: [&str; 6] = [
     CONCERNS,
     NEXT_HABIT,
-    WRONG_EFFECT,
+    WRONG_ANSWERS,
+    WRONG_DOUBTS,
     uses::CORRECTED,
     uses::ASKED,
 ];
@@ -46,18 +51,26 @@ pub(in crate::store::splits) const READS_ANSWERS: [&str; 5] = [
 const CONCERNS: &str = "SELECT EXISTS(SELECT 1 FROM split_hint_accounts)
     OR EXISTS(SELECT 1 FROM split_hint_answers WHERE in_use=1)";
 
-/// The first habit behind these values, among the answers with a hint that decide now.
+/// The first habit behind these values, among the answers of one kind that have an effect now.
 const NEXT_HABIT: &str = "SELECT account_id,split_id,sender,direction>0,form,question_hash
     FROM split_hint_answers
-    WHERE in_use=1 AND arm='hint'
+    WHERE in_use=1 AND arm=?7
       AND (account_id,split_id,sender,direction,form,question_hash)>(?1,?2,?3,?4,?5,?6)
     ORDER BY account_id,split_id,sender,direction,form,question_hash LIMIT 1";
 
 /// Conversations with the wrong effect: the answer that should decide, and the text that it is
 /// about.
-const WRONG_EFFECT: &str = "SELECT thread_id,CASE WHEN in_use THEN plain ELSE hinted END,input_hash
+const WRONG_ANSWERS: &str =
+    "SELECT thread_id,CASE WHEN in_use THEN plain ELSE hinted END,input_hash
      FROM split_hint_answers
      WHERE in_use=?7 AND arm='hint' AND account_id=?1 AND split_id=?2 AND sender=?3
+       AND direction=?4 AND form=?5 AND question_hash=?6
+     LIMIT ?8";
+
+/// Conversations about which a doubt has the wrong effect. The second value: the lesson files
+/// the mail into the split when no doubt holds it.
+const WRONG_DOUBTS: &str = "SELECT thread_id,doubted>0 FROM split_hint_answers
+     WHERE doubted IS NOT NULL AND in_use=?7 AND account_id=?1 AND split_id=?2 AND sender=?3
        AND direction=?4 AND form=?5 AND question_hash=?6
      LIMIT ?8";
 
@@ -122,22 +135,92 @@ struct Group {
     question_hash: String,
 }
 
+/// What an answer with a hint does while its hint is in use.
+#[derive(Clone, Copy)]
+enum Effect {
+    /// It decides about the mail.
+    Answer,
+    /// It questions the lesson that decided about the mail.
+    Doubt,
+}
+
+impl Effect {
+    fn arm(self) -> &'static str {
+        match self {
+            Self::Answer => "hint",
+            Self::Doubt => "check",
+        }
+    }
+}
+
 /// A group in which some answers have the wrong effect.
 struct Unsettled {
     group: Group,
-    /// Whether the answers with the hint should decide now.
+    effect: Effect,
+    /// Whether the answers with the hint should have their effect now.
     is_in_force: bool,
+}
+
+impl Unsettled {
+    /// The next answers with the wrong effect.
+    fn next_page<T>(
+        &self,
+        conn: &Connection,
+        read: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> StoreResult<Vec<T>> {
+        let (sql, most) = match self.effect {
+            Effect::Answer => (WRONG_ANSWERS, PAGE),
+            Effect::Doubt => (WRONG_DOUBTS, DOUBTS),
+        };
+        let mut statement = conn.prepare_cached(sql)?;
+        let values = params![
+            self.group.account,
+            self.group.split,
+            self.group.sender,
+            direction_number(self.group.direction),
+            self.group.form,
+            self.group.question_hash,
+            !self.is_in_force,
+            most
+        ];
+        let rows = statement.query_map(values, read)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The answer about this conversation has the right effect from now on.
+    fn mark(&self, tx: &Transaction<'_>, id: i64) -> StoreResult<()> {
+        tx.prepare_cached(
+            "UPDATE split_hint_answers SET in_use=?3 WHERE thread_id=?1 AND split_id=?2",
+        )?
+        .execute(params![id, self.group.split, self.is_in_force])?;
+        Ok(())
+    }
 }
 
 /// The first group with an answer that has the wrong effect. This runs after each change of the
 /// view, so it asks once for each habit and does not read all answers.
 fn unsettled(conn: &Connection) -> StoreResult<Option<Unsettled>> {
     let hints = InForce::all(conn)?;
+    for effect in [Effect::Answer, Effect::Doubt] {
+        let found = unsettled_with(conn, &hints, effect)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+fn unsettled_with(
+    conn: &Connection,
+    hints: &[InForce],
+    effect: Effect,
+) -> StoreResult<Option<Unsettled>> {
     let mut last = None;
-    while let Some(group) = next_habit(conn, last.as_ref())? {
+    while let Some(group) = next_habit(conn, effect, last.as_ref())? {
         if !hints.iter().any(|hint| hint.covers(&group)) {
             return Ok(Some(Unsettled {
                 group,
+                effect,
                 is_in_force: false,
             }));
         }
@@ -146,17 +229,23 @@ fn unsettled(conn: &Connection) -> StoreResult<Option<Unsettled>> {
     for group in hints.iter().flat_map(InForce::groups) {
         let answers = Unsettled {
             group,
+            effect,
             is_in_force: true,
         };
-        if !next_page(conn, &answers)?.is_empty() {
+        let page: Vec<i64> = answers.next_page(conn, |row| row.get(0))?;
+        if !page.is_empty() {
             return Ok(Some(answers));
         }
     }
     Ok(None)
 }
 
-/// The habit after `last` in which an answer with a hint decides now.
-fn next_habit(conn: &Connection, last: Option<&Group>) -> StoreResult<Option<Group>> {
+/// The habit after `last` in which an answer has this effect now.
+fn next_habit(
+    conn: &Connection,
+    effect: Effect,
+    last: Option<&Group>,
+) -> StoreResult<Option<Group>> {
     let read = |row: &Row<'_>| {
         Ok(Group {
             account: row.get(0)?,
@@ -169,7 +258,7 @@ fn next_habit(conn: &Connection, last: Option<&Group>) -> StoreResult<Option<Gro
     };
     let mut statement = conn.prepare_cached(NEXT_HABIT)?;
     let Some(last) = last else {
-        let first = params![i64::MIN, "", "", 0, 0, ""];
+        let first = params![i64::MIN, "", "", 0, 0, "", effect.arm()];
         return Ok(statement.query_row(first, read).optional()?);
     };
     // SQLite starts to read at these values, and it would read all answers of the last habit
@@ -181,7 +270,8 @@ fn next_habit(conn: &Connection, last: Option<&Group>) -> StoreResult<Option<Gro
         last.sender,
         direction_number(last.direction),
         last.form,
-        behind
+        behind,
+        effect.arm()
     ];
     Ok(statement.query_row(values, read).optional()?)
 }
@@ -250,19 +340,25 @@ impl InForce {
     }
 }
 
-/// Give the next answers of a group their right effect. Both answers to a question stand in its
-/// row, so nothing goes to Jev. The lessons do not decide again: the question was open, so none of
-/// them had decided it.
+/// Give the next answers of a group their right effect. Nothing goes to Jev for that.
 fn settle(tx: &Transaction<'_>, answers: &Unsettled) -> StoreResult<()> {
-    let Unsettled { group, is_in_force } = answers;
-    let page = next_page(tx, answers)?;
+    let ids = match answers.effect {
+        Effect::Answer => settle_answers(tx, answers)?,
+        Effect::Doubt => settle_doubts(tx, answers)?,
+    };
+    reproject_action(tx, &ids)
+}
+
+/// Both answers to a question stand in its row. The lessons do not decide again: the question
+/// was open, so none of them had decided it.
+fn settle_answers(tx: &Transaction<'_>, answers: &Unsettled) -> StoreResult<Vec<i64>> {
+    let group = &answers.group;
+    let page: Vec<(i64, f64, String)> =
+        answers.next_page(tx, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     // An older Rail does not know these rows. It can have asked again, about a newer text.
     let mut decide = tx.prepare_cached(
         "UPDATE split_predictions SET probability=?3
          WHERE thread_id=?1 AND split_id=?2 AND input_hash=?4 AND question_hash=?5",
-    )?;
-    let mut mark = tx.prepare_cached(
-        "UPDATE split_hint_answers SET in_use=?3 WHERE thread_id=?1 AND split_id=?2",
     )?;
     for (id, answer, input_hash) in &page {
         decide.execute(params![
@@ -272,26 +368,20 @@ fn settle(tx: &Transaction<'_>, answers: &Unsettled) -> StoreResult<()> {
             input_hash,
             group.question_hash
         ])?;
-        mark.execute(params![id, group.split, is_in_force])?;
+        answers.mark(tx, *id)?;
     }
-    let ids: Vec<i64> = page.into_iter().map(|(id, ..)| id).collect();
-    reproject_action(tx, &ids)
+    Ok(page.into_iter().map(|(id, ..)| id).collect())
 }
 
-/// The next conversations of a group with the wrong effect.
-fn next_page(conn: &Connection, answers: &Unsettled) -> StoreResult<Vec<(i64, f64, String)>> {
-    let Unsettled { group, is_in_force } = answers;
-    let mut statement = conn.prepare_cached(WRONG_EFFECT)?;
-    let values = params![
-        group.account,
-        group.split,
-        group.sender,
-        direction_number(group.direction),
-        group.form,
-        group.question_hash,
-        !is_in_force,
-        PAGE
-    ];
-    let rows = statement.query_map(values, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+/// A doubt that ends lets the lessons file the mail, and one that comes back takes the mail from
+/// them. With a lesson that keeps the mail out of the split, the mail is in the Inbox anyway.
+fn settle_doubts(tx: &Transaction<'_>, answers: &Unsettled) -> StoreResult<Vec<i64>> {
+    let page: Vec<(i64, bool)> = answers.next_page(tx, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    for (id, files_the_mail) in &page {
+        answers.mark(tx, *id)?;
+        if *files_the_mail {
+            doubts::decide_again(tx, *id)?;
+        }
+    }
+    Ok(page.into_iter().map(|(id, _)| id).collect())
 }

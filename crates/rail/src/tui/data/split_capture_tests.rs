@@ -48,6 +48,7 @@ fn snapshot() -> SplitListResponse {
             unsorted: Some(1),
             splits: Default::default(),
         },
+        waiting: Default::default(),
         service_status: SplitServiceStatus {
             pause_reason: None,
             pending_count: 0,

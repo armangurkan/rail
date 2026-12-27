@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::common::{ReviewedMail, reviewed_mail};
+use super::hints::doubts::{Doubt, respecting_doubt};
 use super::{SplitStoreError, mail_evidence, personal, types::StoreResult};
 use crate::ops::splits::{
     SplitTeachAction, SplitTeachEpoch, SplitTeachProposal, SplitTeachProposalSource,
@@ -39,6 +40,17 @@ struct Events {
     supported: bool,
 }
 
+impl Events {
+    const fn new() -> Self {
+        Self {
+            feedback: Vec::new(),
+            names: Vec::new(),
+            ordinals: Vec::new(),
+            supported: true,
+        }
+    }
+}
+
 pub(crate) fn has_work(conn: &Connection) -> StoreResult<bool> {
     let current = super::consent::current_sql("a");
     Ok(conn
@@ -51,17 +63,18 @@ pub(crate) fn has_work(conn: &Connection) -> StoreResult<bool> {
 }
 
 /// The answers to a suggestion, oldest first. `hash` belongs to the question whose names the
-/// caller compares.
+/// caller compares. With a doubt, only the answers that came after it.
 fn events(
     conn: &Connection,
     (account, split): (i64, &str),
     cutoff: i64,
     omit: Option<i64>,
     hash: Option<&str>,
+    doubt: Option<&Doubt<'_>>,
 ) -> StoreResult<Events> {
     let names = personal::noted_names("?5");
     let mut query = conn.prepare_cached(&format!(
-        "SELECT e.ordinal,e.shown,e.decision,e.features,{names}
+        "SELECT e.ordinal,e.shown,e.decision,e.features,{names},e.thread_id
         FROM split_personal_examples e
         LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
         WHERE e.account_id=?1 AND e.split_id=?2 AND e.shown IS NOT NULL AND e.ordinal<=?3
@@ -69,19 +82,20 @@ fn events(
         ORDER BY e.ordinal LIMIT 129"
     ))?;
     let mut rows = query.query(params![account, split, cutoff, omit, hash])?;
-    let mut out = Events {
-        feedback: Vec::new(),
-        names: Vec::new(),
-        ordinals: Vec::new(),
-        supported: true,
-    };
+    let mut out = Events::new();
     while let Some(row) = rows.next()? {
+        let decision = personal::decision(row.get(2)?)?;
+        if let Some(doubt) = doubt
+            && !doubt.is_before_choice(conn, row.get(5)?, decision)?
+        {
+            continue;
+        }
         let Some(features) = Features::decode(&row.get::<_, Vec<u8>>(3)?) else {
             out.supported = false;
             break;
         };
         let shown = personal::decision(row.get(1)?)?;
-        let reward = if shown == personal::decision(row.get(2)?)? {
+        let reward = if shown == decision {
             HumanReward::Accept
         } else {
             HumanReward::Reverse
@@ -133,6 +147,8 @@ impl Policy {
             .optional()?)
     }
 
+    /// What the trained model says about a mail, and the ordinal of the answer that supports it. An
+    /// answer from before a doubt of Jev does not put the mail into the split.
     fn vote(
         &self,
         conn: &Connection,
@@ -146,25 +162,28 @@ impl Policy {
         let Some(model) = BanditModel::decode(bytes) else {
             return Ok(None);
         };
-        let retained = events(
-            conn,
-            (thread.account_id, split),
-            self.cutoff,
-            Some(thread.thread_id),
-            Some(&self.hash),
-        )?;
-        if !retained.supported {
-            return Ok(None);
-        }
-        Ok(model
-            .propose_named(
-                (query, question.seen_in(input)),
-                &retained.feedback,
-                &retained.names,
-                question,
-                &thread.account_address,
-            )
-            .map(|(decision, index)| (decision, retained.ordinals[index])))
+        respecting_doubt(conn, thread, split, |doubt| {
+            let retained = events(
+                conn,
+                (thread.account_id, split),
+                self.cutoff,
+                Some(thread.thread_id),
+                Some(&self.hash),
+                doubt,
+            )?;
+            if !retained.supported {
+                return Ok(None);
+            }
+            Ok(model
+                .propose_named(
+                    (query, question.seen_in(input)),
+                    &retained.feedback,
+                    &retained.names,
+                    question,
+                    &thread.account_address,
+                )
+                .map(|(decision, index)| (decision, retained.ordinals[index])))
+        })
     }
 
     /// Whether the lessons about similar mail say the opposite of this vote. The person taught

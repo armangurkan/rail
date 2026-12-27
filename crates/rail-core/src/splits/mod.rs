@@ -19,7 +19,7 @@ pub use mail_evidence::MailEvidence;
 pub use model::*;
 pub(crate) use normalize::normalize_mailbox;
 pub use normalize::{AddressError, normalize_sender};
-pub(crate) use resolve::INCLUDED_ABOVE;
+pub(crate) use resolve::{INCLUDED_ABOVE, kind_of_answer};
 pub use resolve::{remains_unsorted, resolve_split, resolve_with_filter_mode};
 
 #[cfg(test)]

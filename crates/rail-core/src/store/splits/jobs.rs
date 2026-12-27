@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::common::{
     atomic, bump_view, check_thread, consented, current_input, runtime, snapshot_read, thread_ref,
 };
-use super::hints::{self, answers, lane};
+use super::hints::{self, answers, doubts, lane};
 use super::schema::refresh_job;
 use super::types::StoreResult;
 use super::{BudgetReservation, FailureKind, RequestReservation, SplitStoreError, view};
@@ -587,8 +587,10 @@ fn keep_answers(
     answers::end_uses_of_another_model(tx, lease, &batch.model, now)?;
     // Before the answer closes a question, and before the fact about the mail clears a vote.
     let standing = answers::standing(tx, lease)?;
+    let questioned = doubts::starting(tx, lease, batch, &standing)?;
     store_predictions(tx, lease, &answers::deciding(batch, &standing), now)?;
-    answers::record(tx, lease, batch, &standing, now)?;
+    answers::record(tx, lease, batch, &standing, &questioned, now)?;
+    doubts::hold(tx, lease.thread.thread_id, &questioned)?;
     if let Some(evidence) = batch.mail_evidence
         && super::mail_evidence::save(tx, lease, evidence)?
         && evidence != crate::splits::MailEvidence::Unknown

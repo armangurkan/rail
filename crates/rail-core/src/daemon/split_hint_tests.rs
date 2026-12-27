@@ -437,6 +437,31 @@ async fn new_mail_is_sorted_with_the_hint_until_the_stop() {
     s.daemon.stop().await;
 }
 
+/// Jev answered with the hint about two new conversations. In the store, the second answer becomes
+/// a doubt about a lesson.
+#[tokio::test]
+async fn the_list_names_the_mail_that_waits_for_a_word_of_the_person() {
+    let s = Session::start_with(NINTH_IS_PLAIN.parse().unwrap()).await;
+    s.file_all().await;
+    s.agree(ACCOUNT).await.unwrap();
+    s.until(TESTED, 1).await;
+    assert_eq!(s.receive(5..7).await, [1, 1]);
+    let listed = super::teach::published(&s.client).await;
+    assert_eq!(listed.waiting, WaitingMail::default());
+
+    let doubt = "UPDATE split_hint_answers SET arm='check',doubted=-1
+        WHERE thread_id=(SELECT id FROM threads WHERE subject='subject mail-6')";
+    let store = Store::open(&s.paths.db_file()).unwrap();
+    assert_eq!(store.conn().execute(doubt, []).unwrap(), 1);
+    let waiting = super::teach::published(&s.client).await.waiting;
+    assert_eq!((waiting.total, waiting.first.len()), (1, 1));
+    let named = &waiting.first[0];
+    assert_eq!(named.thread.account_address, ACCOUNT);
+    assert_eq!(named.subject, "subject mail-6");
+    assert_eq!(named.split_id, s.jev.split);
+    s.daemon.stop().await;
+}
+
 #[tokio::test]
 async fn a_yes_needs_the_confirmation_of_the_window() {
     let s = Session::start().await;

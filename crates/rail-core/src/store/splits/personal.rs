@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
+use super::hints::doubts::{Doubt, respecting_doubt};
 use super::types::StoreResult;
 use super::{SplitStoreError, input, thread_ref};
 use crate::ops::splits::SplitTeachApplyRequest;
@@ -612,7 +613,8 @@ fn decide(
 }
 
 /// What the lessons of one split say about a mail, and the ordinal of the lesson that decides.
-/// `hash` belongs to `question`: the names in a note with another hash do not count.
+/// `hash` belongs to `question`: the names in a note with another hash do not count. A lesson from
+/// before a doubt of Jev does not put the mail into the split.
 pub(super) fn classify_scope(
     conn: &Connection,
     thread: &ThreadRef,
@@ -621,9 +623,29 @@ pub(super) fn classify_scope(
     hash: &str,
     (words, input): (&Features, &CanonicalInput),
 ) -> StoreResult<Option<(RuleDecision, i64)>> {
+    respecting_doubt(conn, thread, split, |doubt| {
+        let read = lessons_about_other_mail(conn, thread, (split, hash), doubt)?;
+        let Some((lessons, ordinals)) = read else {
+            return Ok(None);
+        };
+        let query = (words, question.seen_in(input));
+        let owner = &thread.account_address;
+        let found = personalization::decide_named(query, &lessons, question, owner);
+        Ok(found.map(|(choice, index)| (choice, ordinals[index])))
+    })
+}
+
+/// The lessons of one split about other mail, newest first, and their ordinals. With a doubt, only
+/// those from choices that came after it. `None`: this Rail cannot read one of them.
+fn lessons_about_other_mail(
+    conn: &Connection,
+    thread: &ThreadRef,
+    (split, hash): (&str, &str),
+    doubt: Option<&Doubt<'_>>,
+) -> StoreResult<Option<(Vec<Lesson>, Vec<i64>)>> {
     let names = noted_names("?4");
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT e.decision,e.features,e.ordinal,{names}
+        "SELECT e.decision,e.features,e.ordinal,{names},e.thread_id
         FROM split_personal_examples e
         LEFT JOIN split_choice_notes n ON n.thread_id=e.thread_id AND n.split_id=e.split_id
         WHERE e.account_id=?1 AND e.split_id=?2 AND e.thread_id<>?3 AND e.shown IS NULL
@@ -633,6 +655,12 @@ pub(super) fn classify_scope(
     let mut lessons = Vec::new();
     let mut ordinals = Vec::new();
     while let Some(record) = records.next()? {
+        let decision = decision(record.get(0)?)?;
+        if let Some(doubt) = doubt
+            && !doubt.is_before_choice(conn, record.get(4)?, decision)?
+        {
+            continue;
+        }
         let bytes = record
             .get_ref(1)?
             .as_blob()
@@ -641,15 +669,13 @@ pub(super) fn classify_scope(
             return Ok(None);
         };
         lessons.push(Lesson {
-            decision: decision(record.get(0)?)?,
+            decision,
             features,
             names: record.get(3)?,
         });
-        ordinals.push(record.get::<_, i64>(2)?);
+        ordinals.push(record.get(2)?);
     }
-    let query = (words, question.seen_in(input));
-    let found = personalization::decide_named(query, &lessons, question, &thread.account_address);
-    Ok(found.map(|(choice, index)| (choice, ordinals[index])))
+    Ok(Some((lessons, ordinals)))
 }
 
 fn apply_scope_choice(

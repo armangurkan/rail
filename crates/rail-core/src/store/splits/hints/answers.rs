@@ -11,7 +11,7 @@ use super::super::personal::sign;
 use super::super::schema::CURRENT_DECISION;
 use super::super::types::{SplitStoreError, StoreResult};
 use super::super::view;
-use super::{HintInUse, allowed, evidence, in_use, installed};
+use super::{HintInUse, allowed, doubts, evidence, in_use, installed};
 use crate::splits::{
     HintArm, HintAsk, HintForm, InputHash, LeaseToken, RuleDecision, SplitId, SplitResolution,
     ThreadRef, ValidatedBatch,
@@ -98,7 +98,12 @@ pub(in crate::store::splits) fn ask(
     let arm = match is_open {
         true if plain_part(thread.thread_id, &id) => HintArm::Plain,
         true => HintArm::Hint,
-        false if is_unasked_check(conn, thread.thread_id, &id)? => HintArm::Check,
+        false
+            if is_unasked_check(conn, thread.thread_id, &id)?
+                && doubts::help(conn, thread.account_id, &id)? =>
+        {
+            HintArm::Check
+        }
         false => return Ok(None),
     };
     Ok(Some(HintAsk {
@@ -152,7 +157,8 @@ pub(crate) fn checks(conn: &Connection, thread_id: i64) -> StoreResult<Vec<Split
     }
     let thread = thread_ref(conn, thread_id)?.ok_or(SplitStoreError::NotFound)?;
     for split in found {
-        if habit(conn, &thread, &split)?.is_some() {
+        if habit(conn, &thread, &split)?.is_some() && doubts::help(conn, thread.account_id, &split)?
+        {
             wanted.push(split.parse().map_err(|_| SplitStoreError::InvalidInput)?);
         }
     }
@@ -214,7 +220,8 @@ pub(in crate::store::splits) fn standing(
     Ok(standing)
 }
 
-fn hinted(batch: &ValidatedBatch, split: SplitId, ask: &HintAsk) -> Option<f64> {
+/// What Jev said to the question with this hint.
+pub(super) fn hinted(batch: &ValidatedBatch, split: SplitId, ask: &HintAsk) -> Option<f64> {
     batch.hinted.get(&split)?.get(&ask.form).copied()
 }
 
@@ -234,13 +241,22 @@ pub(in crate::store::splits) fn deciding(
     batch.answers.iter().map(decide).collect()
 }
 
-/// Keep what Jev said to each question with a hint. A question without one has no row: an older row
-/// belongs to an older text.
+/// What Jev said to one question, and the doubt that starts with it.
+#[derive(Default)]
+struct Said {
+    plain: Option<f64>,
+    hinted: Option<f64>,
+    doubted: Option<i64>,
+}
+
+/// Keep what Jev said to each question with a hint, and the doubts that start now. A question
+/// without a hint has no row: an older row belongs to an older text.
 pub(in crate::store::splits) fn record(
     tx: &Transaction<'_>,
     lease: &LeaseToken,
     batch: &ValidatedBatch,
     standing: &BTreeMap<SplitId, HintAsk>,
+    doubts: &BTreeMap<SplitId, i64>,
     now: i64,
 ) -> StoreResult<()> {
     if !installed(tx)? {
@@ -253,7 +269,12 @@ pub(in crate::store::splits) fn record(
             .filter(|(ask, hinted)| ask.arm != HintArm::Hint || hinted.is_some());
         if let Some((ask, hinted)) = kept {
             let of = (&lease.thread, &lease.input_hash);
-            store(tx, of, *split, ask, (Some(*plain), hinted), now)?;
+            let said = Said {
+                plain: Some(*plain),
+                hinted,
+                doubted: doubts.get(split).copied(),
+            };
+            store(tx, of, *split, ask, &said, now)?;
         } else {
             tx.prepare_cached("DELETE FROM split_hint_answers WHERE thread_id=?1 AND split_id=?2")?
                 .execute(params![lease.thread.thread_id, split.to_string()])?;
@@ -271,7 +292,7 @@ pub(in crate::store::splits) fn give_up(
     now: i64,
 ) -> StoreResult<()> {
     for (split, ask) in asks {
-        store(tx, (thread, input), *split, ask, (None, None), now)?;
+        store(tx, (thread, input), *split, ask, &Said::default(), now)?;
     }
     Ok(())
 }
@@ -281,7 +302,7 @@ fn store(
     (thread, input): (&ThreadRef, &InputHash),
     split: SplitId,
     ask: &HintAsk,
-    (plain, hinted): (Option<f64>, Option<f64>),
+    said: &Said,
     now: i64,
 ) -> StoreResult<()> {
     let arm = match ask.arm {
@@ -291,8 +312,8 @@ fn store(
     };
     tx.prepare_cached(
         "INSERT OR REPLACE INTO split_hint_answers(thread_id,split_id,account_id,sender,direction,
-            arm,form,input_hash,question_hash,plain,hinted,in_use,answered_at)
-         SELECT ?1,id,?3,?4,?5,?6,?7,?8,question_hash,?9,?10,?11,?12
+            arm,form,input_hash,question_hash,plain,hinted,in_use,doubted,answered_at)
+         SELECT ?1,id,?3,?4,?5,?6,?7,?8,question_hash,?9,?10,?11,?12,?13
          FROM split_definitions WHERE id=?2",
     )?
     .execute(params![
@@ -304,9 +325,10 @@ fn store(
         arm,
         ask.form.number(),
         input.as_str(),
-        plain,
-        hinted,
-        ask.arm == HintArm::Hint && hinted.is_some(),
+        said.plain,
+        said.hinted,
+        said.doubted.is_some() || (ask.arm == HintArm::Hint && said.hinted.is_some()),
+        said.doubted,
         now
     ])?;
     Ok(())

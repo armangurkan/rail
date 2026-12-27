@@ -230,7 +230,7 @@ pub(super) const fn scope_word(scope: SplitScope) -> &'static str {
     }
 }
 
-fn decision_word(decision: Option<RuleDecision>) -> &'static str {
+pub(super) fn decision_word(decision: Option<RuleDecision>) -> &'static str {
     match decision {
         Some(RuleDecision::Include) => "include",
         Some(RuleDecision::Exclude) => "exclude",

@@ -2,6 +2,7 @@
 
 pub(crate) mod answers;
 pub(crate) mod consent;
+pub(crate) mod doubts;
 pub(crate) mod evidence;
 pub(crate) mod lane;
 mod plan;

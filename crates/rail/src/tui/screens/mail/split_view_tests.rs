@@ -52,6 +52,7 @@ fn split_snapshot(state: SplitFeatureState) -> SplitListResponse {
                 (split_id(4), Some(1)),
             ]),
         },
+        waiting: Default::default(),
         service_status: SplitServiceStatus {
             pause_reason: None,
             pending_count: 0,

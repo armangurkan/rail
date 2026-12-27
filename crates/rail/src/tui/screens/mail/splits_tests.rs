@@ -85,6 +85,7 @@ fn listing() -> SplitListResponse {
             unsorted: Some(3),
             splits: BTreeMap::from([(id(1), Some(1)), (id(2), None)]),
         },
+        waiting: Default::default(),
         service_status: SplitServiceStatus {
             pause_reason: None,
             pending_count: 2,

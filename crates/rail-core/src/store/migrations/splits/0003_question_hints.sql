@@ -88,7 +88,8 @@ CREATE INDEX IF NOT EXISTS split_hint_answers_by_sender ON split_hint_answers
 CREATE INDEX IF NOT EXISTS split_hint_answers_by_time ON split_hint_answers
     (account_id, split_id, answered_at, arm) WHERE arm <> 'check';
 CREATE INDEX IF NOT EXISTS split_hint_answers_by_split ON split_hint_answers(split_id);
-CREATE INDEX IF NOT EXISTS split_hint_answers_doubted ON split_hint_answers(account_id, split_id)
+CREATE INDEX IF NOT EXISTS split_hint_answers_doubted ON split_hint_answers
+    (in_use, account_id, split_id, sender, direction, form, question_hash)
     WHERE doubted IS NOT NULL;
 
 -- The last training of the local classifier for one split of one account: the columns are those

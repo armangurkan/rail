@@ -20,6 +20,8 @@ mod bounds;
 mod checks;
 #[path = "hints_tests/consent.rs"]
 mod consent;
+#[path = "hints_tests/doubts.rs"]
+mod doubts;
 #[path = "hints_tests/evidence.rs"]
 mod evidence;
 #[path = "hints_tests/judge.rs"]
@@ -80,8 +82,11 @@ pub(super) fn arrive(
         params![id, from, text[0], text[1], at],
     )
     .unwrap();
-    conn.execute("UPDATE threads SET last_date=?2 WHERE id=?1", [id, at])
-        .unwrap();
+    conn.execute(
+        "UPDATE threads SET last_date=?2,subject=?3 WHERE id=?1",
+        params![id, at, text[0]],
+    )
+    .unwrap();
     look(conn, id);
 }
 
@@ -300,6 +305,16 @@ fn teach_as(
     split: SplitId,
     decision: RuleDecision,
 ) {
+    teach_at(conn, snapshot, (id, split), decision, NOW - 90);
+}
+
+fn teach_at(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    (id, split): (i64, SplitId),
+    decision: RuleDecision,
+    now: i64,
+) {
     let read = SplitTeachReadRequest {
         thread: thread_ref(conn, id).unwrap().unwrap(),
         expected_revision: snapshot.revision.clone(),
@@ -315,7 +330,7 @@ fn teach_as(
         expected_rules_revision: authority.rules.rules_revision,
         expected_epoch: authority.epoch,
     };
-    write(conn, |tx| rules::teach_apply(tx, &change, NOW - 90));
+    write(conn, |tx| rules::teach_apply(tx, &change, now));
 }
 
 /// What decides about this conversation in this split.
@@ -388,6 +403,19 @@ fn stored(
         "SELECT arm,plain,hinted,in_use FROM split_hint_answers WHERE thread_id=?1 AND split_id=?2",
         params![id, split.to_string()],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .optional()
+    .unwrap()
+}
+
+/// Whether Jev questions the lesson that files this mail (1) or keeps it out (-1), and whether this
+/// answer is in use.
+pub(super) fn doubt(conn: &Connection, id: i64) -> Option<(i64, bool)> {
+    conn.query_row(
+        "SELECT sign(doubted),in_use FROM split_hint_answers
+         WHERE thread_id=?1 AND doubted IS NOT NULL",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
     .unwrap()

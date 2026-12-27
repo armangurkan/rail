@@ -59,19 +59,7 @@ async fn list_snapshot(
     ctx: &DaemonContext,
     request: SplitListRequest,
 ) -> Result<SplitListResponse, OpError> {
-    let (config, revision) = match served_config(ctx).await {
-        Some(served) => served,
-        None => {
-            // A competing reconcile owns the update. The matching revisions below decide
-            // whether we can already answer with a complete snapshot.
-            if let Err(error) = ctx.splits.reconcile(ctx).await
-                && !snapshot_conflict(&error)
-            {
-                return Err(error);
-            }
-            read_config(ctx).await?
-        }
-    };
+    let (config, revision) = listed_config(ctx).await?;
     let now = ctx.splits.now();
     let pause = ctx.splits.pause_reason().await;
     let inactive = ctx.splits.inactive_reason(ctx, &config).await?;
@@ -91,6 +79,7 @@ async fn list_snapshot(
             return Err(conflict());
         }
         let counts = repository::view::counts(&tx, &accounts)?;
+        let waiting = repository::waiting_mail(&tx, &accounts)?;
         let service_status = public_status(&state, pause);
         Ok(SplitListResponse {
             hosted_accounts,
@@ -100,10 +89,25 @@ async fn list_snapshot(
             feature_state: feature_state(&state, &service_status),
             definitions: config.split_inboxes.splits,
             counts,
+            waiting,
             service_status,
         })
     })
     .await
+}
+
+/// The configuration for the list. When a competing reconcile owns the update, the matching
+/// revisions in the snapshot decide whether we can already answer with a complete one.
+async fn listed_config(ctx: &DaemonContext) -> Result<(Config, ConfigRevision), OpError> {
+    if let Some(served) = served_config(ctx).await {
+        return Ok(served);
+    }
+    if let Err(error) = ctx.splits.reconcile(ctx).await
+        && !snapshot_conflict(&error)
+    {
+        return Err(error);
+    }
+    read_config(ctx).await
 }
 
 async fn inactive_list(
@@ -129,6 +133,7 @@ async fn inactive_list(
         rules_revision: Default::default(),
         feature_state,
         hosted_accounts: Vec::new(),
+        waiting: WaitingMail::default(),
         counts: SplitCounts {
             unsorted: empty.then_some(0),
             splits: split

@@ -5,7 +5,11 @@ use std::ops::Range;
 
 use rusqlite::StatementStatus;
 
+use super::super::hints::doubts::{
+    CHOICE_AFTER, UNREAD, decide_again, help, help_sql, unread, waiting_sql,
+};
 use super::super::hints::settle::READS_ANSWERS;
+use super::doubts::{asked, doubted};
 use super::*;
 
 const SHOP: &str = "shop@example.test";
@@ -69,6 +73,13 @@ fn corrected_on_both_sides() -> live::Compared {
 
 /// The steps of SQLite's machine for the statements of one look.
 fn cost(conn: &Connection, statements: &[&str]) -> Vec<i32> {
+    steps_during(conn, statements, || {
+        assert!(!needs_step(conn, NOW).unwrap(), "something to do");
+    })
+}
+
+/// The steps of SQLite's machine for each of these statements in this work.
+fn steps_during(conn: &Connection, statements: &[&str], work: impl FnOnce()) -> Vec<i32> {
     let count = |sql: &&str| {
         let statement = conn.prepare_cached(sql).unwrap();
         assert!(statement.reset_status(StatementStatus::Run) > 0, "{sql}");
@@ -79,7 +90,7 @@ fn cost(conn: &Connection, statements: &[&str]) -> Vec<i32> {
             .unwrap()
             .reset_status(StatementStatus::VmStep);
     }
-    assert!(!needs_step(conn, NOW).unwrap(), "something to do");
+    work();
     statements.iter().map(count).collect()
 }
 
@@ -98,6 +109,131 @@ fn a_look_costs_the_same_with_four_times_as_many_answers() {
     answers.at = NOW - 1;
     answers.store(&mut all.conn, 11_200..14_800);
     assert_eq!(cost(&all.conn, &READS_ANSWERS), few);
+}
+
+/// Jev questioned a lot of mail with an earlier hint. These doubts have no effect now.
+#[test]
+fn a_look_costs_the_same_with_four_times_as_many_doubts() {
+    let mut all = corrected_on_both_sides();
+    let answers = Answers {
+        split: all.split,
+        sender: SHOP,
+        arm: "check",
+        decides: false,
+        at: NOW,
+    };
+    let earlier = "UPDATE split_hint_answers SET doubted=1,hinted=0.05,form=2
+        WHERE arm='check' AND doubted IS NULL";
+    answers.store(&mut all.conn, 10_000..10_300);
+    assert_eq!(all.conn.execute(earlier, []).unwrap(), 300);
+    let few = cost(&all.conn, &READS_ANSWERS);
+    answers.store(&mut all.conn, 10_300..11_200);
+    assert_eq!(all.conn.execute(earlier, []).unwrap(), 900);
+    assert_eq!(cost(&all.conn, &READS_ANSWERS), few);
+}
+
+/// The hint decides about a lot of mail. Jev also checks a lot of mail and questions little of it,
+/// and most of these doubts end later.
+#[test]
+fn the_waiting_mail_costs_the_same_with_four_times_as_many_answers() {
+    let (mut conn, _, split) = doubted();
+    let (list, useful) = (waiting_sql(), help_sql());
+    let cost = |conn: &Connection| {
+        steps_during(conn, &[&list, &useful], || {
+            assert_eq!(asked(conn), (vec![20], 1));
+            assert!(help(conn, 1, &split.to_string()).unwrap());
+        })
+    };
+    let checks = Answers {
+        split,
+        sender: SHOP,
+        arm: "check",
+        decides: false,
+        at: NOW,
+    };
+    let hinted = Answers {
+        arm: "hint",
+        decides: true,
+        ..checks
+    };
+    checks.store(&mut conn, 10_000..10_300);
+    hinted.store(&mut conn, 20_000..20_300);
+    let few = cost(&conn);
+    checks.store(&mut conn, 10_300..11_200);
+    hinted.store(&mut conn, 20_300..21_200);
+    assert_eq!(cost(&conn), few);
+    let ended = "UPDATE split_hint_answers SET doubted=1,hinted=0.05
+        WHERE arm='check' AND doubted IS NULL";
+    assert_eq!(conn.execute(ended, []).unwrap(), 1_200);
+    assert_eq!(cost(&conn)[0], few[0]);
+}
+
+/// The person files a lot of other mail into the split, and Jev questions none of it.
+#[test]
+fn a_doubt_costs_the_same_with_four_times_as_many_choices() {
+    let (mut conn, _, split) = doubted();
+    let useful = help_sql();
+    let cost = |conn: &Connection| {
+        steps_during(conn, &[&useful, CHOICE_AFTER], || {
+            assert!(help(conn, 1, &split.to_string()).unwrap());
+            let not_kept = conn.unchecked_transaction().unwrap();
+            decide_again(&not_kept, 20).unwrap();
+        })
+    };
+    choose_many(&mut conn, split, 10_000..10_300);
+    let few = cost(&conn);
+    choose_many(&mut conn, split, 10_300..11_200);
+    assert_eq!(cost(&conn), few);
+}
+
+/// Choices of the person about other mail, one for each number.
+fn choose_many(conn: &mut Connection, split: SplitId, numbers: Range<i64>) {
+    let tx = conn.transaction().unwrap();
+    for number in numbers {
+        let thread = "INSERT INTO threads(id,account_id,remote_id) VALUES (?1,1,'many' || ?1)";
+        tx.execute(thread, [number]).unwrap();
+        let choice = "INSERT INTO split_rules
+                (id,account_id,split_id,scope,subject,thread_id,decision,revision,updated_at)
+            VALUES ('many' || ?1,1,?2,'conversation','many' || ?1,?1,'include',?1,?3)";
+        tx.execute(choice, params![number, split.to_string(), NOW])
+            .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// Jev questions a lot of other mail. The queue asks for each changed mail whether a doubt about it
+/// needs the new text.
+#[test]
+fn the_doubt_about_one_mail_costs_the_same_with_four_times_as_many_doubts() {
+    let (mut conn, _, split) = doubted();
+    let changed = "UPDATE split_thread_state SET dirty_revision=dirty_revision+1";
+    assert!(conn.execute(changed, []).unwrap() > 1);
+    let another = "SELECT min(thread_id) FROM split_thread_state WHERE thread_id<>20";
+    let another: i64 = conn.query_row(another, [], |row| row.get(0)).unwrap();
+    let cost = |conn: &Connection| {
+        steps_during(conn, &[UNREAD], || {
+            assert!(unread(conn, 20).unwrap());
+            assert!(!unread(conn, another).unwrap());
+        })
+    };
+    let question = |conn: &mut Connection, numbers: Range<i64>| {
+        let count = usize::try_from(numbers.end - numbers.start).unwrap();
+        let checks = Answers {
+            split,
+            sender: SHOP,
+            arm: "check",
+            decides: false,
+            at: NOW,
+        };
+        checks.store(conn, numbers);
+        let doubts = "UPDATE split_hint_answers SET doubted=1,hinted=0.05,in_use=1
+            WHERE arm='check' AND doubted IS NULL";
+        assert_eq!(conn.execute(doubts, []).unwrap(), count);
+    };
+    question(&mut conn, 10_000..10_300);
+    let few = cost(&conn);
+    question(&mut conn, 10_300..11_200);
+    assert_eq!(cost(&conn), few);
 }
 
 /// The answers stay when the person stops the hints. A look must not read them all for nothing.

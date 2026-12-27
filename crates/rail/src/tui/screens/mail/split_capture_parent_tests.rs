@@ -41,6 +41,7 @@ fn listing() -> SplitListResponse {
             unsorted: Some(2),
             splits: Default::default(),
         },
+        waiting: Default::default(),
         service_status: SplitServiceStatus {
             pause_reason: None,
             pending_count: 0,

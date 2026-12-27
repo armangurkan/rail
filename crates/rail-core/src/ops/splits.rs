@@ -21,7 +21,7 @@ mod hints;
 mod teaching;
 pub use hints::{
     SplitHintConsentRequest, SplitHintConsentResponse, SplitHintResetRequest,
-    SplitHintResetResponse,
+    SplitHintResetResponse, WaitingConversation, WaitingMail,
 };
 pub use teaching::{SplitLearnedNotice, SplitTeaching, SplitTeachingState};
 
@@ -149,6 +149,9 @@ pub struct SplitListResponse {
     pub feature_state: SplitFeatureState,
     pub definitions: Vec<SplitDefinition>,
     pub counts: SplitCounts,
+    /// Mail about which Jev and the choices of the person disagree.
+    #[serde(default, skip_serializing_if = "WaitingMail::is_empty")]
+    pub waiting: WaitingMail,
     pub service_status: SplitServiceStatus,
 }
 

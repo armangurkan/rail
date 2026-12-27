@@ -28,6 +28,7 @@ pub use consent::consent_covers;
 pub(in crate::store) use consent::current_sql;
 pub(crate) use hints::consent::accounts as hint_accounts;
 pub(crate) use hints::consent::active_accounts as active_hint_accounts;
+pub(crate) use hints::doubts::waiting as waiting_mail;
 pub(crate) use hints::lane::due_test;
 pub(crate) use hints::settle::needs_step;
 pub use input::raw_conversation;

@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::splits::SplitId;
+use crate::splits::{SplitId, ThreadRef};
 
 /// Allow hints for one account, or stop them. A yes counts only after the person agreed in the
 /// window of Rail. A stop needs nothing.
@@ -41,4 +41,31 @@ pub struct SplitHintResetRequest {
 pub struct SplitHintResetResponse {
     /// Whether Rail forgot a result. False means that there was none, or that a test runs.
     pub reset: bool,
+}
+
+/// Mail about which Jev and the choices of the person disagree. It stays in the Inbox and waits
+/// for a word of the person.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingMail {
+    /// All of these conversations in the Inbox.
+    pub total: u32,
+    /// The ones with the newest mail. A window that shows one of them can name another one.
+    pub first: Vec<WaitingConversation>,
+}
+
+impl WaitingMail {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingConversation {
+    pub thread: ThreadRef,
+    pub subject: String,
+    /// The split about which the two disagree.
+    pub split_id: SplitId,
 }

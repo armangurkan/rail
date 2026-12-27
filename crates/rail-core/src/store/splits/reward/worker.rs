@@ -10,6 +10,7 @@ use crate::ops::daemon::SplitTrainingStatus;
 use crate::splits::{PreparedInput, personalization};
 use crate::store::splits::{
     common::{bump_view, consented, current_input, snapshot_read},
+    hints::doubts::questions_vote,
     personal_review,
     schema::{has_local_decision, refresh_background_job},
     thread_ref, view,
@@ -89,7 +90,7 @@ pub(crate) fn candidate(conn: &Connection) -> StoreResult<Option<Batch>> {
         let Some((account, split, revision)) = scope else {
             return Ok(None);
         };
-        let events = events(conn, (account, &split), i64::MAX, None, None)?;
+        let events = events(conn, (account, &split), i64::MAX, None, None, None)?;
         Ok(Some(Batch {
             account,
             split,
@@ -253,6 +254,11 @@ pub(crate) fn apply_scores(tx: &Transaction<'_>, scores: &Scores) -> StoreResult
     let mut changed = false;
     for vote in &scores.votes {
         if !vote_is_current(tx, thread, vote)? {
+            continue;
+        }
+        if let Some(witness) = vote.witness
+            && questions_vote(tx, thread, &vote.split, witness)?
+        {
             continue;
         }
         let signed = vote

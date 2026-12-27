@@ -400,7 +400,8 @@ pub(super) const CURRENT_DECISION: &str = "EXISTS(
               AND m.definition_hash=d.definition_hash)";
 
 /// Whether an enabled question split still waits for a hosted answer for this conversation:
-/// no manual, filter or current local decision covers it, or Jev has to check a lesson.
+/// no manual, filter or current local decision covers it, or Jev has to check a lesson. Or a doubt
+/// of Jev waits until somebody reads the changed mail.
 fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
     let pending_sql = format!(
         "SELECT EXISTS(SELECT 1 FROM split_memberships m JOIN split_definitions d
@@ -410,7 +411,9 @@ fn thread_pending(conn: &Connection, id: i64) -> StoreResult<bool> {
     let pending: bool = conn
         .prepare_cached(&pending_sql)?
         .query_row([id], |r| r.get(0))?;
-    Ok(pending || !super::hints::answers::checks(conn, id)?.is_empty())
+    Ok(pending
+        || !super::hints::answers::checks(conn, id)?.is_empty()
+        || super::hints::doubts::unread(conn, id)?)
 }
 
 fn suspend_job(conn: &Connection, id: i64, preserve_reserved: bool) -> StoreResult<()> {

@@ -135,6 +135,29 @@ fn split_list_omitted_accounts_differ_from_an_empty_view() {
     assert_eq!(empty.accounts, Some(vec![]));
 }
 
+/// An older Rail does not name this mail, and an older window refuses a field that it does not
+/// know.
+#[test]
+fn split_list_names_waiting_mail_only_when_there_is_some() {
+    let without = json!({
+        "revision": revision(), "view_revision": 1, "rules_revision": 1, "feature_state": "ready",
+        "definitions": [], "counts": {"unsorted": 0, "splits": {}},
+        "service_status": {"pause_reason": null, "pending_count": 0, "error_count": 0,
+            "requests_started_today": 0, "daily_request_limit": 0, "next_retry_at": null,
+            "budget_reset_at": 0}
+    });
+    let mut list: SplitListResponse = serde_json::from_value(without.clone()).unwrap();
+    assert_eq!(list.waiting, WaitingMail::default());
+    assert_eq!(serde_json::to_value(&list).unwrap(), without);
+
+    let waiting = json!({"total": 3, "first": [{"thread": thread(), "subject": "Invoice",
+        "split_id": "00000000-0000-4000-8000-000000000001"}]});
+    list.waiting = serde_json::from_value(waiting.clone()).unwrap();
+    let mut with = without;
+    with["waiting"] = waiting;
+    assert_eq!(serde_json::to_value(&list).unwrap(), with);
+}
+
 #[test]
 fn split_setup_secret_debug_and_mutation_unknown_fields_are_safe() {
     let sample = json!({"session_id":"00000000-0000-4000-8000-000000000001","backend":"file","api_key":"secret-test-marker"});

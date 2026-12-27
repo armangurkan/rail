@@ -4,6 +4,8 @@ use crate::ops::splits::{
 };
 use crate::store::splits::reward;
 
+#[path = "doubted_vote.rs"]
+mod doubted_vote;
 #[path = "last_look.rs"]
 mod last_look;
 

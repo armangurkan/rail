@@ -10,6 +10,7 @@ use crate::splits::{ResolutionKind, ResolutionSource};
 use crate::store::splits::choices;
 use crate::store::splits::view::resolve_thread;
 
+mod doubts;
 mod filings;
 mod forget;
 mod job;
