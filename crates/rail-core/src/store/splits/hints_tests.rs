@@ -34,6 +34,8 @@ mod plan;
 mod queue;
 #[path = "hints_tests/settle.rs"]
 mod settle;
+#[path = "hints_tests/withdrawn.rs"]
+mod withdrawn;
 
 pub(super) const NOW: i64 = 1_700_000_000;
 

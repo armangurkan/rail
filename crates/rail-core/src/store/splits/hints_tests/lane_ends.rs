@@ -228,6 +228,7 @@ fn a_test_that_gets_another_model_asks_its_conversations_again() {
     // Another split has its own test and its own model.
     start_test(&conn, other);
     mail(&mut conn, 1, 22, NEWS);
+    file(&mut conn, &snapshot, 22, other, true);
     wait(&conn, 22, other);
     let done = "UPDATE split_hint_tests SET state='answered',plain=0.2,soft=0.7,firm=0.9
                 WHERE thread_id=22";

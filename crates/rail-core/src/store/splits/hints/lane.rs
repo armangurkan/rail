@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use super::evidence::stands;
 use super::{allowed, budget_has_room};
 use crate::splits::input::ACTIVE_QUESTION_TEMPLATE;
 use crate::splits::jev::every_hint_fits;
@@ -326,18 +327,20 @@ fn lease(
     jobs::grant(tx, lease, request, (&encoded, 0), now)
 }
 
-/// Whether the test still wants each answer of this request, and the person still agrees.
+/// Whether the test still wants each answer of this request, the choices that it compares still
+/// stand, and the person still agrees.
 pub(in crate::store::splits) fn waits(conn: &Connection, lease: &LeaseToken) -> StoreResult<bool> {
     let account = lease.thread.account_id;
     if !allowed(conn, account)? {
         return Ok(false);
     }
-    let mut waiting = conn.prepare_cached(
+    let mut waiting = conn.prepare_cached(&format!(
         "SELECT 1 FROM split_hint_tests t JOIN split_hint_uses u
          ON u.account_id=t.account_id AND u.split_id=t.split_id AND u.state='testing'
          WHERE t.thread_id=?1 AND t.split_id=?2 AND t.account_id=?3 AND t.state='waiting'
-         AND t.input_hash=?4 AND u.question_hash=?5",
-    )?;
+         AND t.input_hash=?4 AND u.question_hash=?5 AND {}",
+        stands()
+    ))?;
     for (split, question) in &lease.question_hashes {
         let (thread, input) = (lease.thread.thread_id, lease.input_hash.as_str());
         let row = params![thread, split.to_string(), account, input, question.as_str()];

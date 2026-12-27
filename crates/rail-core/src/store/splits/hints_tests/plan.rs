@@ -340,7 +340,8 @@ fn a_changed_question_with_too_few_choices_leaves_no_older_row() {
     let (mut conn, split) = older_question("testing");
     let gone = "DELETE FROM split_rules WHERE thread_id IN (101,102)";
     assert_eq!(conn.execute(gone, []).unwrap(), 2);
-    assert_eq!(steps(&mut conn), 1);
+    // One step for the choices that are gone, and one for the new question.
+    assert_eq!(steps(&mut conn), 2);
     assert_eq!(known(&conn, split), begun("few", 4));
     assert!(numbers(&conn, split).is_empty());
 }

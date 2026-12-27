@@ -12,6 +12,16 @@ const EVIDENCE_CHOICES: i64 = 2;
 /// The person's own choices about one conversation.
 pub(super) const OWN: &str = "r.scope='conversation' AND r.decision IN ('include','exclude')";
 
+/// The choice that a row `t` of a test compares still stands, in the same direction. A choice that
+/// the person told Rail to forget as an example stands too: the conversation stays filed.
+pub(super) fn stands() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM split_rules r
+            WHERE r.thread_id=t.thread_id AND r.split_id=t.split_id AND r.account_id=t.account_id
+            AND {OWN} AND (r.decision='include')=(t.choice>0))"
+    )
+}
+
 /// A choice that shows no habit: an exception, or one that the person told Rail to forget. Such a
 /// mark belongs to one choice, so a newer choice about the same mail counts again.
 pub(super) const MARKED: &str = "EXISTS(SELECT 1 FROM split_choice_notes n

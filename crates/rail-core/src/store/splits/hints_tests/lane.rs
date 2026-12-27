@@ -19,12 +19,13 @@ pub(super) fn start_test(conn: &Connection, split: SplitId) {
 /// The person filed this conversation, and the test wants the answers of Jev for it.
 pub(super) fn wait(conn: &Connection, id: i64, split: SplitId) {
     let input = present(conn, id).canonical.hash;
-    conn.execute(
+    let added = conn.execute(
         "INSERT INTO split_hint_tests(thread_id,split_id,account_id,input_hash,direction,choice)
-         VALUES(?1,?2,1,?3,1,1)",
+         SELECT thread_id,split_id,account_id,?3,1,iif(decision='include',1,-1) FROM split_rules
+         WHERE thread_id=?1 AND split_id=?2 AND decision IN ('include','exclude')",
         params![id, split.to_string(), input.as_str()],
-    )
-    .unwrap();
+    );
+    assert_eq!(added.unwrap(), 1, "the person made no choice about {id}");
 }
 
 /// The sync takes this conversation out of the Inbox.
@@ -64,6 +65,16 @@ pub(super) fn running_test(ids: &[i64]) -> (Connection, SplitSnapshot, SplitId) 
         wait(&conn, *id, split);
     }
     (conn, snapshot, split)
+}
+
+/// The person filed this conversation into one more split before it left the Inbox, and that
+/// split tests its hint with it too.
+fn also_filed(conn: &mut Connection, snapshot: &SplitSnapshot, id: i64, split: SplitId) {
+    back_to_inbox(conn, id);
+    file(conn, snapshot, id, split, true);
+    archive(conn, id);
+    start_test(conn, split);
+    wait(conn, id, split);
 }
 
 pub(super) fn due(conn: &Connection, now: i64) -> Option<i64> {
@@ -423,8 +434,7 @@ fn seven_splits_need_two_requests() {
     snapshot.revision = ConfigRevision::from_bytes(b"seven splits");
     write(&mut conn, |tx| reconcile(tx, &snapshot));
     for split in &snapshot.definitions[1..] {
-        start_test(&conn, split.id);
-        wait(&conn, 20, split.id);
+        also_filed(&mut conn, &snapshot, 20, split.id);
     }
     let first = claim_test(&mut conn, 20, NOW).unwrap();
     assert_eq!(
@@ -445,10 +455,9 @@ fn seven_splits_need_two_requests() {
 /// Two splits test their hints with one conversation. Each letter of these questions takes six in
 /// the request.
 fn two_tests(letters: [usize; 2]) -> (Connection, [SplitId; 2]) {
-    let (conn, snapshot, split) = running_test(&[20]);
+    let (mut conn, snapshot, split) = running_test(&[20]);
     let splits = [split, snapshot.definitions[1].id];
-    start_test(&conn, splits[1]);
-    wait(&conn, 20, splits[1]);
+    also_filed(&mut conn, &snapshot, 20, splits[1]);
     for (split, letters) in splits.iter().zip(letters) {
         let change = "UPDATE split_definitions SET question=?2 WHERE id=?1";
         let text = "\u{1}".repeat(letters);

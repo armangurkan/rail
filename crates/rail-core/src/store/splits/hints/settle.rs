@@ -22,6 +22,8 @@ const PAGE: i64 = 32;
 enum Work {
     /// Some answers do not have the effect that they should have now.
     Settle(Unsettled),
+    /// A test compares a choice that the person took back or changed.
+    EndOldChoices,
     /// A test has all its answers.
     Judge(HintUse),
     /// A hint in use makes more errors than the plain question.
@@ -43,6 +45,7 @@ pub(in crate::store::splits) fn step(tx: &Transaction<'_>, now: i64) -> StoreRes
     atomic(tx, || {
         match work {
             Work::Settle(answers) => settle(tx, &answers)?,
+            Work::EndOldChoices => uses::end_old_choices(tx)?,
             Work::Judge(test) => uses::judge(tx, &test, now)?,
             Work::TakeBack(hint) => uses::take_back(tx, &hint, now)?,
             Work::Plan(split) => plan::plan(tx, &split, now)?,
@@ -61,6 +64,9 @@ fn next(conn: &Connection, now: i64) -> StoreResult<Option<Work>> {
     }
     if let Some(answers) = unsettled(conn)? {
         return Ok(Some(Work::Settle(answers)));
+    }
+    if uses::has_old_choice(conn)? {
+        return Ok(Some(Work::EndOldChoices));
     }
     if let Some(test) = uses::finished_test(conn)? {
         return Ok(Some(Work::Judge(test)));

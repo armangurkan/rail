@@ -11,14 +11,16 @@ use uuid::Uuid;
 
 use super::withdrawn::{connection, filed_locally, incident_arrives, teach};
 use crate::ops::OpError;
+use crate::ops::splits::SplitRouteRequest;
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 use crate::splits::jev::JevErrorKind;
 use crate::splits::service_test_support::{Call, Fixture, NOW, seed};
-use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, question_id};
+use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, SplitScope, question_id};
 use crate::store::splits::view::resolve_thread;
-use crate::store::splits::{DirtyReason, SplitWrite};
+use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
 
 mod stop;
+mod taken_back;
 
 /// Jev answered all mail, two lessons file the incidents of one sender into the first split, and
 /// the person agreed to the hint that is in use there.
@@ -99,29 +101,68 @@ fn hint(conn: &Connection, split: SplitId, state: &str, form: Option<i64>) {
     .unwrap();
 }
 
-/// Jev answered all mail, and then these conversations of account 1 left the Inbox.
-async fn filed(ids: &[i64]) -> (Fixture, SplitId) {
+/// The person puts these conversations into this split, or takes them out of it.
+async fn choose(fixture: &Fixture, split: SplitId, ids: &[i64], included: bool) {
+    let choice = fixture.read(|conn| choice(fixture, conn, split, ids, included));
+    fixture.writer.split_at(choice, NOW).await.unwrap();
+}
+
+fn choice(
+    fixture: &Fixture,
+    conn: &Connection,
+    split: SplitId,
+    ids: &[i64],
+    included: bool,
+) -> SplitWrite {
+    let threads = ids
+        .iter()
+        .map(|id| repository::thread_ref(conn, *id).unwrap().unwrap());
+    let request = SplitRouteRequest {
+        threads: threads.collect(),
+        source_split_id: (!included).then_some(split),
+        destination_split_id: included.then_some(split),
+        scope: SplitScope::Conversation,
+        expected_revision: fixture.snapshot.revision.clone(),
+        expected_rules_revision: repository::runtime(conn).unwrap().rules_revision,
+    };
+    SplitWrite::Route { request }
+}
+
+/// Jev answered all mail. Then the person put these conversations of account 1 into the first
+/// split.
+async fn chosen(ids: &[i64]) -> (Fixture, SplitId) {
     let fixture = Fixture::new(*ids.last().unwrap(), 0);
     fixture.evaluator.immediate.store(true, Ordering::SeqCst);
     fixture.enable().await;
     all_answered(&fixture).await;
     fixture.evaluator.immediate.store(false, Ordering::SeqCst);
-    let sql = connection(&fixture);
+    let split = fixture.snapshot.definitions[0].id;
+    choose(&fixture, split, ids, true).await;
+    (fixture, split)
+}
+
+/// Then these conversations left the Inbox.
+async fn filed(ids: &[i64]) -> (Fixture, SplitId) {
+    let (fixture, split) = chosen(ids).await;
+    leave_the_inbox(&fixture, ids).await;
+    (fixture, split)
+}
+
+async fn leave_the_inbox(fixture: &Fixture, ids: &[i64]) {
+    let sql = connection(fixture);
     for id in ids {
-        sql.execute(LEAVES_THE_INBOX, [id]).unwrap();
+        let leave = "DELETE FROM message_folders WHERE message_id=?1";
+        sql.execute(leave, [id]).unwrap();
     }
     let left = SplitWrite::MarkDirty {
         threads: ids.to_vec(),
         reason: DirtyReason::Eligibility,
     };
     fixture.writer.split_at(left, NOW).await.unwrap();
-    let split = fixture.snapshot.definitions[0].id;
-    (fixture, split)
 }
 
-const LEAVES_THE_INBOX: &str = "DELETE FROM message_folders WHERE message_id=?1";
-
-/// The split tests its hint with these conversations. Each can be asked from its time on.
+/// The split tests its hint with these conversations, which the person put into it. Each can be
+/// asked from its time on.
 fn start_test(fixture: &Fixture, split: SplitId, conversations: &[(i64, i64)]) {
     change(fixture, |conn| {
         agree(conn);
@@ -129,10 +170,12 @@ fn start_test(fixture: &Fixture, split: SplitId, conversations: &[(i64, i64)]) {
         for (id, from) in conversations {
             let row = "INSERT INTO split_hint_tests
                     (thread_id,split_id,account_id,input_hash,direction,choice,next_at)
-                SELECT thread_id,?2,1,coalesce(input_hash,'none'),1,1,?3
-                FROM split_thread_state WHERE thread_id=?1";
+                SELECT s.thread_id,?2,1,coalesce(s.input_hash,'none'),1,1,?3
+                FROM split_thread_state s JOIN split_rules r ON r.thread_id=s.thread_id
+                    AND r.split_id=?2 AND r.decision='include'
+                WHERE s.thread_id=?1";
             let added = conn.execute(row, params![id, split.to_string(), from]);
-            assert_eq!(added.unwrap(), 1);
+            assert_eq!(added.unwrap(), 1, "the person did not file {id}");
         }
     });
 }
@@ -340,9 +383,12 @@ async fn many_conversations_that_cannot_be_read_do_not_stop_a_test() {
     let known = "INSERT INTO split_thread_state(thread_id,incarnation) VALUES(?1,?2)";
     for id in &broken {
         seed(&sql, 1, *id);
-        sql.execute(LEAVES_THE_INBOX, [id]).unwrap();
         sql.execute(known, params![id, Uuid::new_v4().to_string()])
             .unwrap();
+    }
+    choose(&fixture, split, &broken, true).await;
+    leave_the_inbox(&fixture, &broken).await;
+    for id in &broken {
         make_unreadable(&fixture, *id);
     }
     let mut conversations: Vec<_> = broken.iter().map(|id| (*id, 0)).collect();
@@ -474,11 +520,11 @@ async fn held_look(fixture: &Fixture) -> (JoinHandle<Result<(), OpError>>, onesh
 }
 
 /// The person stops the hints after Rail counted the next request, and before it leaves.
-async fn stop_before_the_request_leaves(fixture: &mut Fixture) {
+async fn change_before_the_request_leaves(fixture: &mut Fixture, change: SplitWrite) {
     let (sent, counted) = fixture.dispatch_counts();
     let (look, release) = held_look(fixture).await;
     assert_eq!(fixture.dispatch_counts(), (sent, counted + 1));
-    fixture.writer.split_at(STOP, NOW).await.unwrap();
+    fixture.writer.split_at(change, NOW).await.unwrap();
     release.send(()).unwrap();
     look.await.unwrap().unwrap();
     fixture.no_call().await;
@@ -493,7 +539,7 @@ async fn a_stop_before_new_mail_leaves_keeps_the_hint_at_home() {
         hint(conn, split, "in_use", Some(1));
     });
     incident_arrives(&fixture, 21, 1, 0).await;
-    stop_before_the_request_leaves(&mut fixture).await;
+    change_before_the_request_leaves(&mut fixture, STOP).await;
     fixture.clock.set(NOW + 46);
     let mail = fixture.call().await;
     assert_eq!(mail.request.questions.len(), 2);
@@ -506,7 +552,7 @@ async fn a_stop_before_new_mail_leaves_keeps_the_hint_at_home() {
 async fn a_stop_before_a_test_leaves_keeps_it_at_home() {
     let (mut fixture, split) = filed(&[1]).await;
     start_test(&fixture, split, &[(1, 0)]);
-    stop_before_the_request_leaves(&mut fixture).await;
+    change_before_the_request_leaves(&mut fixture, STOP).await;
     assert_eq!(rows(&fixture), [0; 4]);
     fixture.clock.set(NOW + 46);
     fixture.no_call().await;

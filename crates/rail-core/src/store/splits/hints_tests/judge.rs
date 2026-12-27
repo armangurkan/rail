@@ -29,9 +29,9 @@ fn judged(rows: &[Tested], failed: i64) -> (String, Option<i64>, [i64; 4]) {
         };
         let [plain, soft, firm] = answers.map_or([None; 3], |all| all.map(Some));
         conn.execute(
-            "UPDATE split_hint_tests SET choice=?2,state=?3,plain=?4,soft=?5,firm=?6,tries=1
+            "UPDATE split_hint_tests SET state=?2,plain=?3,soft=?4,firm=?5,tries=1
              WHERE thread_id=?1",
-            params![id, if included { 1 } else { -1 }, state, plain, soft, firm],
+            params![id, state, plain, soft, firm],
         )
         .unwrap();
     }

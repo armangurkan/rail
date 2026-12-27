@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::evidence::OWN;
+use super::evidence::{OWN, stands};
 use crate::splits::{HintForm, INCLUDED_ABOVE};
 use crate::store::splits::types::StoreResult;
 
@@ -21,6 +21,27 @@ const PRESENT: &str = "split_hint_uses u JOIN split_definitions d
 pub(super) struct HintUse {
     account: i64,
     split: String,
+}
+
+/// Whether a test compares a choice that the person took back or changed.
+pub(super) fn has_old_choice(conn: &Connection) -> StoreResult<bool> {
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM split_hint_tests t WHERE t.state<>'failed' AND NOT {})",
+        stands()
+    );
+    let mut statement = conn.prepare_cached(&sql)?;
+    Ok(statement.query_row([], |row| row.get(0))?)
+}
+
+/// These conversations leave their test. What Jev said about them does not count either.
+pub(super) fn end_old_choices(tx: &Transaction<'_>) -> StoreResult<()> {
+    let sql = format!(
+        "UPDATE split_hint_tests AS t SET state='failed',plain=NULL,soft=NULL,firm=NULL
+         WHERE t.state<>'failed' AND NOT {}",
+        stands()
+    );
+    tx.execute(&sql, [])?;
+    Ok(())
 }
 
 /// A test in which no conversation waits for an answer.
