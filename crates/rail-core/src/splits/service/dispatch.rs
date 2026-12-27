@@ -4,7 +4,7 @@ use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
 
 use super::support::{failure_kind, obsolete, pending_definitions, read, retry_at, unexpected};
-use super::{ACCOUNT_PAGE, Actor, AttemptResult, CONCURRENCY};
+use super::{ACCOUNT_PAGE, Actor, AttemptResult, CONCURRENCY, answer_or_stop};
 use crate::ops::OpError;
 use crate::splits::input::evaluation_request;
 use crate::splits::{
@@ -215,6 +215,9 @@ impl Actor {
     async fn start(&mut self, claim: ClaimedEvaluation) -> Result<bool, OpError> {
         #[cfg(test)]
         self.admission.wait().await;
+        // The request hears a stop from here on. So a stop after the last check calls it back,
+        // and the check itself sees each earlier one.
+        let stop = self.recall.listen(&claim);
         let current = self.dispatch_current(claim.lease.clone()).await?;
         let Some(epoch) = self.permit_epoch else {
             return Ok(false);
@@ -230,7 +233,7 @@ impl Actor {
         self.active.insert(claim.lease.thread.thread_id);
         let attempt = async move {
             let result = if gate.current() == epoch {
-                Some(evaluator.evaluate(&claim.request, &key).await)
+                answer_or_stop(evaluator.evaluate(&claim.request, &key), stop).await
             } else {
                 None
             };

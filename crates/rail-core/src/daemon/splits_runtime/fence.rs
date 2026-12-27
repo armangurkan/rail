@@ -46,6 +46,17 @@ impl SplitRuntime {
         Ok(epoch)
     }
 
+    /// End each open request with a hint of this account, and wait until none is left. Without an
+    /// actor no request is open.
+    pub(in crate::daemon) async fn recall_hints(&self, account: i64) {
+        let running = self.running.lock().await;
+        let service = running.as_ref().map(|active| active.service.clone());
+        drop(running);
+        if let Some(service) = service {
+            service.recall_hints(account).await;
+        }
+    }
+
     async fn suspend(&self, invalidate_snapshot: bool) -> (u64, Option<Suspended>) {
         let epoch = self.next_epoch();
         let suspended = self.running.lock().await.as_mut().map(|active| {

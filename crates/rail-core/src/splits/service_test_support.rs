@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc as blocking};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -99,6 +99,23 @@ pub(super) struct Evaluator {
     pub maximum: AtomicUsize,
     pub started: AtomicUsize,
     pub immediate: AtomicBool,
+    last_check: Mutex<Option<LastCheck>>,
+}
+
+/// A request that stands still between its last check and the way to Jev.
+struct LastCheck {
+    reached: oneshot::Sender<()>,
+    go_on: blocking::Receiver<()>,
+}
+
+impl Evaluator {
+    /// Hold the next request after the store agreed to it. It goes on when the sender drops.
+    pub fn pause_after_the_last_check(&self) -> (oneshot::Receiver<()>, blocking::Sender<()>) {
+        let (reached, checked) = oneshot::channel();
+        let (release, go_on) = blocking::channel();
+        *self.last_check.lock().unwrap() = Some(LastCheck { reached, go_on });
+        (checked, release)
+    }
 }
 
 fn answers(request: &EvaluationRequest) -> ValidatedBatch {
@@ -133,6 +150,19 @@ impl Drop for Active<'_> {
 
 #[async_trait]
 impl SplitEvaluator for Evaluator {
+    fn allows_dispatch(
+        &self,
+        _: &ConfigRevision,
+        _: &str,
+    ) -> Result<bool, repository::SplitStoreError> {
+        let held = self.last_check.lock().unwrap().take();
+        if let Some(LastCheck { reached, go_on }) = held {
+            reached.send(()).unwrap();
+            assert!(go_on.recv().is_err(), "only the end of the pause goes on");
+        }
+        Ok(true)
+    }
+
     async fn evaluate(
         &self,
         request: &EvaluationRequest,
@@ -198,6 +228,7 @@ impl Fixture {
             maximum: AtomicUsize::new(0),
             started: AtomicUsize::new(0),
             immediate: AtomicBool::new(false),
+            last_check: Mutex::default(),
         });
         let clock = Clock::new();
         let (service, task) =

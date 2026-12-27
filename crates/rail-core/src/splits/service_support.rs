@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::{Epoch, Reply, TrainingProgress};
+use super::{Epoch, Recall, Reply, TrainingProgress};
 use crate::auth::jev_key::JevApiKey;
 use crate::error::ErrorClass;
 use crate::ops::splits::{SplitLearnedNotice, SplitPauseReason, SplitServiceStatus};
@@ -88,6 +88,7 @@ pub struct SplitService {
     pub(super) learned: broadcast::Sender<SplitLearnedNotice>,
     pub(super) epoch: Arc<Epoch>,
     pub(super) withdrawn: watch::Receiver<u64>,
+    pub(super) recall: Arc<Recall>,
     #[cfg(test)]
     pub(super) admission: Arc<AdmissionLatch>,
     #[cfg(test)]
@@ -111,6 +112,7 @@ impl SplitService {
             learned,
             epoch: Arc::new(Epoch::new()),
             withdrawn,
+            recall: Arc::default(),
             #[cfg(test)]
             admission: Arc::default(),
             #[cfg(test)]

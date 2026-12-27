@@ -26,12 +26,35 @@ pub(in crate::daemon::handlers) async fn hint_consent(
         )
         .await?;
     } else {
-        // A stop asks nothing of the configuration, so it works in each state of the feature.
-        let account_id = account_id(ctx, account).await?;
-        write(ctx, SplitWrite::StopHints { account_id }).await?;
+        stop(ctx.clone(), account).await?;
     }
     let accounts = read(ctx, |store| Ok(repository::hint_accounts(store.conn())?)).await?;
     Ok(SplitHintConsentResponse { accounts })
+}
+
+/// Stop the hints of this account, in a task that its request does not own. A request ends when
+/// its window closes, and the write goes on without it: then the open requests with a hint would
+/// stay open. With the window gone, an error would reach nobody: the log keeps it.
+async fn stop(ctx: Arc<DaemonContext>, account: String) -> Result<(), OpError> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        #[cfg(test)]
+        ctx.splits.before_hint_stop.pass().await;
+        if let Err(Err(error)) = answer.send(run_stop(&ctx, account).await) {
+            tracing::warn!(code = ?error.code, "hints were not stopped, and the window is gone");
+        }
+    });
+    answered
+        .await
+        .map_err(|_| OpError::internal("the task that stops hints ended"))?
+}
+
+/// It asks nothing of the configuration, so it works in each state of the feature.
+async fn run_stop(ctx: &DaemonContext, account: String) -> Result<(), OpError> {
+    let account_id = account_id(ctx, account).await?;
+    write(ctx, SplitWrite::StopHints { account_id }).await?;
+    ctx.splits.recall_hints(account_id).await;
+    Ok(())
 }
 
 pub(in crate::daemon::handlers) async fn hint_reset(

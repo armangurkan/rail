@@ -2,6 +2,7 @@
 //! for nothing, and no question holds a hint before the yes.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -35,6 +36,19 @@ struct Jev {
     split: SplitId,
     /// The number of hints in each request, in the order of the requests.
     hints: Mutex<Vec<usize>>,
+    /// Jev takes each request with a hint, and gives no answer to it.
+    is_silent: AtomicBool,
+    /// How many of these requests wait for an answer.
+    open: AtomicUsize,
+}
+
+/// One request that waits. Rail drops it when it does not want the answer any more.
+struct Open<'a>(&'a AtomicUsize);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait::async_trait]
@@ -45,6 +59,11 @@ impl SplitEvaluator for Jev {
         _: &JevApiKey,
     ) -> Result<ValidatedBatch, JevError> {
         self.hints.lock().unwrap().push(request.hinted.len());
+        if !request.hinted.is_empty() && self.is_silent.load(Ordering::SeqCst) {
+            self.open.fetch_add(1, Ordering::SeqCst);
+            let _open = Open(&self.open);
+            std::future::pending::<()>().await;
+        }
         let mut hinted: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
         for form in HintForm::ALL {
             if request.hinted.contains_key(&question_id(self.split, form)) {
@@ -123,6 +142,8 @@ impl Session {
         let jev = Arc::new(Jev {
             split,
             hints: Mutex::default(),
+            is_silent: AtomicBool::default(),
+            open: AtomicUsize::default(),
         });
         let (ctx, _) = daemon_context(&paths);
         let verifier = ctx.split_verifier().unwrap();
@@ -143,6 +164,65 @@ impl Session {
         let answered = "SELECT count(*) FROM split_predictions";
         session.until(answered, i64::try_from(MAILS).unwrap()).await;
         session
+    }
+
+    /// The person agreed, and the first request of the test waits for its answer.
+    async fn start_with_an_open_test() -> Self {
+        let session = Self::start().await;
+        session.jev.is_silent.store(true, Ordering::SeqCst);
+        session.file_all().await;
+        session.agree(ACCOUNT).await.unwrap();
+        session.until_open(1).await;
+        session
+    }
+
+    /// How many requests with a hint wait for an answer.
+    fn open(&self) -> usize {
+        self.jev.open.load(Ordering::SeqCst)
+    }
+
+    async fn until_open(&self, expected: usize) {
+        let reached = tokio::time::timeout(Duration::from_secs(10), async {
+            while self.open() != expected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert!(reached.await.is_ok(), "{} are open", self.open());
+    }
+
+    /// A window says stop, and closes when the daemon has begun with it. The stop waits there until
+    /// `go_on`.
+    async fn stop_and_close(&self) {
+        let gate = &self.daemon.runtime.before_hint_stop;
+        gate.armed.store(true, Ordering::SeqCst);
+        let window = self.daemon.connect().await;
+        let request = SplitHintConsentRequest {
+            account: ACCOUNT.to_owned(),
+            allow: false,
+        };
+        let stop = tokio::spawn(async move { window.call::<op::SplitHintConsent>(&request).await });
+        tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
+            .await
+            .expect("the daemon began the stop");
+        // The task holds the only handle of this window, so its connection closes with the task.
+        stop.abort();
+        assert!(stop.await.unwrap_err().is_cancelled(), "no answer came");
+        self.until_alone().await;
+        gate.armed.store(false, Ordering::SeqCst);
+    }
+
+    fn go_on(&self) {
+        self.daemon.runtime.before_hint_stop.release.notify_one();
+    }
+
+    /// Wait until the daemon has ended each request of the other windows.
+    async fn until_alone(&self) {
+        let alone = tokio::time::timeout(Duration::from_secs(10), async {
+            while self.state().await.clients > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert!(alone.await.is_ok(), "another window is still there");
     }
 
     fn count(&self, sql: &str) -> i64 {
@@ -310,6 +390,51 @@ async fn only_an_account_that_jev_sorts_can_get_hints() {
     }
     assert_eq!(s.count(APPROVED), 0);
     s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_answers_only_when_no_request_with_a_hint_is_open() {
+    let s = Session::start_with_an_open_test().await;
+    assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    assert_eq!(s.open(), 0);
+    s.daemon.stop().await;
+}
+
+/// The daemon ends a request with its window. The stop goes on, and it does all of its work.
+#[tokio::test]
+async fn a_stop_holds_when_its_window_closes_at_once() {
+    let s = Session::start_with_an_open_test().await;
+    s.stop_and_close().await;
+    assert_eq!((s.count(APPROVED), s.open()), (1, 1));
+
+    s.go_on();
+
+    s.until(APPROVED, 0).await;
+    s.until_open(0).await;
+    s.daemon.stop().await;
+}
+
+/// A window that waits gets the error itself. Nobody reads it when the window is gone.
+#[test]
+fn the_error_of_a_stop_without_its_window_is_in_the_log() {
+    let ((), log) = logged(async {
+        let s = Session::start().await;
+        s.agree(ACCOUNT).await.unwrap();
+        let store = Store::open(&s.paths.db_file()).unwrap();
+        let refuse = "CREATE TRIGGER refuse_stop BEFORE DELETE ON split_hint_accounts
+            BEGIN SELECT RAISE(ABORT,'synthetic'); END";
+        store.conn().execute_batch(refuse).unwrap();
+        s.request(ACCOUNT, false).await.unwrap_err();
+        s.stop_and_close().await;
+        s.go_on();
+        s.request(ACCOUNT, false).await.unwrap_err();
+        assert_eq!(s.count(APPROVED), 1);
+        s.daemon.stop().await;
+    });
+    let words = "hints were not stopped, and the window is gone";
+    let lines: Vec<_> = log.lines().filter(|line| line.contains(words)).collect();
+    assert_eq!(lines.len(), 1, "only one of three windows is gone: {log}");
+    assert!(!lines[0].contains(ACCOUNT), "{lines:?}");
 }
 
 /// The person can stop hints in each state of the split inboxes, without another question.

@@ -30,7 +30,7 @@ mod reward_worker;
 #[path = "service_support.rs"]
 mod support;
 use choices::{Choices, Known};
-use gate::Epoch;
+use gate::{Epoch, Recall, answer_or_stop};
 use learned::Reported;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
@@ -201,6 +201,7 @@ struct Actor {
     closing: watch::Receiver<u64>,
     /// The newest epoch for which no older request is open.
     withdrawn: watch::Sender<u64>,
+    recall: Arc<Recall>,
     permit_epoch: Option<u64>,
     storage_failed: bool,
     snapshot: Option<SplitSnapshot>,
@@ -253,6 +254,7 @@ impl Actor {
             closing: service.epoch.subscribe(),
             epoch: service.epoch.clone(),
             withdrawn: channels.withdrawn,
+            recall: service.recall.clone(),
             permit_epoch: None,
             storage_failed: false,
             snapshot: None,

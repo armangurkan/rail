@@ -1,12 +1,17 @@
 //! The gate to Jev. A write of settings closes it and needs the proof that no request is open.
 //! The actor gives that proof at once, also while a store job of its own waits.
+//!
+//! A stop of hints closes no gate. It calls back only the requests that hold a hint.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 
 #[cfg(test)]
 use super::Command;
-use super::{Actor, OpError, SplitService, SplitWrite, SplitWriteOutcome};
+use super::{Actor, ClaimedEvaluation, OpError, SplitService, SplitWrite, SplitWriteOutcome};
 
 /// Counts how often the gate has closed. No request of an older epoch starts, and the actor
 /// hears each change wherever it waits.
@@ -44,6 +49,46 @@ impl Epoch {
     }
 }
 
+/// The requests with a hint that are open, for each account. A stop calls them back.
+#[derive(Default)]
+pub(super) struct Recall(Mutex<HashMap<i64, Arc<watch::Sender<()>>>>);
+
+impl Recall {
+    fn of(&self, account: i64) -> Arc<watch::Sender<()>> {
+        let mut accounts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        accounts.entry(account).or_default().clone()
+    }
+
+    /// From now on this request hears a stop for its account. One without a hint hears none.
+    pub fn listen(&self, claim: &ClaimedEvaluation) -> Option<watch::Receiver<()>> {
+        let has_hint = !claim.request.hinted.is_empty();
+        has_hint.then(|| self.of(claim.lease.thread.account_id).subscribe())
+    }
+
+    /// Call the open requests of this account back, and wait until none is left.
+    async fn call(&self, account: i64) {
+        let requests = self.of(account);
+        requests.send_replace(());
+        requests.closed().await;
+    }
+}
+
+/// Wait for the answer of Jev, or for a stop. After a stop the request is dropped, and one that
+/// has not begun does not begin.
+pub(super) async fn answer_or_stop<T>(
+    answer: impl Future<Output = T>,
+    stop: Option<watch::Receiver<()>>,
+) -> Option<T> {
+    let Some(mut stop) = stop else {
+        return Some(answer.await);
+    };
+    tokio::select! {
+        biased;
+        _ = stop.changed() => None,
+        answer = answer => Some(answer),
+    }
+}
+
 impl SplitService {
     /// Fence admission and wait until no request to Jev is open. A store job that the actor has
     /// queued goes on, and `close_gate` also waits for that.
@@ -52,6 +97,12 @@ impl SplitService {
         let mut withdrawn = self.withdrawn.clone();
         // An actor that has ended has dropped its requests, so its closed channel is a proof too.
         let _ = withdrawn.wait_for(|proven| *proven >= epoch).await;
+    }
+
+    /// End each open request with a hint of this account, and wait until none is left. The store
+    /// must hold the stop before this: a request that is not open yet asks the store.
+    pub(crate) async fn recall_hints(&self, account: i64) {
+        self.recall.call(account).await;
     }
 }
 

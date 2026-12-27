@@ -18,6 +18,8 @@ use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, question_id
 use crate::store::splits::view::resolve_thread;
 use crate::store::splits::{DirtyReason, SplitWrite};
 
+mod stop;
+
 /// Jev answered all mail, two lessons file the incidents of one sender into the first split, and
 /// the person agreed to the hint that is in use there.
 async fn lessons_and_hint() -> (Fixture, SplitId) {
