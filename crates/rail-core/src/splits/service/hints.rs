@@ -36,7 +36,8 @@ impl Actor {
     }
 
     /// Ask Jev about the next conversation of a running test. This happens only when no mail
-    /// waits, and one request at a time runs for all tests, so new mail always finds a free place.
+    /// waits, and one request at a time runs for all tests, so tests never take all places from
+    /// new mail.
     pub(super) async fn start_hint_test(
         &mut self,
         accounts: &[i64],
