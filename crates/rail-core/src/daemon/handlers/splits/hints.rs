@@ -57,6 +57,18 @@ pub(in crate::daemon::handlers) async fn hint_reset(
     }
 }
 
+/// The accounts whose mail can get a hint now, for the state of the service. The state must
+/// answer also when the store cannot be read, and without the store no hint leaves.
+pub(in crate::daemon::handlers) async fn accounts_with_hints(ctx: &DaemonContext) -> Vec<String> {
+    let accounts = read(ctx, |store| {
+        Ok(repository::active_hint_accounts(store.conn())?)
+    });
+    accounts.await.unwrap_or_else(|error| {
+        tracing::warn!(code = ?error.code, "the accounts with hints could not be read");
+        Vec::new()
+    })
+}
+
 /// Use the confirmation of the window up. That stays so when a later step refuses the yes.
 async fn take_confirmation(ctx: &DaemonContext, account: String) -> Result<(), OpError> {
     let paths = ctx.paths.clone();

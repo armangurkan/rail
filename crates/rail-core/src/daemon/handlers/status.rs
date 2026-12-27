@@ -28,7 +28,17 @@ pub(super) async fn hello(call: Call, request: HelloRequest) -> Result<HelloResp
 }
 
 pub(super) async fn daemon_info(call: Call, _: DaemonInfoRequest) -> Result<DaemonInfo, OpError> {
-    Ok(call.server.info(&call.ctx))
+    Ok(info(&call).await)
+}
+
+/// The state of the service, with the accounts whose mail can get a hint. An approval stays in
+/// the store while the setup of Jev is missing, but then no question leaves.
+async fn info(call: &Call) -> DaemonInfo {
+    let mut info = call.server.info(&call.ctx);
+    if !info.hosted_accounts.is_empty() {
+        info.hint_accounts = super::splits::accounts_with_hints(&call.ctx).await;
+    }
+    info
 }
 
 pub(super) async fn daemon_stop(
@@ -51,7 +61,7 @@ pub(super) async fn status(call: Call, _: StatusRequest) -> Result<StatusRespons
     call.ctx.sync.add_to_report(&mut doctor);
     Ok(StatusResponse {
         doctor,
-        daemon: call.server.info(&call.ctx),
+        daemon: info(&call).await,
     })
 }
 

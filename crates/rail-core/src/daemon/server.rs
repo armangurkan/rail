@@ -148,6 +148,7 @@ impl ServerState {
     pub(crate) fn info(&self, ctx: &DaemonContext) -> DaemonInfo {
         DaemonInfo {
             hosted_accounts: ctx.splits.hosted_accounts(),
+            hint_accounts: Vec::new(),
             pid: std::process::id(),
             version: self.config.version.clone(),
             build: Some(self.config.build),

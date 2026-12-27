@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::TestDaemon;
 use crate::auth::jev_key::{FileJevKeyStore, JevApiKey, JevKeyStore};
 use crate::daemon::DaemonClient;
-use crate::ops::{OpError, op, splits::*};
+use crate::ops::{DaemonInfo, DaemonInfoRequest, OpError, StatusRequest, op, splits::*};
 use crate::paths::Paths;
 use crate::provider::mock::{MockProvider, envelope};
 use crate::splits::hosted_consent::{confirm_hint, record_fixture_consent};
@@ -19,7 +19,7 @@ use crate::splits::{
     question_id,
 };
 use crate::store::{Store, splits};
-use crate::test_support::{daemon_context, mock_factory};
+use crate::test_support::{daemon_context, logged, mock_factory};
 
 const ACCOUNT: &str = "owner@example.test";
 /// An account of Rail whose mail is not sorted by Jev.
@@ -28,6 +28,7 @@ const OTHER: &str = "other@example.test";
 const MAILS: usize = 5;
 const APPROVED: &str = "SELECT count(*) FROM split_hint_accounts";
 const TESTED: &str = "SELECT count(*) FROM split_hint_uses WHERE state='in_use'";
+const ACTIVE: &str = "SELECT count(*) FROM split_hint_accounts WHERE enabled=1";
 
 /// Jev says no to each plain question and yes to each question with a hint.
 struct Jev {
@@ -188,6 +189,26 @@ impl Session {
         self.client.call::<op::SplitRoute>(&request).await.unwrap();
     }
 
+    /// What the service says about itself, in both requests that ask for it.
+    async fn state(&self) -> DaemonInfo {
+        let request = DaemonInfoRequest {};
+        let info = self.client.call::<op::DaemonInfoOp>(&request).await;
+        let status = self.client.call::<op::Status>(&StatusRequest {}).await;
+        let (info, status) = (info.unwrap(), status.unwrap().daemon);
+        assert_eq!(status.hint_accounts, info.hint_accounts);
+        info
+    }
+
+    /// Change the settings in the file, and wait until the store follows.
+    async fn edit(&self, from: &str, to: &str, active: i64) {
+        let file = self.paths.config_file();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+        super::teach::published(&self.client).await;
+        self.until(ACTIVE, active).await;
+    }
+
     /// Say yes or stop, as any program on this computer can.
     async fn request(&self, account: &str, allow: bool) -> Result<Vec<String>, OpError> {
         let request = SplitHintConsentRequest {
@@ -327,6 +348,66 @@ async fn a_stop_works_while_split_inboxes_are_off() {
     s.until(APPROVED, 0).await;
     assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
     s.daemon.stop().await;
+}
+
+#[tokio::test]
+async fn the_status_names_the_accounts_with_hints() {
+    let s = Session::start().await;
+    let before = s.state().await;
+    assert_eq!(before.hosted_accounts, [ACCOUNT]);
+    assert!(before.hint_accounts.is_empty());
+    s.agree(ACCOUNT).await.unwrap();
+    assert_eq!(s.state().await.hint_accounts, [ACCOUNT]);
+    // While choices teach nothing, the approval stays and no question gets a hint.
+    let (on, off) = ("[general]", "[general]\nteach_similar=false");
+    s.edit(on, off, 0).await;
+    assert_eq!(s.count(APPROVED), 1);
+    assert!(s.state().await.hint_accounts.is_empty());
+    s.edit(off, on, 1).await;
+    assert_eq!(s.state().await.hint_accounts, [ACCOUNT]);
+    s.request(ACCOUNT, false).await.unwrap();
+    assert!(s.state().await.hint_accounts.is_empty());
+    s.daemon.stop().await;
+}
+
+/// The approval waits for the setup of Jev, and without it no question leaves at all.
+#[tokio::test]
+async fn the_status_names_no_account_with_hints_while_nothing_goes_to_jev() {
+    let s = Session::start().await;
+    s.agree(ACCOUNT).await.unwrap();
+    assert_eq!(s.state().await.hint_accounts, [ACCOUNT]);
+    std::fs::remove_file(s.paths.data_dir.join("split-hosted-consent.json")).unwrap();
+    let (code, _) = refused(s.agree(ACCOUNT).await);
+    assert_eq!(code, "setup_required");
+    assert_eq!(s.count(ACTIVE), 1);
+    let state = s.state().await;
+    assert!(state.hosted_accounts.is_empty());
+    assert!(state.hint_accounts.is_empty());
+    s.daemon.stop().await;
+}
+
+/// The person asks for the state of the service above all when something is wrong.
+#[test]
+fn the_status_answers_when_the_store_cannot_be_read() {
+    let ((), log) = logged(async {
+        let s = Session::start().await;
+        s.agree(ACCOUNT).await.unwrap();
+        assert_eq!(s.state().await.hint_accounts, [ACCOUNT]);
+        let store = Store::open(&s.paths.db_file()).unwrap();
+        let damage = "ALTER TABLE split_hint_accounts RENAME COLUMN consent_version TO v";
+        store.conn().execute_batch(damage).unwrap();
+        let state = s.state().await;
+        assert_eq!(state.hosted_accounts, [ACCOUNT]);
+        assert!(state.hint_accounts.is_empty());
+        s.daemon.stop().await;
+    });
+    let words = "the accounts with hints could not be read";
+    let lines: Vec<_> = log.lines().filter(|line| line.contains(words)).collect();
+    assert!(!lines.is_empty(), "{log}");
+    assert!(
+        !lines.iter().any(|line| line.contains(ACCOUNT)),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test]

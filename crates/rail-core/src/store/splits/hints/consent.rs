@@ -79,6 +79,15 @@ fn change(tx: &Transaction<'_>, sql: &str, values: impl Params) -> StoreResult<b
 
 /// The addresses of the accounts whose approval holds, in their order.
 pub(crate) fn accounts(conn: &Connection) -> StoreResult<Vec<String>> {
+    addresses(conn, "")
+}
+
+/// Those of them whose mail can get a hint now: none while choices teach nothing.
+pub(crate) fn active_accounts(conn: &Connection) -> StoreResult<Vec<String>> {
+    addresses(conn, "AND h.enabled=1")
+}
+
+fn addresses(conn: &Connection, which: &str) -> StoreResult<Vec<String>> {
     if !installed(conn)? {
         return Ok(Vec::new());
     }
@@ -87,7 +96,7 @@ pub(crate) fn accounts(conn: &Connection) -> StoreResult<Vec<String>> {
         "SELECT o.address FROM split_hint_accounts h
          JOIN split_accounts a ON a.account_id=h.account_id
          JOIN accounts o ON o.id=h.account_id
-         WHERE h.consent_version=?1 AND {current} ORDER BY o.address"
+         WHERE h.consent_version=?1 AND {current} {which} ORDER BY o.address"
     );
     let mut statement = conn.prepare_cached(&sql)?;
     let addresses = statement.query_map([HINT_CONSENT_VERSION], |row| row.get(0))?;

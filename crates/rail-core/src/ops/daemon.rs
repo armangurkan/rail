@@ -109,6 +109,9 @@ pub struct DaemonInfo {
     /// Account addresses with a current daemon-verified grant for hosted sorting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosted_accounts: Vec<String>,
+    /// Those of them whose mail can get a hint from past choices in the question to Jev.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hint_accounts: Vec<String>,
     pub pid: u32,
     pub version: String,
     /// When the daemon's Rail was built, in unix seconds; `None` from a daemon older than the

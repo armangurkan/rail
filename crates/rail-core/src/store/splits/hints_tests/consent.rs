@@ -78,6 +78,25 @@ fn a_yes_while_choices_teach_nothing_waits_for_the_switch() {
     assert_eq!(view_revision(&conn), after);
 }
 
+/// An approval stays while choices teach nothing, but no mail gets a hint in that time.
+#[test]
+fn the_active_accounts_are_those_that_can_get_a_hint_now() {
+    let (mut conn, _) = fixture();
+    assert!(grants::active_accounts(&conn).unwrap().is_empty());
+    write(&mut conn, |tx| grants::allow(tx, 2, true, NOW));
+    write(&mut conn, |tx| grants::allow(tx, 1, true, NOW));
+    assert_eq!(grants::active_accounts(&conn).unwrap(), [FIRST, SECOND]);
+    write(&mut conn, |tx| grants::follow_switch(tx, false));
+    assert!(grants::active_accounts(&conn).unwrap().is_empty());
+    assert_eq!(grants::accounts(&conn).unwrap(), [FIRST, SECOND]);
+    write(&mut conn, |tx| grants::follow_switch(tx, true));
+    assert!(write(&mut conn, |tx| grants::stop(tx, 1)));
+    assert_eq!(grants::active_accounts(&conn).unwrap(), [SECOND]);
+    let other_words = "UPDATE split_hint_accounts SET consent_version=consent_version+1";
+    assert_eq!(conn.execute(other_words, []).unwrap(), 1);
+    assert!(grants::active_accounts(&conn).unwrap().is_empty());
+}
+
 #[test]
 fn a_second_yes_keeps_the_results() {
     let (mut conn, _, split) = hint_in_use();
@@ -212,6 +231,7 @@ fn a_store_without_the_tables_answers_no() {
     .unwrap();
     assert!(!allowed(&conn, 1).unwrap());
     assert!(grants::accounts(&conn).unwrap().is_empty());
+    assert!(grants::active_accounts(&conn).unwrap().is_empty());
     assert!(!needs_step(&conn).unwrap());
     write(&mut conn, |tx| grants::follow_switch(tx, false));
     assert!(!write(&mut conn, |tx| grants::stop(tx, 1)));

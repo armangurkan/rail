@@ -88,19 +88,30 @@ pub fn describe(info: &DaemonInfo) -> String {
         info.clients,
         info.socket.display()
     );
-    if !info.hosted_accounts.is_empty() {
-        let accounts: Vec<_> = info
-            .hosted_accounts
-            .iter()
-            .map(|address| crate::cmd::text::escape_field(address, usize::MAX))
-            .collect();
-        text.push_str("\nHosted sorting (TypeSafe): ");
-        text.push_str(&accounts.join(", "));
-    }
+    name_accounts(
+        &mut text,
+        "Hosted sorting (TypeSafe)",
+        &info.hosted_accounts,
+    );
+    name_accounts(&mut text, "Hints for Jev", &info.hint_accounts);
     if let Some(job) = &info.last_split_training {
         describe_training(&mut text, job);
     }
     text
+}
+
+/// A line with the accounts for which something is on. No line when there is none.
+fn name_accounts(text: &mut String, what: &str, accounts: &[String]) {
+    use std::fmt::Write as _;
+
+    if accounts.is_empty() {
+        return;
+    }
+    let accounts: Vec<_> = accounts
+        .iter()
+        .map(|address| crate::cmd::text::escape_field(address, usize::MAX))
+        .collect();
+    let _ = write!(text, "\n{what}: {}", accounts.join(", "));
 }
 
 fn describe_training(text: &mut String, job: &rail_core::ops::daemon::SplitTrainingStatus) {
@@ -183,6 +194,7 @@ mod tests {
     fn describe_names_the_pid_version_load_and_socket() {
         let info = DaemonInfo {
             hosted_accounts: Vec::new(),
+            hint_accounts: Vec::new(),
             pid: 42,
             version: "0.1.0".into(),
             build: Some(1760270000),
@@ -203,6 +215,7 @@ mod tests {
     fn describe_leaves_the_build_out_when_the_daemon_sent_none() {
         let info = DaemonInfo {
             hosted_accounts: vec!["work@example.test".into(), "home@example.test".into()],
+            hint_accounts: Vec::new(),
             pid: 42,
             version: "0.1.0".into(),
             build: None,
@@ -229,6 +242,46 @@ mod tests {
         let job = info.last_split_training.as_mut().unwrap();
         job.signed_examples = 2;
         assert!(describe(&info).ends_with("used CPU (2 signed examples)."));
+    }
+
+    /// What a service sends that was built before the hints for Jev.
+    fn older_info() -> DaemonInfo {
+        serde_json::from_value(serde_json::json!({
+            "hosted_accounts": ["work@example.test"],
+            "pid": 42,
+            "version": "0.11.0",
+            "protocol": 1,
+            "socket": "/run/rail.sock",
+            "started_at": 0,
+            "clients": 1,
+            "pending": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn status_prints_the_accounts_with_hints() {
+        let mut info = older_info();
+        info.hint_accounts = vec![
+            "work@example.test".into(),
+            "home\u{1b}[31m@example.test".into(),
+        ];
+        let text = describe(&info);
+        let lines: Vec<_> = text.lines().skip(1).collect();
+        assert_eq!(
+            lines,
+            [
+                "Hosted sorting (TypeSafe): work@example.test",
+                "Hints for Jev: work@example.test, home\\u{1b}[31m@example.test",
+            ]
+        );
+    }
+
+    #[test]
+    fn status_says_nothing_about_hints_when_no_account_gets_one() {
+        let text = describe(&older_info());
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(!text.contains("Hints"), "{text}");
     }
 
     #[test]
