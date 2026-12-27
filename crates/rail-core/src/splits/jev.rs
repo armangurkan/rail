@@ -1,6 +1,6 @@
 //! One-attempt TypeSafe transport and strict, whole-batch Noul validation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -12,15 +12,20 @@ use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value, json};
 
+use super::hints::parse_question_id;
 use super::input::{MAX_REQUEST_BYTES, MAX_STATE_BYTES, canonical_json};
 use super::mail_evidence;
-use super::{EvaluationRequest, SplitId, TokenUsage, ValidatedBatch};
+use super::{EvaluationRequest, HintForm, SplitId, TokenUsage, ValidatedBatch};
 use crate::auth::jev_key::JevApiKey;
 use crate::error::ErrorClass;
 
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
+/// The most questions that Jev answers in one request.
+const MAX_QUESTIONS: usize = 20;
+/// The name of a model is a short label, and Rail keeps no more than this of it.
+const MODEL_NAME_CHARS: usize = 64;
 pub(super) const MODEL: &str = "jev-latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +134,7 @@ impl<T: JevTransport> JevClient<T> {
         request: &EvaluationRequest,
         key: &JevApiKey,
     ) -> Result<ValidatedBatch, JevError> {
-        let (body, asked_evidence) = request_bytes(request)?;
+        let (body, extras) = full_request(request)?;
         let attempt = async {
             let mut response = self
                 .transport
@@ -144,7 +149,7 @@ impl<T: JevTransport> JevClient<T> {
                 });
             }
             let bytes = read_response(response.body.as_mut()).await?;
-            decode_response(&bytes, request, asked_evidence)
+            decode_response(&bytes, request, &extras)
         };
         match tokio::time::timeout(REQUEST_TIMEOUT, attempt).await {
             Ok(result) => result,
@@ -191,7 +196,10 @@ pub(crate) fn evaluation_payload(request: &EvaluationRequest) -> Value {
 }
 
 fn request_bytes(request: &EvaluationRequest) -> Result<(Vec<u8>, bool), JevError> {
-    if request.questions.is_empty() || request.questions.len() > 20 || !request.state.is_object() {
+    if request.questions.is_empty()
+        || request.questions.len() > MAX_QUESTIONS
+        || !request.state.is_object()
+    {
         return Err(JevError::new(JevErrorKind::InvalidRequest));
     }
     for id in request.questions.keys() {
@@ -203,7 +211,7 @@ fn request_bytes(request: &EvaluationRequest) -> Result<(Vec<u8>, bool), JevErro
         return Err(JevError::new(JevErrorKind::InvalidRequest));
     }
     let mut value = evaluation_payload(request);
-    if request.collect_mail_evidence && request.questions.len() < 20 {
+    if request.collect_mail_evidence && request.questions.len() < MAX_QUESTIONS {
         let questions = value["questions"]
             .as_object_mut()
             .ok_or(JevError::new(JevErrorKind::InvalidRequest))?;
@@ -228,6 +236,69 @@ fn request_bytes(request: &EvaluationRequest) -> Result<(Vec<u8>, bool), JevErro
     Ok((bytes, false))
 }
 
+/// What a request asks beside the questions that Jev must answer.
+#[derive(Debug)]
+struct Extras {
+    evidence: bool,
+    hinted: BTreeSet<String>,
+}
+
+/// The bytes of the whole request: the request without a hint, and each question with a hint that
+/// still fits. A plain question never makes room for one.
+fn full_request(request: &EvaluationRequest) -> Result<(Vec<u8>, Extras), JevError> {
+    let is_known = |id: &String| {
+        parse_question_id(id)
+            .is_some_and(|(split, _)| request.questions.contains_key(&split.question_id()))
+    };
+    if !request.hinted.keys().all(is_known) {
+        return Err(JevError::new(JevErrorKind::InvalidRequest));
+    }
+    let (mut bytes, evidence) = request_bytes(request)?;
+    let mut hinted = BTreeSet::new();
+    if !request.hinted.is_empty() {
+        let mut value = evaluation_payload(request);
+        if evidence {
+            questions_of(&mut value)?.insert(
+                mail_evidence::QUESTION_ID.to_owned(),
+                mail_evidence::question(),
+            );
+        }
+        for (id, question) in &request.hinted {
+            let question = json!({"type": "noul", "instructions": question.instructions});
+            if let Some(longer) = with_question(&mut value, id, question)? {
+                bytes = longer;
+                hinted.insert(id.clone());
+            }
+        }
+    }
+    Ok((bytes, Extras { evidence, hinted }))
+}
+
+/// Add one more question if the request stays inside both limits. Else leave it as it was.
+fn with_question(
+    value: &mut Value,
+    id: &str,
+    question: Value,
+) -> Result<Option<Vec<u8>>, JevError> {
+    let questions = questions_of(value)?;
+    if questions.len() >= MAX_QUESTIONS {
+        return Ok(None);
+    }
+    questions.insert(id.to_owned(), question);
+    let bytes = canonical_json(value).map_err(|_| JevError::new(JevErrorKind::InvalidRequest))?;
+    if bytes.len() <= MAX_REQUEST_BYTES {
+        return Ok(Some(bytes));
+    }
+    questions_of(value)?.remove(id);
+    Ok(None)
+}
+
+fn questions_of(value: &mut Value) -> Result<&mut Map<String, Value>, JevError> {
+    value["questions"]
+        .as_object_mut()
+        .ok_or(JevError::new(JevErrorKind::InvalidRequest))
+}
+
 fn requested_split(id: &str) -> Result<SplitId, JevError> {
     let split = id
         .strip_prefix("split_")
@@ -245,61 +316,68 @@ pub fn validate_response(
     bytes: &[u8],
     request: &EvaluationRequest,
 ) -> Result<ValidatedBatch, JevError> {
-    let (_, asked_evidence) = request_bytes(request)?;
-    decode_response(bytes, request, asked_evidence)
+    let (_, extras) = full_request(request)?;
+    decode_response(bytes, request, &extras)
 }
 
+/// Each plain question needs an answer. The answer to the question about the facts of the mail, or
+/// to a question with a hint, can be missing. An answer that nobody asked for makes the whole
+/// response invalid.
 fn decode_response(
     bytes: &[u8],
     request: &EvaluationRequest,
-    asked_evidence: bool,
+    extras: &Extras,
 ) -> Result<ValidatedBatch, JevError> {
     if bytes.len() > MAX_RESPONSE_BYTES {
         return invalid_response();
     }
     let StrictJson(value) = serde_json::from_slice::<StrictJson>(bytes)
         .map_err(|_| JevError::new(JevErrorKind::InvalidResponse))?;
-    let object = value
-        .as_object()
-        .ok_or(JevError::new(JevErrorKind::InvalidResponse))?;
-    // The provider returns the resolved name, which can differ from the requested alias.
-    if object
-        .get("model")
-        .and_then(Value::as_str)
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        return invalid_response();
-    }
-    let raw_answers = object
-        .get("answers")
-        .and_then(Value::as_object)
-        .ok_or(JevError::new(JevErrorKind::InvalidResponse))?;
-    let optional = asked_evidence && raw_answers.contains_key(mail_evidence::QUESTION_ID);
-    if raw_answers.len() != request.questions.len() + usize::from(optional) {
-        return invalid_response();
-    }
-    let mut answers = BTreeMap::new();
-    let mut evidence = None;
-    for (id, answer) in raw_answers {
-        if optional && id == mail_evidence::QUESTION_ID {
-            evidence = mail_evidence::answer(answer);
-            continue;
-        }
-        if !request.questions.contains_key(id) {
+    let (model, answers) = raw_answers(&value)?;
+    let mut batch = ValidatedBatch {
+        mail_evidence: None,
+        answers: BTreeMap::new(),
+        hinted: BTreeMap::new(),
+        model: model.chars().take(MODEL_NAME_CHARS).collect(),
+        usage: value
+            .get("usage")
+            .map(|usage| serde_json::from_value::<TokenUsage>(usage.clone()))
+            .transpose()
+            .map_err(|_| JevError::new(JevErrorKind::InvalidResponse))?,
+    };
+    for (id, answer) in answers {
+        if extras.evidence && id == mail_evidence::QUESTION_ID {
+            batch.mail_evidence = mail_evidence::answer(answer);
+        } else if request.questions.contains_key(id) {
+            batch
+                .answers
+                .insert(requested_split(id)?, probability(answer)?);
+        } else if let Some((split, form)) = asked_with_a_hint(extras, id) {
+            let forms = batch.hinted.entry(split).or_default();
+            forms.insert(form, probability(answer)?);
+        } else {
             return invalid_response();
         }
-        answers.insert(requested_split(id)?, probability(answer)?);
     }
-    let usage = object
-        .get("usage")
-        .map(|value| serde_json::from_value::<TokenUsage>(value.clone()))
-        .transpose()
-        .map_err(|_| JevError::new(JevErrorKind::InvalidResponse))?;
-    Ok(ValidatedBatch {
-        mail_evidence: evidence,
-        answers,
-        usage,
-    })
+    if batch.answers.len() != request.questions.len() {
+        return invalid_response();
+    }
+    Ok(batch)
+}
+
+fn asked_with_a_hint(extras: &Extras, id: &str) -> Option<(SplitId, HintForm)> {
+    parse_question_id(id).filter(|_| extras.hinted.contains(id))
+}
+
+/// The name of the model that answered, and its answers.
+fn raw_answers(value: &Value) -> Result<(&str, &Map<String, Value>), JevError> {
+    // The provider returns the resolved name, which can differ from the requested alias.
+    let name = value.get("model").and_then(Value::as_str).map(str::trim);
+    let answers = value.get("answers").and_then(Value::as_object);
+    match (name, answers) {
+        (Some(name), Some(answers)) if !name.is_empty() => Ok((name, answers)),
+        _ => invalid_response(),
+    }
 }
 
 fn probability(answer: &Value) -> Result<f64, JevError> {
@@ -564,6 +642,9 @@ pub fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
 #[cfg(test)]
 pub(crate) use transport_tests::fixture_request;
 
+#[cfg(test)]
+#[path = "jev_hint_tests.rs"]
+mod hint_tests;
 #[cfg(test)]
 #[path = "jev_transport_tests.rs"]
 mod transport_tests;

@@ -79,6 +79,7 @@ impl QuestionTemplate {
                 task: self.task.to_string(),
                 criterion: criterion.trim().into(),
                 context_rule: self.context_rule.to_string(),
+                user_habit: None,
             },
         }
     }

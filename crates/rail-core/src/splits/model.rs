@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use crate::config::SecretsBackend;
 
+use super::hints::{HintAsk, HintForm, LeasePurpose};
+
 macro_rules! redacted_debug {
     ($($name:ty),+ $(,)?) => {
         $(impl fmt::Debug for $name {
@@ -23,6 +25,7 @@ macro_rules! redacted_debug {
         })+
     };
 }
+pub(super) use redacted_debug;
 
 /// Invalid persisted or wire identity. The rejected value is never carried in an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -524,6 +527,9 @@ pub struct QuestionInstructions {
     pub task: String,
     pub criterion: String,
     pub context_rule: String,
+    /// How the person filed earlier mail of the sender. Only a question with a hint has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_habit: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -540,6 +546,9 @@ pub struct EvaluationRequest {
     pub(crate) collect_mail_evidence: bool,
     pub state: serde_json::Value,
     pub questions: BTreeMap<String, Question>,
+    /// Questions with a hint. The transport adds each one only while the request fits.
+    #[serde(skip)]
+    pub(crate) hinted: BTreeMap<String, Question>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -555,6 +564,11 @@ pub struct LeaseToken {
     /// Local metadata captured when the store verifies the compiled questions.
     pub question_template_version: u32,
     pub question_hashes: BTreeMap<SplitId, QuestionHash>,
+    #[serde(default)]
+    pub purpose: LeasePurpose,
+    /// What Rail wants to learn from a question, for each split where a hint is in use.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hints: BTreeMap<SplitId, HintAsk>,
 }
 
 impl LeaseToken {
@@ -580,6 +594,12 @@ pub struct ValidatedBatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_evidence: Option<super::MailEvidence>,
     pub answers: BTreeMap<SplitId, f64>,
+    /// The answers to the questions with a hint. The hint can be missing in the request.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hinted: BTreeMap<SplitId, BTreeMap<HintForm, f64>>,
+    /// The model that answered. What Rail learns about a hint belongs to one model.
+    #[serde(default)]
+    pub model: String,
     pub usage: Option<TokenUsage>,
 }
 

@@ -3,6 +3,7 @@
 pub(crate) mod choices;
 mod common;
 mod consent;
+pub(crate) mod hints;
 mod input;
 mod jobs;
 mod lifecycle;
@@ -48,6 +49,8 @@ pub use types::{
 };
 pub use write::{SplitWrite, SplitWriteOutcome, apply};
 
+#[cfg(test)]
+mod hints_tests;
 #[cfg(test)]
 mod jobs_eligibility_tests;
 #[cfg(test)]

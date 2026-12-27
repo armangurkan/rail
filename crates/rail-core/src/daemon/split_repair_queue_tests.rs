@@ -56,6 +56,8 @@ impl SplitEvaluator for Hosted {
         Ok(ValidatedBatch {
             mail_evidence: None,
             answers: answers.collect(),
+            hinted: std::collections::BTreeMap::default(),
+            model: "jev-1.14.0".into(),
             usage: None,
         })
     }

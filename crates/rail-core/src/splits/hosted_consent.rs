@@ -28,6 +28,8 @@ pub(crate) use transaction::{has_pending, prepare, settle};
 pub const CONSENT_VERSION: u32 = 1;
 /// Increment whenever the outbound mail payload changes.
 pub const PAYLOAD_VERSION: u32 = 1;
+/// The version of the words of the consent step for hints.
+pub const HINT_CONSENT_VERSION: u32 = 1;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]

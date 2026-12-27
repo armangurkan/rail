@@ -358,6 +358,8 @@ async fn publish_fixture_membership(
                     batch: ValidatedBatch {
                         mail_evidence: None,
                         answers: [(snapshot.definitions[0].id, 0.99)].into_iter().collect(),
+                        hinted: std::collections::BTreeMap::default(),
+                        model: "jev-1.14.0".into(),
                         usage: None,
                     },
                 },

@@ -172,6 +172,7 @@ pub fn evaluation_request_with_template(
         collect_mail_evidence: false,
         state: input.state.clone(),
         questions: BTreeMap::new(),
+        hinted: BTreeMap::new(),
     };
     let mut ordered: Vec<_> = splits.iter().filter(|split| split.enabled).collect();
     ordered.sort_by_key(|split| split.id);

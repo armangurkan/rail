@@ -57,6 +57,8 @@ impl Evaluation {
     pub fn succeed(self, probability: f64) {
         let batch = ValidatedBatch {
             mail_evidence: None,
+            hinted: std::collections::BTreeMap::default(),
+            model: "jev-1.14.0".into(),
             answers: self
                 .request
                 .questions

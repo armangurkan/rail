@@ -227,6 +227,8 @@ pub(super) fn answers(snapshot: &SplitSnapshot) -> ValidatedBatch {
     ValidatedBatch {
         mail_evidence: None,
         answers: snapshot.definitions.iter().map(|s| (s.id, 0.9)).collect(),
+        hinted: BTreeMap::default(),
+        model: "jev-1.14.0".into(),
         usage: None,
     }
 }

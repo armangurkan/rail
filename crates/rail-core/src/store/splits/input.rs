@@ -17,7 +17,7 @@ const EFFECTIVE_TIMESTAMP: &str = "CASE
 // `Store::newest_sender`'s rule for the account's own mail: a message in its Sent or Drafts,
 // whatever its From (an alias reply). Reads the `messages` row of the enclosing statement.
 // The snapshot and `find_anchor` both use it.
-const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
+pub(super) const SENT_BY_ACCOUNT: &str = "EXISTS (SELECT 1 FROM message_folders mf
     JOIN folders f ON f.id=mf.folder_id
     WHERE mf.message_id=messages.id AND f.kind IN ('sent','drafts'))";
 

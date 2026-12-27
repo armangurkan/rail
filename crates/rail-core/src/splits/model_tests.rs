@@ -107,9 +107,11 @@ fn private_claim(text: &str, canonical: &CanonicalInput) -> ClaimedEvaluation {
                     task: text.into(),
                     criterion: text.into(),
                     context_rule: text.into(),
+                    user_habit: None,
                 },
             },
         )]),
+        hinted: BTreeMap::new(),
     };
     let lease = LeaseToken {
         thread: thread(),
@@ -119,6 +121,8 @@ fn private_claim(text: &str, canonical: &CanonicalInput) -> ClaimedEvaluation {
         input_hash: canonical.hash.clone(),
         question_template_version: 1,
         question_hashes: BTreeMap::new(),
+        purpose: LeasePurpose::Mail,
+        hints: BTreeMap::new(),
     };
     ClaimedEvaluation {
         lease,

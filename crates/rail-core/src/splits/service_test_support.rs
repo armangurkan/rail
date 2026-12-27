@@ -98,6 +98,8 @@ fn answers(request: &EvaluationRequest) -> ValidatedBatch {
             .keys()
             .map(|id| (id.strip_prefix("split_").unwrap().parse().unwrap(), 0.9))
             .collect(),
+        hinted: BTreeMap::default(),
+        model: "jev-1.14.0".into(),
         usage: None,
     }
 }

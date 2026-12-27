@@ -17,7 +17,7 @@ pub(super) fn connection(fixture: &Fixture) -> rusqlite::Connection {
 }
 
 /// Saves a lesson for one conversation, or forgets it, and returns the request that undoes it.
-async fn teach(
+pub(super) async fn teach(
     fixture: &Fixture,
     split: SplitId,
     id: i64,

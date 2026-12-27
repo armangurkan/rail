@@ -400,15 +400,17 @@ pub(super) async fn pending_definitions(
 ) -> Result<Vec<SplitDefinition>, OpError> {
     match read(db, move |conn| {
         let resolutions = repository::view::resolve_thread(conn, thread, &[])?;
+        let checks = repository::hints::answers::checks(conn, thread)?;
         Ok(snapshot
             .definitions
             .into_iter()
             .filter(|definition| {
                 definition.enabled
                     && !definition.is_filter_only()
-                    && resolutions
-                        .get(&definition.id)
-                        .is_some_and(SplitResolution::is_open)
+                    && (checks.contains(&definition.id)
+                        || resolutions
+                            .get(&definition.id)
+                            .is_some_and(SplitResolution::is_open))
             })
             .collect())
     })

@@ -11,6 +11,7 @@ use crate::store::splits::{DirtyReason, SplitWrite};
 
 pub(super) mod choices;
 mod closing;
+mod hints;
 mod retries;
 mod undo;
 mod withdrawn;

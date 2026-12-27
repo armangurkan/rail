@@ -6,14 +6,19 @@ use uuid::Uuid;
 use super::common::{
     atomic, bump_view, check_thread, consented, current_input, runtime, snapshot_read, thread_ref,
 };
+use super::hints::{self, answers};
 use super::schema::refresh_job;
 use super::types::StoreResult;
 use super::{BudgetReservation, FailureKind, RequestReservation, SplitStoreError, view};
 use crate::splits::input::{ACTIVE_QUESTION_TEMPLATE, QuestionTemplate};
 use crate::splits::{
-    ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, QuestionHash,
+    ClaimedEvaluation, EvaluationRequest, HintArm, LeasePurpose, LeaseToken, PreparedInput,
     RuntimeGeneration, SplitId, ThreadRef, ValidatedBatch,
 };
+
+mod pending;
+
+use pending::{Pending, end_checks, leave_room_for_new_mail, pending_request};
 
 struct Job {
     state: String,
@@ -111,7 +116,7 @@ pub fn lease_is_current(conn: &Connection, lease: &LeaseToken, now: i64) -> Stor
         if super::status::provider_retry_after(conn, now)?.is_some()
             || super::recovery::hold(conn, now, Some(lease))?.is_some()
             || !lease_current(conn, lease, now, false)?
-            || !view::eligible_thread(conn, lease.thread.thread_id)?
+            || !still_wanted(conn, lease)?
         {
             return Ok(false);
         }
@@ -120,6 +125,15 @@ pub fn lease_is_current(conn: &Connection, lease: &LeaseToken, now: i64) -> Stor
         let raw = super::input::checked_raw_snapshot(conn, &lease.thread)?;
         Ok(crate::splits::canonical_input(&raw).is_ok_and(|input| input.hash == lease.input_hash))
     })
+}
+
+/// Whether this request may still leave. The mail is in the Inbox, and for a question with a hint
+/// the person still agrees to hints.
+fn still_wanted(conn: &Connection, lease: &LeaseToken) -> StoreResult<bool> {
+    let has_hint = lease.hints.values().any(|ask| ask.arm != HintArm::Plain);
+    Ok(lease.purpose == LeasePurpose::Mail
+        && (!has_hint || hints::allowed(conn, lease.thread.account_id)?)
+        && view::eligible_thread(conn, lease.thread.thread_id)?)
 }
 
 pub fn preparation_failed(
@@ -188,15 +202,17 @@ fn claim_inner(
     let Some((state, existing)) = claimable_job(tx, input, request)? else {
         return Ok(None);
     };
-    let (mut request, questions) = pending_request(tx, input.thread.thread_id, request, template)?;
-    if questions.is_empty() {
+    let mut pending = pending_request(tx, &input.thread, request, template)?;
+    leave_room_for_new_mail(tx, input, &mut pending, now)?;
+    if pending.questions.is_empty() {
         return Ok(None);
     }
-    let encoded = serde_json::to_string(&questions)?;
-    let Some(attempts) = claim_attempt(tx, input, &existing, &encoded, state.generation, now)?
+    let Some(attempts) = claim_attempt(tx, input, &existing, &pending, state.generation, now)?
     else {
         return Ok(None);
     };
+    let encoded = pending.encoded()?;
+    let mut request = pending.request;
     request.collect_mail_evidence = needs_mail_evidence(tx, &request, input)?;
     let lease_until = now.checked_add(45).ok_or(SplitStoreError::InvalidInput)?;
     let lease = LeaseToken {
@@ -206,7 +222,9 @@ fn claim_inner(
         dirty_revision: input.expected_dirty_revision,
         input_hash: input.canonical.hash.clone(),
         question_template_version: template.version(),
-        question_hashes: questions,
+        question_hashes: pending.questions,
+        purpose: LeasePurpose::Mail,
+        hints: pending.hints,
     };
     tx.execute("UPDATE split_jobs SET state='leased',generation=?2,input_hash=?3,question_hashes_json=?4,
         lease_id=?5,lease_until=?6,attempts=?7,request_reserved=0,error_code=NULL WHERE thread_id=?1",
@@ -248,12 +266,12 @@ fn claim_attempt(
     tx: &Transaction<'_>,
     input: &PreparedInput,
     existing: &Job,
-    encoded: &str,
+    pending: &Pending,
     generation: RuntimeGeneration,
     now: i64,
 ) -> StoreResult<Option<u32>> {
     let same = existing.input_hash.as_deref() == Some(input.canonical.hash.as_str())
-        && existing.questions == encoded;
+        && existing.questions == pending.encoded()?;
     if same && existing.state == "error" {
         if existing.generation != Some(generation.0) {
             rebind_terminal_error(tx, input.thread.thread_id, generation)?;
@@ -263,13 +281,7 @@ fn claim_attempt(
     let attempts = if same { existing.attempts } else { 0 };
     if attempts >= 3 {
         if existing.state != "leased" || existing.lease_until.is_some_and(|until| until <= now) {
-            tx.execute(
-                "UPDATE split_jobs SET state='error',lease_id=NULL,lease_until=NULL,
-                request_reserved=0,generation=?2,error_code='evaluation_failed' WHERE thread_id=?1",
-                params![input.thread.thread_id, generation.0],
-            )?;
-            view::reproject(tx, &[input.thread.thread_id])?;
-            bump_view(tx)?;
+            end_attempts(tx, input, pending, generation, now)?;
         }
         return Ok(None);
     }
@@ -287,6 +299,26 @@ fn claim_attempt(
         return Ok(None);
     }
     Ok(Some(attempts))
+}
+
+/// Three requests got no answer. A question without an answer shows the error.
+fn end_attempts(
+    tx: &Transaction<'_>,
+    input: &PreparedInput,
+    pending: &Pending,
+    generation: RuntimeGeneration,
+    now: i64,
+) -> StoreResult<()> {
+    let thread = &input.thread;
+    tx.execute(
+        "UPDATE split_jobs SET state='error',lease_id=NULL,lease_until=NULL,
+        request_reserved=0,generation=?2,error_code='evaluation_failed' WHERE thread_id=?1",
+        params![thread.thread_id, generation.0],
+    )?;
+    let of = (thread, &input.canonical.hash);
+    end_checks(tx, of, (&pending.questions, &pending.hints), now)?;
+    view::reproject(tx, &[thread.thread_id])?;
+    bump_view(tx)
 }
 
 fn rebind_terminal_error(
@@ -333,57 +365,6 @@ fn prepared_current(conn: &Connection, input: &PreparedInput) -> StoreResult<boo
                 && hash.as_deref() == Some(input.canonical.hash.as_str())
         }),
     )
-}
-
-fn pending_request(
-    conn: &Connection,
-    id: i64,
-    request: &EvaluationRequest,
-    template: &QuestionTemplate,
-) -> StoreResult<(EvaluationRequest, BTreeMap<SplitId, QuestionHash>)> {
-    let resolutions = view::resolve_thread(conn, id, &[])?;
-    let mut questions = BTreeMap::new();
-    let mut hashes = BTreeMap::new();
-    for (key, value) in &request.questions {
-        let id: SplitId = key
-            .strip_prefix("split_")
-            .ok_or(SplitStoreError::InvalidInput)?
-            .parse()
-            .map_err(|_| SplitStoreError::InvalidInput)?;
-        if id.question_id() != *key {
-            return Err(SplitStoreError::InvalidInput);
-        }
-        let (question, hash, enabled) = request_definition(conn, id)?;
-        if *value != template.compile(&question) {
-            return Err(SplitStoreError::InvalidInput);
-        }
-        let resolution = resolutions.get(&id).ok_or(SplitStoreError::Conflict)?;
-        if !enabled || question.is_empty() || !resolution.is_open() {
-            continue;
-        }
-        hashes.insert(id, hash.parse().map_err(|_| SplitStoreError::InvalidInput)?);
-        questions.insert(key.clone(), value.clone());
-    }
-    Ok((
-        EvaluationRequest {
-            collect_mail_evidence: false,
-            state: request.state.clone(),
-            questions,
-        },
-        hashes,
-    ))
-}
-
-fn request_definition(conn: &Connection, id: SplitId) -> StoreResult<(String, String, bool)> {
-    let definition: Option<(String, String, bool)> = conn
-        .query_row(
-            "SELECT question,question_hash,enabled
-            FROM split_definitions WHERE id=?1",
-            [id.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    definition.ok_or(SplitStoreError::Conflict)
 }
 
 fn lease_current(
@@ -457,7 +438,7 @@ pub fn reserve_request(
         if !lease_current(tx, lease, now, false)? {
             return Err(SplitStoreError::StaleLease);
         }
-        if !view::eligible_thread(tx, lease.thread.thread_id)? {
+        if !still_wanted(tx, lease)? {
             return Err(SplitStoreError::StaleLease);
         }
         let current = job(tx, lease.thread.thread_id)?.ok_or(SplitStoreError::StaleLease)?;
@@ -540,11 +521,16 @@ pub fn complete(
                     || !p.is_finite()
                     || !(0.0..=1.0).contains(p)
             })
+            || !answers::fits(lease, batch)
         {
             return Err(SplitStoreError::InvalidInput);
         }
         super::recovery::responded(tx, lease, now)?;
-        store_predictions(tx, lease, batch, now)?;
+        answers::end_uses_of_another_model(tx, lease, &batch.model)?;
+        // Before the answer closes a question, and before the fact about the mail clears a vote.
+        let standing = answers::standing(tx, lease)?;
+        store_predictions(tx, lease, &answers::deciding(batch, &standing), now)?;
+        answers::record(tx, lease, batch, &standing, now)?;
         if let Some(evidence) = batch.mail_evidence
             && super::mail_evidence::save(tx, lease, evidence)?
             && evidence != crate::splits::MailEvidence::Unknown
@@ -563,7 +549,7 @@ pub fn complete(
 fn store_predictions(
     tx: &Transaction<'_>,
     lease: &LeaseToken,
-    batch: &ValidatedBatch,
+    answers: &BTreeMap<SplitId, f64>,
     now: i64,
 ) -> StoreResult<()> {
     let mut insert = tx.prepare_cached(
@@ -572,7 +558,7 @@ fn store_predictions(
          input_hash=excluded.input_hash,question_hash=excluded.question_hash,probability=excluded.probability,
          computed_at=excluded.computed_at,question_template_version=excluded.question_template_version",
     )?;
-    for (id, probability) in &batch.answers {
+    for (id, probability) in answers {
         let question = lease
             .question_hashes
             .get(id)
@@ -621,6 +607,10 @@ pub fn fail(
             ],
         )?;
         apply_provider_failure(tx, kind, retry_at, now)?;
+        if !retry {
+            let of = (&lease.thread, &lease.input_hash);
+            end_checks(tx, of, (&lease.question_hashes, &lease.hints), now)?;
+        }
         view::reproject(tx, &[lease.thread.thread_id])?;
         bump_view(tx)?;
         Ok(true)

@@ -245,47 +245,50 @@ fn removing_split_storage_drops_the_tables_of_the_hint() {
     assert!(objects(&tx).is_empty());
 }
 
+/// Rows that no rule of the hint can read, and the statement that would write each of them.
+const REFUSED: [(&str, &str); 9] = [
+    (
+        "an answer in use that is not there",
+        "UPDATE split_hint_answers SET in_use=1,hinted=NULL",
+    ),
+    (
+        "a plain question whose hint is in use",
+        "UPDATE split_hint_answers SET in_use=1,arm='plain'",
+    ),
+    (
+        "a doubt about mail that no lesson filed",
+        "UPDATE split_hint_answers SET doubted=3",
+    ),
+    (
+        "a doubt that holds and names no lesson",
+        "UPDATE split_hint_answers SET arm='check',in_use=1,doubted=NULL",
+    ),
+    (
+        "a question without an answer",
+        "UPDATE split_hint_answers SET plain=NULL",
+    ),
+    (
+        "a hint in use without its words",
+        "UPDATE split_hint_uses SET state='in_use',model='jev-1.14.0'",
+    ),
+    (
+        "a hint in use without the model of its test",
+        "UPDATE split_hint_uses SET state='in_use',form=1",
+    ),
+    (
+        "a model without a name",
+        "UPDATE split_hint_uses SET model=''",
+    ),
+    (
+        "an account that is half allowed",
+        "UPDATE split_hint_accounts SET enabled=2",
+    ),
+];
+
 #[test]
 fn the_store_refuses_a_row_that_no_rule_of_the_hint_can_read() {
     let (_dir, conn) = storage_with_rows();
-    for (what, change) in [
-        (
-            "an answer in use that is not there",
-            "UPDATE split_hint_answers SET in_use=1,hinted=NULL",
-        ),
-        (
-            "a plain question whose hint is in use",
-            "UPDATE split_hint_answers SET in_use=1,arm='plain'",
-        ),
-        (
-            "a doubt about mail that no lesson filed",
-            "UPDATE split_hint_answers SET doubted=3",
-        ),
-        (
-            "a doubt that holds and names no lesson",
-            "UPDATE split_hint_answers SET arm='check',in_use=1,doubted=NULL",
-        ),
-        (
-            "a question without an answer",
-            "UPDATE split_hint_answers SET plain=NULL",
-        ),
-        (
-            "a hint in use without its words",
-            "UPDATE split_hint_uses SET state='in_use',model='jev-1.14.0'",
-        ),
-        (
-            "a hint in use without the model of its test",
-            "UPDATE split_hint_uses SET state='in_use',form=1",
-        ),
-        (
-            "a model without a name",
-            "UPDATE split_hint_uses SET model=''",
-        ),
-        (
-            "an account that is half allowed",
-            "UPDATE split_hint_accounts SET enabled=2",
-        ),
-    ] {
+    for (what, change) in REFUSED {
         let error = conn.execute(change, []).expect_err(what);
         assert_eq!(
             error.sqlite_error_code(),

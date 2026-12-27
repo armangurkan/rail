@@ -1,0 +1,366 @@
+use super::*;
+use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
+
+/// A hint is in use in the first split, and two lessons file mail with these words into it.
+fn lesson_and_hint(splits: usize) -> (Connection, SplitSnapshot, SplitId) {
+    let (mut conn, mut snapshot) = fixture();
+    snapshot.definitions.truncate(splits);
+    snapshot.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
+    snapshot.revision = ConfigRevision::from_bytes(b"config2");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    let split = snapshot.definitions[0].id;
+    for id in [11, 12] {
+        alert(&mut conn, id, NOW - 100);
+        teach(&mut conn, &snapshot, id, split);
+    }
+    allow(&conn, 1);
+    put_in_use(&conn, split, HintForm::Soft);
+    (conn, snapshot, split)
+}
+
+fn alert(conn: &mut Connection, id: i64, at: i64) {
+    let subject = format!("Pager alert {id}");
+    arrive(conn, 1, id, NEWS, [&subject, ALERT], at);
+}
+
+#[test]
+fn new_mail_that_a_lesson_filed_is_checked_once() {
+    let (mut conn, snapshot, split) = lesson_and_hint(2);
+    alert(&mut conn, 20, NOW);
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(claimed.request.questions.len(), 2);
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
+    assert!(
+        claimed
+            .request
+            .hinted
+            .contains_key(&question_id(split, HintForm::Soft))
+    );
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    let expected = ("check".to_owned(), Some(0.8), Some(0.9), false);
+    assert_eq!(stored(&conn, 20, split), Some(expected));
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    look(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+}
+
+#[test]
+fn mail_that_only_a_lesson_filed_goes_to_the_queue_for_its_check() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    assert!(waits(&conn, 20));
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    assert!(!waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+}
+
+#[test]
+fn mail_from_before_the_hint_is_not_checked() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW - 60);
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(!waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+    alert(&mut conn, 21, NOW);
+    assert!(waits(&conn, 21), "a newer mail is checked");
+}
+
+#[test]
+fn a_new_lesson_starts_no_check_of_older_mail() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    let notice = "The invoice of this month is ready. Pay the amount before the end of the week.";
+    for (id, at) in [(20, NOW - 60), (21, NOW - 60)] {
+        let subject = format!("Invoice {id}");
+        arrive(&mut conn, 1, id, NEWS, [&subject, notice], at);
+    }
+    assert!(waits(&conn, 21));
+    teach(&mut conn, &snapshot, 20, split);
+    look(&mut conn, 21);
+    assert_eq!(source(&conn, 21, split), ResolutionSource::Personal);
+    assert!(!waits(&conn, 21));
+    arrive(&mut conn, 1, 22, NEWS, ["Invoice 22", notice], NOW);
+    assert_eq!(source(&conn, 22, split), ResolutionSource::Personal);
+    assert!(waits(&conn, 22), "a newer mail is checked");
+}
+
+#[test]
+fn mail_of_an_own_choice_or_a_rule_is_not_checked() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    assert!(waits(&conn, 20), "a lesson filed it, so it is checked");
+    file(&mut conn, &snapshot, 20, split, true);
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Conversation);
+    assert!(!waits(&conn, 20));
+    let mut rule = change(&conn, &snapshot, 20, split, true);
+    rule.scope = SplitScope::Sender;
+    write(&mut conn, |tx| route(tx, &rule, NOW));
+    alert(&mut conn, 21, NOW);
+    assert_eq!(source(&conn, 21, split), ResolutionSource::Sender);
+    assert!(!waits(&conn, 21));
+}
+
+#[test]
+fn half_of_the_daily_limit_stops_a_check_for_good() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    start_of_the_day(&conn, 4, 1);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+
+    alert(&mut conn, 21, NOW);
+    assert!(ask(&mut conn, &snapshot, 21).is_none());
+    let expected = ("check".to_owned(), None, None, false);
+    assert_eq!(stored(&conn, 21, split), Some(expected));
+    conn.execute("DELETE FROM split_budget", []).unwrap();
+    look(&mut conn, 21);
+    assert!(!waits(&conn, 21));
+}
+
+/// The person allows this number of requests on a day, and Rail sent some of them already.
+fn start_of_the_day(conn: &Connection, limit: i64, started: i64) {
+    conn.execute("UPDATE split_runtime SET daily_request_limit=?1", [limit])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO split_budget(utc_day,requests_started) VALUES(?1,?2)",
+        params![DAY, started],
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_open_question_is_asked_when_half_of_the_daily_limit_is_used() {
+    let (mut conn, snapshot, split) = lesson_and_hint(2);
+    start_of_the_day(&conn, 4, 2);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    let open = snapshot.definitions[1].id;
+    assert_eq!(
+        claimed.lease.question_hashes.keys().collect::<Vec<_>>(),
+        [&open]
+    );
+    let expected = ("check".to_owned(), None, None, false);
+    assert_eq!(stored(&conn, 20, split), Some(expected));
+}
+
+#[test]
+fn a_new_message_replaces_the_row() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.1, Some(0.9)));
+    conn.execute(
+        "UPDATE messages SET body_text='A correction.' WHERE thread_id=?1",
+        [id],
+    )
+    .unwrap();
+    look(&mut conn, id);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.3, Some(0.6)));
+    let expected = ("hint".to_owned(), Some(0.3), Some(0.6), true);
+    assert_eq!(stored(&conn, id, split), Some(expected));
+    let (rows, input): (i64, String) = conn
+        .query_row(
+            "SELECT count(*),max(input_hash) FROM split_hint_answers",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (rows, input.as_str()),
+        (1, claimed.lease.input_hash.as_str())
+    );
+}
+
+/// A lesson files the new message at once, before the worker reads it. The stored answer belongs
+/// to the older text, so this mail goes to the queue once more.
+#[test]
+fn a_new_message_in_checked_mail_is_checked_again_and_the_same_text_is_not() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    touch(&mut conn, 20);
+    assert!(waits(&conn, 20), "the worker has to read what changed");
+    read_mail(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+
+    conn.execute(
+        "UPDATE messages SET body_text=body_text||' Again.' WHERE thread_id=20",
+        [],
+    )
+    .unwrap();
+    touch(&mut conn, 20);
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(waits(&conn, 20));
+    read_mail(&mut conn, 20);
+    let again = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(again.lease.hints[&split].arm, HintArm::Check);
+}
+
+/// Rail puts the time of the wake into `threads.last_date`, but the mail is an older one.
+#[test]
+fn a_conversation_that_wakes_from_snooze_is_not_checked() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW - 60);
+    conn.execute(
+        "INSERT INTO snoozes(account_id,thread_remote,until,woken_at,created_at)
+         SELECT account_id,remote_id,?1,?1,?1-10 FROM threads WHERE id=20",
+        [NOW],
+    )
+    .unwrap();
+    write(&mut conn, |tx| {
+        Ok(crate::store::rollup::refresh(tx, &[20].into())?)
+    });
+    let date: i64 = conn
+        .query_row("SELECT last_date FROM threads WHERE id=20", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(date, NOW);
+    look(&mut conn, 20);
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(!waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+    alert(&mut conn, 21, NOW);
+    assert!(waits(&conn, 21), "a newer mail is checked");
+}
+
+/// The person works on a draft or answers, and nobody sent anything new. The clock of the sender is
+/// wrong, so the received message stays the newest one, and the lesson still files the mail.
+#[test]
+fn a_draft_or_an_own_reply_starts_no_check() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    let (inbox, sent) = (1, 30);
+    conn.execute(
+        "INSERT INTO folders(id,account_id,remote_id,name,kind) VALUES(?1,1,'SENT','Sent','sent')",
+        [sent],
+    )
+    .unwrap();
+    alert(&mut conn, 20, NOW - 60);
+    conn.execute(
+        "UPDATE messages SET date=?1 WHERE thread_id=20",
+        [NOW + 3_600],
+    )
+    .unwrap();
+    for (message, folder, is_draft) in [(201, inbox, true), (202, sent, false)] {
+        add_message(&mut conn, 20, (message, folder, is_draft));
+        let filed_by = source(&conn, 20, split);
+        assert_eq!(filed_by, ResolutionSource::Personal, "{message}");
+        assert!(!waits(&conn, 20), "{message}");
+        assert!(ask(&mut conn, &snapshot, 20).is_none(), "{message}");
+    }
+    add_message(&mut conn, 20, (203, inbox, false));
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(waits(&conn, 20), "a received message is checked");
+}
+
+/// This conversation gets one more message with the same words now.
+fn add_message(conn: &mut Connection, id: i64, message: (i64, i64, bool)) {
+    let (message, folder, is_draft) = message;
+    conn.execute(
+        "INSERT INTO messages(id,account_id,thread_id,remote_id,from_json,to_json,subject,date,
+            internal_date,snippet,body_text,body_fetched_at,is_draft)
+         SELECT ?2,account_id,thread_id,CAST(?2 AS TEXT),from_json,to_json,subject,?3,
+            1000*?3,snippet,body_text,1,?4 FROM messages WHERE id=?1",
+        params![id, message, NOW, is_draft],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message_folders(message_id,folder_id) VALUES(?1,?2)",
+        [message, folder],
+    )
+    .unwrap();
+    look(conn, id);
+}
+
+#[test]
+fn a_check_that_fails_for_good_shows_no_error_and_is_not_asked_again() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    refuse(&mut conn, &claimed);
+    let expected = ("check".to_owned(), None, None, false);
+    assert_eq!(stored(&conn, 20, split), Some(expected));
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(!shows_error(&conn, 20));
+    look(&mut conn, 20);
+    assert!(!waits(&conn, 20));
+}
+
+/// Rail was closed three times while a request was on its way, so no answer and no failure came.
+#[test]
+fn a_check_whose_requests_got_no_answer_ends_without_an_error() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    for _ in 0..3 {
+        let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+        reserved(write(&mut conn, |tx| {
+            reserve_request(tx, &claimed.lease, DAY, NOW)
+        }));
+        conn.execute(
+            "UPDATE split_jobs SET lease_until=?1 WHERE thread_id=20",
+            [NOW],
+        )
+        .unwrap();
+    }
+    assert!(waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+    let expected = ("check".to_owned(), None, None, false);
+    assert_eq!(stored(&conn, 20, split), Some(expected));
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert_eq!(dispatch_status(&conn, NOW).unwrap().errors, 0);
+    assert!(!waits(&conn, 20));
+}
+
+/// The check ends, and the open question keeps the error. After a restart the service looks at the
+/// failed question again, and it does not send it again.
+#[test]
+fn a_failed_request_with_an_open_question_stays_an_error() {
+    let (mut conn, snapshot, split) = lesson_and_hint(2);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
+    refuse(&mut conn, &claimed);
+    assert!(shows_error(&conn, 20));
+    let expected = ("check".to_owned(), None, None, false);
+    assert_eq!(stored(&conn, 20, split), Some(expected));
+    conn.execute("UPDATE split_runtime SET generation=generation+1", [])
+        .unwrap();
+    assert!(waits(&conn, 20));
+    assert!(ask(&mut conn, &snapshot, 20).is_none());
+    assert!(!waits(&conn, 20));
+    assert!(shows_error(&conn, 20));
+}
+
+/// A check that stays in the failed request would keep the error for ever.
+#[test]
+fn the_error_of_a_request_ends_when_the_person_files_its_open_question() {
+    let (mut conn, snapshot, split) = lesson_and_hint(2);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
+    refuse(&mut conn, &claimed);
+    assert_eq!(dispatch_status(&conn, NOW).unwrap().errors, 1);
+    file(&mut conn, &snapshot, 20, snapshot.definitions[1].id, true);
+    assert_eq!(dispatch_status(&conn, NOW).unwrap().errors, 0);
+    assert!(!waits(&conn, 20));
+}
+
+fn shows_error(conn: &Connection, id: i64) -> bool {
+    kinds(conn, id).values().any(|kind| kind == "error")
+}
+
+/// Jev refuses this request for good.
+fn refuse(conn: &mut Connection, claimed: &ClaimedEvaluation) {
+    reserved(write(conn, |tx| {
+        reserve_request(tx, &claimed.lease, DAY, NOW)
+    }));
+    assert!(write(conn, |tx| {
+        fail(tx, &claimed.lease, FailureKind::Permanent, None, NOW)
+    }));
+}

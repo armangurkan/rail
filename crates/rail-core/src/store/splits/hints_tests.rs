@@ -1,0 +1,321 @@
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::hints::answers::plain_part;
+use super::hints::evidence::tally;
+use super::test_support::*;
+use super::*;
+use crate::ops::splits::{
+    SplitRouteRequest, SplitRouteResponse, SplitTeachApplyRequest, SplitTeachReadRequest,
+};
+use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
+use crate::splits::*;
+
+#[path = "hints_tests/checks.rs"]
+mod checks;
+#[path = "hints_tests/evidence.rs"]
+mod evidence;
+#[path = "hints_tests/queue.rs"]
+mod queue;
+
+pub(super) const NOW: i64 = 1_700_000_000;
+
+const DAY: &str = "2023-11-14";
+
+/// The model that answered in the test of each hint.
+const MODEL: &str = "jev-1.14.0";
+
+pub(super) const NEWS: &str = "news@example.test";
+
+const ALERT: &str =
+    "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
+
+/// The mail as the worker reads it now. It does not have to be in the Inbox.
+fn present(conn: &Connection, id: i64) -> PreparedInput {
+    let thread = thread_ref(conn, id).unwrap().unwrap();
+    let raw = super::input::checked_raw_snapshot(conn, &thread).unwrap();
+    PreparedInput {
+        thread,
+        expected_dirty_revision: raw.dirty_revision,
+        canonical: canonical_input(&raw).unwrap(),
+        anchor: raw.anchor,
+    }
+}
+
+/// A mail of `sender` with this text comes at this time, and the worker reads it.
+pub(super) fn arrive(
+    conn: &mut Connection,
+    account: i64,
+    id: i64,
+    sender: &str,
+    text: [&str; 2],
+    at: i64,
+) {
+    seed(conn, account, id);
+    let from = format!(r#"[{{"address":"{sender}","name":"News"}}]"#);
+    conn.execute(
+        "UPDATE messages SET from_json=?2,subject=?3,body_text=?4,date=?5,internal_date=?5*1000
+         WHERE thread_id=?1",
+        params![id, from, text[0], text[1], at],
+    )
+    .unwrap();
+    conn.execute("UPDATE threads SET last_date=?2 WHERE id=?1", [id, at])
+        .unwrap();
+    look(conn, id);
+}
+
+/// The sync changed this conversation, and the worker reads it again.
+fn look(conn: &mut Connection, id: i64) {
+    touch(conn, id);
+    read_mail(conn, id);
+}
+
+/// The sync changed this conversation, and the lessons looked at it at once. The worker did not
+/// read it yet. A change of a body ends its verification, and the sync that brings a new body
+/// verifies it.
+fn touch(conn: &mut Connection, id: i64) {
+    mark_fetched_thread_bodies(conn, id);
+    write(conn, |tx| mark_dirty(tx, &[id], DirtyReason::Semantic));
+}
+
+/// The worker reads this conversation for the queue.
+fn read_mail(conn: &mut Connection, id: i64) {
+    let input = present(conn, id);
+    write(conn, |tx| prepare(tx, &input));
+}
+
+/// A conversation of this account whose first received message came from `sender`.
+pub(super) fn mail(conn: &mut Connection, account: i64, id: i64, sender: &str) {
+    let subject = format!("Letter {id}");
+    arrive(
+        conn,
+        account,
+        id,
+        sender,
+        [&subject, "The news of this week."],
+        NOW,
+    );
+}
+
+/// The person puts this conversation into the split, or takes it out.
+pub(super) fn file(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+    split: SplitId,
+    included: bool,
+) -> SplitRouteResponse {
+    let change = change(conn, snapshot, id, split, included);
+    write(conn, |tx| route(tx, &change, NOW))
+}
+
+fn change(
+    conn: &Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+    split: SplitId,
+    included: bool,
+) -> SplitRouteRequest {
+    SplitRouteRequest {
+        threads: vec![thread_ref(conn, id).unwrap().unwrap()],
+        source_split_id: (!included).then_some(split),
+        destination_split_id: included.then_some(split),
+        scope: SplitScope::Conversation,
+        expected_revision: snapshot.revision.clone(),
+        expected_rules_revision: runtime(conn).unwrap().rules_revision,
+    }
+}
+
+/// Write the note that the job of the choices keeps for a standing choice.
+fn note(conn: &Connection, id: i64, split: SplitId, reason: Option<&str>) {
+    let changed = conn
+        .execute(
+            "INSERT OR REPLACE INTO split_choice_notes
+                (thread_id,split_id,rule_revision,input_revision,question_hash,reason)
+             SELECT r.thread_id,r.split_id,r.revision,1,'question',?3 FROM split_rules r
+             WHERE r.thread_id=?1 AND r.split_id=?2 AND r.scope='conversation'",
+            params![id, split.to_string(), reason],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "no standing choice for {id}");
+}
+
+/// The person of this account agreed to hints.
+pub(super) fn allow(conn: &Connection, account: i64) {
+    conn.execute(
+        "INSERT INTO split_hint_accounts(account_id,consent_version,approved_at) VALUES(?1,?2,?3)",
+        params![account, HINT_CONSENT_VERSION, NOW - 100],
+    )
+    .unwrap();
+}
+
+/// The hint passed its test for this split of account 1, some time before the newest mail.
+pub(super) fn put_in_use(conn: &Connection, split: SplitId, form: HintForm) {
+    put_in_use_for(conn, 1, split, form);
+}
+
+fn put_in_use_for(conn: &Connection, account: i64, split: SplitId, form: HintForm) {
+    conn.execute(
+        "INSERT INTO split_hint_uses
+            (account_id,split_id,question_hash,state,form,choices,decided_at,model)
+         SELECT ?1,id,question_hash,'in_use',?3,5,?4,?5 FROM split_definitions WHERE id=?2",
+        params![account, split.to_string(), form.number(), NOW - 50, MODEL],
+    )
+    .unwrap();
+}
+
+/// The conversations that are, or are not, in the part that gets the plain question only.
+fn conversations(split: SplitId, plain: bool) -> impl Iterator<Item = i64> {
+    (100..200).filter(move |id| plain_part(*id, &split.to_string()) == plain)
+}
+
+fn conversation(split: SplitId, plain: bool) -> i64 {
+    conversations(split, plain).next().unwrap()
+}
+
+/// The first split of account 1 with a hint in use: two earlier mails of the sender stand in it.
+fn hint_in_use() -> (Connection, SplitSnapshot, SplitId) {
+    let (mut conn, snapshot) = fixture();
+    let split = snapshot.definitions[0].id;
+    for id in [11, 12] {
+        mail(&mut conn, 1, id, NEWS);
+        file(&mut conn, &snapshot, id, split, true);
+    }
+    allow(&conn, 1);
+    put_in_use(&conn, split, HintForm::Soft);
+    (conn, snapshot, split)
+}
+
+/// The question that the worker would send for this conversation now.
+pub(super) fn ask(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+) -> Option<ClaimedEvaluation> {
+    let input = present(conn, id);
+    let request = evaluation(snapshot, &input);
+    write(conn, |tx| claim(tx, &input, &request, NOW))
+}
+
+/// Whether the queue has this conversation now.
+fn waits(conn: &Connection, id: i64) -> bool {
+    let due = due_threads(conn, NOW, 100).unwrap();
+    due.iter().any(|thread| thread.thread_id == id)
+}
+
+/// The person teaches Rail that mail like this conversation belongs into the split.
+fn teach(conn: &mut Connection, snapshot: &SplitSnapshot, id: i64, split: SplitId) {
+    teach_as(conn, snapshot, id, split, RuleDecision::Include);
+}
+
+fn teach_as(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    id: i64,
+    split: SplitId,
+    decision: RuleDecision,
+) {
+    let read = SplitTeachReadRequest {
+        thread: thread_ref(conn, id).unwrap().unwrap(),
+        expected_revision: snapshot.revision.clone(),
+    };
+    let authority = teach_read(conn, &read).unwrap();
+    let change = SplitTeachApplyRequest {
+        thread: authority.thread.clone(),
+        split_id: split,
+        decision,
+        learn_similar: true,
+        forget_example: false,
+        expected_revision: authority.rules.revision.clone(),
+        expected_rules_revision: authority.rules.rules_revision,
+        expected_epoch: authority.epoch,
+    };
+    write(conn, |tx| rules::teach_apply(tx, &change, NOW - 90));
+}
+
+/// What decides about this conversation in this split.
+fn source(conn: &Connection, id: i64, split: SplitId) -> ResolutionSource {
+    view::resolve_thread(conn, id, &[]).unwrap()[&split].source
+}
+
+/// Jev answers each plain question with `plain`, and each question with a hint with `hinted`.
+fn reply(
+    conn: &mut Connection,
+    claimed: &ClaimedEvaluation,
+    plain: f64,
+    hinted: Option<f64>,
+) -> bool {
+    reply_with(conn, claimed, plain, hinted, None)
+}
+
+/// The same, with what Jev says about the kind of the mail.
+pub(super) fn reply_with(
+    conn: &mut Connection,
+    claimed: &ClaimedEvaluation,
+    plain: f64,
+    hinted: Option<f64>,
+    mail_evidence: Option<MailEvidence>,
+) -> bool {
+    let answers = answers_of(claimed, plain, hinted);
+    let batch = ValidatedBatch {
+        mail_evidence,
+        ..answers
+    };
+    finish(conn, claimed, &batch)
+}
+
+fn answers_of(claimed: &ClaimedEvaluation, plain: f64, hinted: Option<f64>) -> ValidatedBatch {
+    ValidatedBatch {
+        mail_evidence: None,
+        model: MODEL.to_owned(),
+        answers: claimed
+            .lease
+            .question_hashes
+            .keys()
+            .map(|id| (*id, plain))
+            .collect(),
+        hinted: claimed
+            .lease
+            .hints
+            .iter()
+            .filter(|(_, ask)| ask.arm != HintArm::Plain)
+            .filter_map(|(id, ask)| Some((*id, [(ask.form, hinted?)].into())))
+            .collect(),
+        usage: None,
+    }
+}
+
+/// The request leaves, and this answer comes.
+fn finish(conn: &mut Connection, claimed: &ClaimedEvaluation, batch: &ValidatedBatch) -> bool {
+    reserved(write(conn, |tx| {
+        reserve_request(tx, &claimed.lease, DAY, NOW)
+    }));
+    write(conn, |tx| complete(tx, &claimed.lease, batch, NOW))
+}
+
+/// The stored answer of one conversation: arm, plain answer, answer with the hint, in use.
+fn stored(
+    conn: &Connection,
+    id: i64,
+    split: SplitId,
+) -> Option<(String, Option<f64>, Option<f64>, bool)> {
+    conn.query_row(
+        "SELECT arm,plain,hinted,in_use FROM split_hint_answers WHERE thread_id=?1 AND split_id=?2",
+        params![id, split.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .optional()
+    .unwrap()
+}
+
+/// The answer that decides about this conversation.
+fn decides(conn: &Connection, id: i64, split: SplitId) -> Option<f64> {
+    conn.query_row(
+        "SELECT probability FROM split_predictions WHERE thread_id=?1 AND split_id=?2",
+        params![id, split.to_string()],
+        |row| row.get(0),
+    )
+    .optional()
+    .unwrap()
+}
