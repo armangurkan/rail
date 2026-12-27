@@ -18,6 +18,8 @@ use crate::splits::{
 };
 
 /// One conversation in five gets the plain question only, so that Rail can compare both parts.
+/// After many answers Rail takes this share for granted (`uses::asked`). The answers that are in
+/// the store keep the older share after a change here, so the comparison must then start again.
 pub(super) const PLAIN_ONE_IN: u32 = 5;
 
 /// Splits into which a lesson or a trained vote filed conversation `?1`, and in which a hint is in
