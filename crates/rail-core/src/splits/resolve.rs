@@ -60,6 +60,20 @@ fn without_probability(kind: ResolutionKind, source: ResolutionSource) -> SplitR
 /// An answer of Jev above this value puts the mail into the split.
 pub(crate) const INCLUDED_ABOVE: f64 = 0.7;
 
+/// An answer below this value keeps the mail out of the split.
+const EXCLUDED_BELOW: f64 = 0.3;
+
+/// What an answer of Jev says. At both limits and between them Jev is not sure.
+pub(crate) fn kind_of_answer(probability: f64) -> ResolutionKind {
+    if probability > INCLUDED_ABOVE {
+        ResolutionKind::Included
+    } else if probability < EXCLUDED_BELOW {
+        ResolutionKind::Excluded
+    } else {
+        ResolutionKind::Uncertain
+    }
+}
+
 fn resolve_automatic(input: &ResolveInput) -> SplitResolution {
     let Some(probability) = input.probability else {
         return without_probability(
@@ -74,14 +88,7 @@ fn resolve_automatic(input: &ResolveInput) -> SplitResolution {
     if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
         return without_probability(ResolutionKind::Error, ResolutionSource::None);
     }
-    // Both endpoints are uncertain. Only probabilities outside the band decide membership.
-    let kind = if probability > INCLUDED_ABOVE {
-        ResolutionKind::Included
-    } else if probability < 0.3 {
-        ResolutionKind::Excluded
-    } else {
-        ResolutionKind::Uncertain
-    };
+    let kind = kind_of_answer(probability);
     SplitResolution {
         kind,
         source: ResolutionSource::Model,
