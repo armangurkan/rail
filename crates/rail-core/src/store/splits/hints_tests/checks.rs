@@ -1,5 +1,8 @@
+use rusqlite::StatementStatus;
+
 use super::*;
 use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
+use crate::store::splits::hints::answers::{checks, unasked_check, unasked_checks};
 
 /// A hint is in use in the first split, and two lessons file mail with these words into it.
 fn lesson_and_hint(splits: usize) -> (Connection, SplitSnapshot, SplitId) {
@@ -59,6 +62,25 @@ fn mail_that_only_a_lesson_filed_goes_to_the_queue_for_its_check() {
 }
 
 /// Two lessons filed the mail into two splits. Each split has its own check.
+/// The queue searches for each conversation. A statement that SQLite prepares again at each use
+/// costs far more than the search.
+#[test]
+fn the_search_for_checks_is_prepared_once() {
+    let (mut conn, _, split) = lesson_and_hint(1);
+    let mail = [20, 21, 22, 23];
+    for id in mail {
+        alert(&mut conn, id, NOW);
+    }
+    for id in mail {
+        assert_eq!(checks(&conn, id).unwrap(), [split]);
+    }
+    for search in [unasked_checks(), unasked_check()] {
+        let search = conn.prepare_cached(&search).unwrap();
+        assert!(search.get_status(StatementStatus::Run) >= 4);
+        assert_eq!(search.get_status(StatementStatus::RePrepare), 0);
+    }
+}
+
 #[test]
 fn only_the_split_without_an_answer_is_checked_again() {
     let (mut conn, snapshot, first) = lesson_and_hint(2);

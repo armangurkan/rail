@@ -24,12 +24,15 @@ const PLAIN_ONE_IN: u32 = 5;
 /// use since before a message that somebody sent to the person. Jev was not asked yet about the
 /// present text. Until the worker prepares a changed conversation, its `input_hash` is still the
 /// one of the older text.
-fn unasked_checks() -> String {
+///
+/// The queue runs this for each conversation. The `+` keeps the bound value out of the plan:
+/// without it, SQLite prepares the cached statement again at each run.
+pub(in crate::store::splits) fn unasked_checks() -> String {
     format!(
         "SELECT m.split_id FROM split_hint_uses u
          JOIN split_definitions d
             ON d.id=u.split_id AND d.question_hash=u.question_hash AND d.enabled=1
-         JOIN threads c ON c.id=?1 AND c.account_id=u.account_id
+         JOIN threads c ON c.id=+?1 AND c.account_id=u.account_id
             AND EXISTS(SELECT 1 FROM messages
               WHERE messages.thread_id=c.id AND messages.internal_date>=1000*u.decided_at
                 AND messages.is_draft=0 AND NOT {SENT_BY_ACCOUNT})
@@ -92,10 +95,14 @@ fn sender(conn: &Connection, thread_id: i64) -> StoreResult<Option<String>> {
         .flatten())
 }
 
+/// The same search for one split, `?2`.
+pub(in crate::store::splits) fn unasked_check() -> String {
+    format!("{} AND m.split_id=+?2", unasked_checks())
+}
+
 fn is_unasked_check(conn: &Connection, thread_id: i64, split: &str) -> StoreResult<bool> {
-    let sql = format!("{} AND m.split_id=?2", unasked_checks());
     Ok(conn
-        .prepare_cached(&sql)?
+        .prepare_cached(&unasked_check())?
         .exists(params![thread_id, split])?)
 }
 
