@@ -83,6 +83,8 @@ pub enum SplitWrite {
         input: Box<PreparedInput>,
         request: Box<EvaluationRequest>,
     },
+    /// Do the next small step that keeps the answers with a hint in line with the choices.
+    HintStep,
     /// Ask about a conversation of a running test. Without an input nobody can read it any more.
     ClaimHintTest {
         thread: ThreadRef,
@@ -231,6 +233,7 @@ pub fn apply(tx: &Transaction<'_>, command: &SplitWrite, now: i64) -> Result<Spl
         Claim { input, request } => {
             jobs::claim(tx, input, request, now).map(|claim| Claimed(claim.map(Box::new)))
         }
+        HintStep => super::hints::settle::step(tx, now).map(Applied),
         ClaimHintTest { thread, input } => {
             super::hints::lane::claim(tx, thread, input.as_deref(), now)
                 .map(|claim| Claimed(claim.map(Box::new)))

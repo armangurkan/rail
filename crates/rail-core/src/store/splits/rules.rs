@@ -412,7 +412,8 @@ fn write_rule_at(
     Ok(())
 }
 
-fn reproject_action(tx: &Transaction<'_>, ids: &[i64]) -> StoreResult<()> {
+/// The stored answers or choices for these conversations changed: sort each one again.
+pub(super) fn reproject_action(tx: &Transaction<'_>, ids: &[i64]) -> StoreResult<()> {
     if super::lifecycle::defer_projection(tx, ids)? {
         return bump_view(tx);
     }

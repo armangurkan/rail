@@ -1,4 +1,5 @@
-//! Questions to Jev about mail that the person filed already. They run only when no mail waits.
+//! The work for hints: small steps that keep the answers with a hint in line with the choices, and
+//! questions to Jev about mail that the person filed already.
 
 use std::path::PathBuf;
 
@@ -9,12 +10,33 @@ use crate::ops::OpError;
 use crate::splits::{PreparedInput, ThreadRef, canonical_input};
 use crate::store::splits::{self as repository, DispatchStatus, SplitWrite, SplitWriteOutcome};
 
+/// How many small steps one look does. New mail waits until they are done.
+const HINT_STEPS: usize = 4;
+
 /// How many conversations one look tries until it finds one that Rail can ask about.
 const TEST_LOOKS: usize = 8;
 
 impl Actor {
-    /// Ask Jev about the next conversation of a running test. One request at a time runs for all
-    /// tests, so new mail always finds a free place.
+    /// Do the next steps for hints, when something changed since the last look that found none.
+    pub(super) async fn look_at_hints(&mut self, state: &DispatchStatus) -> Result<(), OpError> {
+        let revision = state.runtime.view_revision;
+        if self.settled_hints == Some(revision) {
+            return Ok(());
+        }
+        for _ in 0..HINT_STEPS {
+            if !read(self.db.clone(), repository::needs_step).await? {
+                // A change since `state` was read has a newer revision, so the next look sees it.
+                self.settled_hints = Some(revision);
+                return Ok(());
+            }
+            self.write(SplitWrite::HintStep).await?;
+        }
+        self.cycle_requested = true;
+        Ok(())
+    }
+
+    /// Ask Jev about the next conversation of a running test. This happens only when no mail
+    /// waits, and one request at a time runs for all tests, so new mail always finds a free place.
     pub(super) async fn start_hint_test(
         &mut self,
         accounts: &[i64],

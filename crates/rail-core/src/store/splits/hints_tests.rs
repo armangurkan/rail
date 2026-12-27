@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::hints::answers::plain_part;
-use super::hints::evidence::tally;
+use super::hints::evidence::{tallies, tally};
+use super::hints::settle::{needs_step, step};
 use super::test_support::*;
 use super::*;
+use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
 use crate::ops::splits::{
     SplitRouteRequest, SplitRouteResponse, SplitTeachApplyRequest, SplitTeachReadRequest,
 };
@@ -16,12 +18,20 @@ use crate::splits::*;
 mod checks;
 #[path = "hints_tests/evidence.rs"]
 mod evidence;
+#[path = "hints_tests/judge.rs"]
+mod judge;
 #[path = "hints_tests/lane.rs"]
 mod lane;
 #[path = "hints_tests/lane_ends.rs"]
 mod lane_ends;
+#[path = "hints_tests/live.rs"]
+mod live;
+#[path = "hints_tests/plan.rs"]
+mod plan;
 #[path = "hints_tests/queue.rs"]
 mod queue;
+#[path = "hints_tests/settle.rs"]
+mod settle;
 
 pub(super) const NOW: i64 = 1_700_000_000;
 
@@ -171,7 +181,7 @@ fn put_in_use_for(conn: &Connection, account: i64, split: SplitId, form: HintFor
 
 /// The conversations that are, or are not, in the part that gets the plain question only.
 fn conversations(split: SplitId, plain: bool) -> impl Iterator<Item = i64> {
-    (100..200).filter(move |id| plain_part(*id, &split.to_string()) == plain)
+    (100..).filter(move |id| plain_part(*id, &split.to_string()) == plain)
 }
 
 fn conversation(split: SplitId, plain: bool) -> i64 {
@@ -209,6 +219,57 @@ fn switch_off(conn: &mut Connection, snapshot: &mut SplitSnapshot, split: SplitI
     }
     snapshot.revision = ConfigRevision::from_bytes(b"one split is off");
     write(conn, |tx| reconcile(tx, snapshot));
+}
+
+/// This split is the only one with a question, and the day has no limit. So each step of the hints
+/// is about this split.
+fn keep_only(conn: &mut Connection, snapshot: &mut SplitSnapshot, split: SplitId) {
+    snapshot.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
+    let mut others = snapshot.definitions.iter().map(|definition| definition.id);
+    let other = others.find(|id| *id != split).unwrap();
+    switch_off(conn, snapshot, other);
+}
+
+/// A new mail of this sender comes, and Jev answers. Whether the question had a hint follows from
+/// the number of the conversation (`conversations`).
+fn asked_and_answered(
+    conn: &mut Connection,
+    snapshot: &SplitSnapshot,
+    (account, id, sender): (i64, i64, &str),
+    [plain, hinted]: [f64; 2],
+) {
+    mail(conn, account, id, sender);
+    let claimed = ask(conn, snapshot, id).unwrap();
+    assert!(reply(conn, &claimed, plain, Some(hinted)));
+}
+
+/// The worker does the small steps of the hints until none is left. Returns their number.
+pub(super) fn steps(conn: &mut Connection) -> usize {
+    let mut count = 0;
+    while needs_step(conn).unwrap() {
+        assert!(write(conn, |tx| step(tx, NOW)), "a step without an effect");
+        count += 1;
+        assert!(count < 50, "the steps do not end");
+    }
+    assert!(!write(conn, |tx| step(tx, NOW)));
+    count
+}
+
+/// What Rail knows about the hint of a split of account 1: state, form, number of own choices, and
+/// the numbers of its test (pairs, then the errors without a hint, with the soft one, with the firm
+/// one).
+fn known(conn: &Connection, split: SplitId) -> Option<(String, Option<i64>, i64, [i64; 4])> {
+    conn.query_row(
+        "SELECT state,form,choices,pairs,wrong_plain,wrong_soft,wrong_firm FROM split_hint_uses
+         WHERE account_id=1 AND split_id=?1",
+        [split.to_string()],
+        |row| {
+            let numbers = [row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?];
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, numbers))
+        },
+    )
+    .optional()
+    .unwrap()
 }
 
 /// Whether the queue has this conversation now.

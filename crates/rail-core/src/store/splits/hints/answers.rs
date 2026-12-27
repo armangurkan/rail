@@ -11,7 +11,7 @@ use super::super::personal::sign;
 use super::super::schema::CURRENT_DECISION;
 use super::super::types::{SplitStoreError, StoreResult};
 use super::super::view;
-use super::{allowed, evidence, in_use, installed};
+use super::{HintInUse, allowed, evidence, in_use, installed};
 use crate::splits::{
     HintArm, HintAsk, HintForm, InputHash, LeaseToken, RuleDecision, SplitId, SplitResolution,
     ThreadRef, ValidatedBatch,
@@ -60,7 +60,7 @@ fn habit(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<Opti
     if !allowed(conn, thread.account_id)? {
         return Ok(None);
     }
-    let Some(form) = in_use(conn, thread.account_id, split)? else {
+    let Some(HintInUse { form, .. }) = in_use(conn, thread.account_id, split)? else {
         return Ok(None);
     };
     let Some(sender) = sender(conn, thread.thread_id)? else {

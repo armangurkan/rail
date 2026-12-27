@@ -3,13 +3,15 @@
 
 use std::sync::atomic::Ordering;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use uuid::Uuid;
 
 use super::withdrawn::{connection, filed_locally, incident_arrives, teach};
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
+use crate::splits::jev::JevErrorKind;
 use crate::splits::service_test_support::{Call, Fixture, NOW, seed};
-use crate::splits::{HintForm, RuleDecision, SplitId, question_id};
+use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, question_id};
+use crate::store::splits::view::resolve_thread;
 use crate::store::splits::{DirtyReason, SplitWrite};
 
 /// Jev answered all mail, two lessons file the incidents of one sender into the first split, and
@@ -26,29 +28,50 @@ async fn lessons_and_hint() -> (Fixture, SplitId) {
     fixture.service.wake().await.unwrap();
     all_answered(&fixture).await;
     fixture.evaluator.immediate.store(false, Ordering::SeqCst);
-    hint(&fixture, split, "in_use", Some(1));
+    change(&fixture, |conn| {
+        agree(conn);
+        hint(conn, split, "in_use", Some(1));
+    });
     (fixture, split)
 }
 
+/// Jev answers at once here, and then one look of the worker takes only some of the mail.
 async fn all_answered(fixture: &Fixture) {
-    let is_answered = |conn: &Connection| {
-        let waits = "SELECT EXISTS(SELECT 1 FROM split_jobs WHERE suspended=0)";
-        !conn
-            .query_row(waits, [], |row| row.get::<_, bool>(0))
-            .unwrap()
-    };
-    fixture.until(is_answered).await;
+    let waiting = "SELECT count(*) FROM split_jobs WHERE suspended=0";
+    for _ in 0..20 {
+        if fixture.scalar(waiting) == 0 {
+            return;
+        }
+        fixture.service.wake().await.unwrap();
+    }
+    panic!("some mail still waits for Jev");
 }
 
-/// The person agreed to hints for account 1, and the hint of this split is in this state.
-fn hint(fixture: &Fixture, split: SplitId, state: &str, form: Option<i64>) {
-    let sql = connection(fixture);
-    sql.execute(
+/// Changes rows for hints like one write of the program: the worker sees all of them together, and
+/// the view gets a new revision.
+fn change(fixture: &Fixture, write: impl FnOnce(&Connection)) {
+    let mut sql = connection(fixture);
+    let tx = sql
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    write(&tx);
+    let revision = "UPDATE split_runtime SET view_revision=view_revision+1";
+    tx.execute(revision, []).unwrap();
+    tx.commit().unwrap();
+}
+
+/// The person agrees to hints for account 1.
+fn agree(conn: &Connection) {
+    conn.execute(
         "INSERT INTO split_hint_accounts(account_id,consent_version,approved_at) VALUES(1,?1,?2)",
         params![HINT_CONSENT_VERSION, NOW - 100],
     )
     .unwrap();
-    sql.execute(
+}
+
+/// The hint of this split of account 1 is in this state.
+fn hint(conn: &Connection, split: SplitId, state: &str, form: Option<i64>) {
+    conn.execute(
         "INSERT INTO split_hint_uses
             (account_id,split_id,question_hash,state,form,choices,decided_at,model)
          SELECT 1,id,question_hash,?2,?3,5,?4,?5 FROM split_definitions WHERE id=?1",
@@ -85,18 +108,24 @@ async fn filed(ids: &[i64]) -> (Fixture, SplitId) {
 
 const LEAVES_THE_INBOX: &str = "DELETE FROM message_folders WHERE message_id=?1";
 
-/// The split tests its hint with these conversations.
-fn start_test(fixture: &Fixture, split: SplitId, ids: &[i64]) {
-    let sql = connection(fixture);
-    for id in ids {
-        let row = "INSERT INTO split_hint_tests
-                (thread_id,split_id,account_id,input_hash,direction,choice)
-            SELECT thread_id,?2,1,coalesce(input_hash,'none'),1,1
-            FROM split_thread_state WHERE thread_id=?1";
-        let added = sql.execute(row, params![id, split.to_string()]);
-        assert_eq!(added.unwrap(), 1);
-    }
+/// The split tests its hint with these conversations. Each can be asked from its time on.
+fn start_test(fixture: &Fixture, split: SplitId, conversations: &[(i64, i64)]) {
+    change(fixture, |conn| {
+        agree(conn);
+        hint(conn, split, "testing", None);
+        for (id, from) in conversations {
+            let row = "INSERT INTO split_hint_tests
+                    (thread_id,split_id,account_id,input_hash,direction,choice,next_at)
+                SELECT thread_id,?2,1,coalesce(input_hash,'none'),1,1,?3
+                FROM split_thread_state WHERE thread_id=?1";
+            let added = conn.execute(row, params![id, split.to_string(), from]);
+            assert_eq!(added.unwrap(), 1);
+        }
+    });
 }
+
+/// While one conversation rests, a test does not end, and its rows stay.
+const TOMORROW: i64 = NOW + 86_400;
 
 /// The state of this row, and the answers without a hint, with the soft one and with the firm one.
 type Row = (String, Option<f64>, Option<f64>, Option<f64>);
@@ -151,12 +180,11 @@ async fn split_new_mail_that_a_lesson_filed_goes_to_jev_with_the_hint() {
 
 #[tokio::test]
 async fn new_mail_goes_before_a_test() {
-    let (mut fixture, split) = filed(&[1]).await;
+    let (mut fixture, split) = filed(&[1, 3]).await;
     for id in [9, 11, 13] {
         incident_arrives(&fixture, id, 1, 0).await;
     }
-    hint(&fixture, split, "testing", None);
-    start_test(&fixture, split, &[1]);
+    start_test(&fixture, split, &[(1, 0), (3, TOMORROW)]);
     fixture.service.wake().await.unwrap();
     let (first, second) = (fixture.call().await, fixture.call().await);
     fixture.no_call().await;
@@ -179,10 +207,9 @@ async fn a_test_runs_when_nothing_waits() {
             FROM (SELECT * FROM split_memberships WHERE thread_id=1 ORDER BY split_id)";
         conn.query_row(rows, [], |row| row.get(0)).unwrap()
     };
-    let (mut fixture, split) = filed(&[1]).await;
+    let (mut fixture, split) = filed(&[1, 3]).await;
     let before = fixture.read(filing);
-    hint(&fixture, split, "testing", None);
-    start_test(&fixture, split, &[1]);
+    start_test(&fixture, split, &[(1, 0), (3, TOMORROW)]);
     let (_, requests) = fixture.dispatch_counts();
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
@@ -198,9 +225,8 @@ async fn a_test_runs_when_nothing_waits() {
 
 #[tokio::test]
 async fn a_running_test_leaves_a_slot_for_new_mail() {
-    let (mut fixture, split) = filed(&[1, 3]).await;
-    hint(&fixture, split, "testing", None);
-    start_test(&fixture, split, &[1, 3]);
+    let (mut fixture, split) = filed(&[1, 3, 5]).await;
+    start_test(&fixture, split, &[(1, 0), (3, 0), (5, TOMORROW)]);
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
     assert!(is_test(&test, split));
@@ -226,10 +252,9 @@ fn make_unreadable(fixture: &Fixture, id: i64) {
 
 #[tokio::test]
 async fn a_conversation_that_cannot_be_read_fails_and_the_next_one_is_asked() {
-    let (mut fixture, split) = filed(&[1, 3]).await;
+    let (mut fixture, split) = filed(&[1, 3, 5]).await;
     make_unreadable(&fixture, 1);
-    hint(&fixture, split, "testing", None);
-    start_test(&fixture, split, &[1, 3]);
+    start_test(&fixture, split, &[(1, 0), (3, 0), (5, TOMORROW)]);
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
     assert!(is_test(&test, split));
@@ -243,7 +268,7 @@ async fn a_conversation_that_cannot_be_read_fails_and_the_next_one_is_asked() {
 /// One look tries only some conversations. When their rows end, the next look comes at once.
 #[tokio::test]
 async fn many_conversations_that_cannot_be_read_do_not_stop_a_test() {
-    let (mut fixture, split) = filed(&[1]).await;
+    let (mut fixture, split) = filed(&[1, 3]).await;
     let broken: Vec<_> = (101..=117).collect();
     let sql = connection(&fixture);
     // They were in the Inbox once, so Rail knows them.
@@ -255,11 +280,9 @@ async fn many_conversations_that_cannot_be_read_do_not_stop_a_test() {
             .unwrap();
         make_unreadable(&fixture, *id);
     }
-    hint(&fixture, split, "testing", None);
-    start_test(&fixture, split, &broken);
-    start_test(&fixture, split, &[1]);
-    let last = "UPDATE split_hint_tests SET next_at=1 WHERE thread_id=1";
-    sql.execute(last, []).unwrap();
+    let mut conversations: Vec<_> = broken.iter().map(|id| (*id, 0)).collect();
+    conversations.extend([(1, 1), (3, TOMORROW)]);
+    start_test(&fixture, split, &conversations);
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
     assert!(is_test(&test, split));
@@ -267,5 +290,183 @@ async fn many_conversations_that_cannot_be_read_do_not_stop_a_test() {
     fixture.until(|conn| answered(conn, 1)).await;
     let failed = "SELECT count(*) FROM split_hint_tests WHERE state='failed'";
     assert_eq!(fixture.scalar(failed), 17);
+    fixture.shutdown().await;
+}
+
+/// The state of the hint of this split.
+fn state(conn: &Connection, split: SplitId) -> String {
+    let state = "SELECT state FROM split_hint_uses WHERE account_id=1 AND split_id=?1";
+    conn.query_row(state, [split.to_string()], |row| row.get(0))
+        .unwrap()
+}
+
+/// How many rows the approvals, the hints, their tests and their answers have.
+fn rows(fixture: &Fixture) -> [i64; 4] {
+    ["accounts", "uses", "tests", "answers"]
+        .map(|table| fixture.scalar(&format!("SELECT count(*) FROM split_hint_{table}")))
+}
+
+/// Jev answered all mail, and then the person put five conversations of one sender into the first
+/// split. A new question about conversation 21 can get a hint, because of the id of this split.
+async fn five_choices() -> (Fixture, SplitId) {
+    let mut fixture = Fixture::new(10, 0);
+    let split = "10000000-0000-4000-8000-000000000001".parse().unwrap();
+    fixture.snapshot.definitions[0].id = split;
+    fixture.evaluator.immediate.store(true, Ordering::SeqCst);
+    fixture.enable().await;
+    all_answered(&fixture).await;
+    for id in [1, 3, 5, 7, 9] {
+        teach(&fixture, split, id, RuleDecision::Include, false).await;
+    }
+    fixture.service.wake().await.unwrap();
+    all_answered(&fixture).await;
+    fixture.evaluator.immediate.store(false, Ordering::SeqCst);
+    (fixture, split)
+}
+
+#[tokio::test]
+async fn without_consent_the_worker_writes_nothing_for_hints() {
+    let (mut fixture, split) = five_choices().await;
+    fixture.no_call().await;
+    assert_eq!(rows(&fixture), [0; 4]);
+    change(&fixture, agree);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(is_test(&test, split), "the same choices start a test");
+    assert!(test.complete());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn consent_leads_to_a_test_and_then_to_use() {
+    let (mut fixture, split) = five_choices().await;
+    change(&fixture, agree);
+    fixture.service.wake().await.unwrap();
+    for _ in 0..5 {
+        let test = fixture.call().await;
+        assert!(is_test(&test, split));
+        assert!(test.answer(0.2, 0.9));
+    }
+    fixture.until(|conn| state(conn, split) == "in_use").await;
+    incident_arrives(&fixture, 21, 1, 0).await;
+    fixture.service.wake().await.unwrap();
+    let mail = fixture.call().await;
+    let hint = question_id(split, HintForm::Soft);
+    assert_eq!(mail.request.hinted.keys().collect::<Vec<_>>(), [&hint]);
+    assert!(mail.answer(0.2, 0.9));
+    let filed = |conn: &Connection| {
+        resolve_thread(conn, 21, &[]).unwrap()[&split].kind == ResolutionKind::Included
+    };
+    fixture.until(filed).await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_during_the_test_ends_it() {
+    let (mut fixture, split) = five_choices().await;
+    change(&fixture, agree);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(is_test(&test, split));
+    let stop = "DELETE FROM split_hint_accounts";
+    change(&fixture, |conn| {
+        conn.execute(stop, []).unwrap();
+    });
+    assert!(test.complete());
+    fixture.service.wake().await.unwrap();
+    fixture.no_call().await;
+    assert_eq!(rows(&fixture), [0; 4]);
+    fixture.shutdown().await;
+}
+
+/// The end of the last row starts the next look by itself: no other wake comes.
+#[tokio::test]
+async fn the_last_row_that_fails_at_the_claim_still_gives_a_result() {
+    let (fixture, split) = filed(&[1]).await;
+    make_unreadable(&fixture, 1);
+    start_test(&fixture, split, &[(1, 0)]);
+    fixture.service.wake().await.unwrap();
+    fixture.until(|conn| state(conn, split) == "few").await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_rest_of_a_row_ends_and_the_test_ends() {
+    let (mut fixture, split) = filed(&[1]).await;
+    start_test(&fixture, split, &[(1, 0)]);
+    fixture.service.wake().await.unwrap();
+    assert!(fixture.call().await.fail(JevErrorKind::Transport));
+    fixture.clock.set(NOW + 3599);
+    fixture.no_call().await;
+    assert_eq!(fixture.read(|conn| state(conn, split)), "testing");
+    fixture.clock.set(NOW + 3700);
+    let again = fixture.call().await;
+    assert!(is_test(&again, split));
+    assert!(again.complete());
+    fixture.until(|conn| state(conn, split) == "few").await;
+    fixture.shutdown().await;
+}
+
+/// The hint of the first split ended, but its answers still decide about six conversations of six
+/// senders.
+async fn answers_of_an_ended_hint() -> Fixture {
+    let fixture = Fixture::new(12, 0);
+    let split = fixture.snapshot.definitions[0].id;
+    fixture.evaluator.immediate.store(true, Ordering::SeqCst);
+    fixture.enable().await;
+    all_answered(&fixture).await;
+    let answers = "INSERT INTO split_hint_answers(thread_id,split_id,account_id,sender,direction,
+            arm,form,input_hash,question_hash,plain,hinted,in_use,answered_at)
+        SELECT p.thread_id,p.split_id,1,'sender'||p.thread_id,1,'hint',1,p.input_hash,
+            p.question_hash,0.2,p.probability,1,?2
+        FROM split_predictions p JOIN threads t ON t.id=p.thread_id
+        WHERE p.split_id=?1 AND t.account_id=1";
+    change(&fixture, |conn| {
+        agree(conn);
+        hint(conn, split, "taken_back", Some(1));
+        let added = conn.execute(answers, params![split.to_string(), NOW - 10]);
+        assert_eq!(added.unwrap(), 6);
+    });
+    fixture
+}
+
+/// How many answers with a hint still decide, and how many plain answers decide again.
+fn deciding(fixture: &Fixture) -> [i64; 2] {
+    [
+        "SELECT count(*) FROM split_hint_answers WHERE in_use=1",
+        "SELECT count(*) FROM split_predictions WHERE probability=0.2",
+    ]
+    .map(|count| fixture.scalar(count))
+}
+
+/// One look does only some steps, so a choice of the person never waits long. The next look comes
+/// by itself.
+#[tokio::test]
+async fn the_worker_does_every_step_after_one_wake() {
+    let fixture = answers_of_an_ended_hint().await;
+    fixture.service.wake().await.unwrap();
+    let is_done = |conn: &Connection| {
+        let left = "SELECT NOT EXISTS(SELECT 1 FROM split_hint_answers WHERE in_use=1)";
+        conn.query_row(left, [], |row| row.get(0)).unwrap()
+    };
+    fixture.until(is_done).await;
+    assert_eq!(deciding(&fixture), [0, 6]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_worker_looks_for_steps_only_after_a_change() {
+    let fixture = answers_of_an_ended_hint().await;
+    for _ in 0..4 {
+        fixture.service.wake().await.unwrap();
+    }
+    assert_eq!(deciding(&fixture), [0, 6]);
+    let undone = "UPDATE split_hint_answers SET in_use=1 WHERE thread_id=1";
+    connection(&fixture).execute(undone, []).unwrap();
+    fixture.service.wake().await.unwrap();
+    assert_eq!(deciding(&fixture), [1, 6], "nothing told the worker");
+    change(&fixture, |_| ());
+    fixture.service.wake().await.unwrap();
+    assert_eq!(deciding(&fixture), [0, 6]);
     fixture.shutdown().await;
 }

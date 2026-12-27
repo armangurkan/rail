@@ -26,6 +26,7 @@ pub use common::{runtime, thread_ref};
 pub use consent::consent_covers;
 pub(in crate::store) use consent::current_sql;
 pub(crate) use hints::lane::due_test;
+pub(crate) use hints::settle::needs_step;
 pub use input::raw_conversation;
 pub(crate) use input::raw_filed_conversation;
 pub use jobs::{

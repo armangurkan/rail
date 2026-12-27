@@ -117,3 +117,45 @@ fn a_rule_for_the_sender_does_not_count() {
     }
     assert_eq!(counted(&conn, split, None), (1, 0));
 }
+
+/// The look over a whole split counts like the question about one mail.
+#[test]
+fn every_sender_of_a_split_has_the_count_of_its_own_look() {
+    const SHOP: &str = "shop@example.test";
+    let (mut conn, snapshot, split) = newsletters();
+    let other = snapshot.definitions[1].id;
+    for id in 20..=22 {
+        mail(&mut conn, 1, id, SHOP);
+    }
+    mail(&mut conn, 1, 30, "bank@example.test");
+    mail(&mut conn, 2, 40, NEWS);
+    let choices = [
+        (11, split, true),
+        (12, split, true),
+        (13, split, false),
+        (20, split, false),
+        (21, split, true),
+        (22, split, false),
+        (30, other, true),
+        (40, split, true),
+    ];
+    for (id, of, included) in choices {
+        file(&mut conn, &snapshot, id, of, included);
+    }
+    note(&conn, 21, split, Some("set_aside"));
+    let split = split.to_string();
+    let found = tallies(&conn, 1, &split).unwrap();
+    let numbers: Vec<_> = found
+        .iter()
+        .map(|(sender, tally)| (sender.as_str(), tally.included, tally.excluded))
+        .collect();
+    assert_eq!(numbers, [(NEWS, 2, 1), (SHOP, 0, 2)]);
+    for (sender, all) in &found {
+        let one = tally(&conn, 1, &split, sender, None).unwrap();
+        assert_eq!(
+            (one.included, one.excluded),
+            (all.included, all.excluded),
+            "{sender}"
+        );
+    }
+}

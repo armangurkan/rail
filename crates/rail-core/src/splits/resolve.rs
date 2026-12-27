@@ -57,6 +57,9 @@ fn without_probability(kind: ResolutionKind, source: ResolutionSource) -> SplitR
     }
 }
 
+/// An answer of Jev above this value puts the mail into the split.
+pub(crate) const INCLUDED_ABOVE: f64 = 0.7;
+
 fn resolve_automatic(input: &ResolveInput) -> SplitResolution {
     let Some(probability) = input.probability else {
         return without_probability(
@@ -72,7 +75,7 @@ fn resolve_automatic(input: &ResolveInput) -> SplitResolution {
         return without_probability(ResolutionKind::Error, ResolutionSource::None);
     }
     // Both endpoints are uncertain. Only probabilities outside the band decide membership.
-    let kind = if probability > 0.7 {
+    let kind = if probability > INCLUDED_ABOVE {
         ResolutionKind::Included
     } else if probability < 0.3 {
         ResolutionKind::Excluded

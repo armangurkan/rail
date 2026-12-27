@@ -1,0 +1,171 @@
+use super::*;
+
+/// A hint in use, and new mail that Jev answered with it and without it.
+struct Compared {
+    conn: Connection,
+    snapshot: SplitSnapshot,
+    split: SplitId,
+    hinted: Vec<i64>,
+    plain: Vec<i64>,
+}
+
+/// The answers with the hint say "in this split", the plain ones say "not in this split".
+fn compared(hinted: usize, plain: usize) -> Compared {
+    compared_with(hinted, plain, 0.9)
+}
+
+fn compared_with(hinted: usize, plain: usize, answer: f64) -> Compared {
+    let (mut conn, mut snapshot, split) = hint_in_use();
+    keep_only(&mut conn, &mut snapshot, split);
+    let hinted: Vec<i64> = conversations(split, false).take(hinted).collect();
+    let plain: Vec<i64> = conversations(split, true).take(plain).collect();
+    for id in hinted.iter().chain(&plain) {
+        asked_and_answered(&mut conn, &snapshot, (1, *id, NEWS), [0.1, answer]);
+    }
+    Compared {
+        conn,
+        snapshot,
+        split,
+        hinted,
+        plain,
+    }
+}
+
+impl Compared {
+    /// The person files each of these mails. Rail looks at the hint after each choice, so the
+    /// first look can already end the habit. Returns the state of the hint after all of them.
+    fn choose(&mut self, ids: Vec<i64>, included: bool) -> String {
+        for id in ids {
+            file(&mut self.conn, &self.snapshot, id, self.split, included);
+            steps(&mut self.conn);
+        }
+        self.state()
+    }
+
+    fn state(&mut self) -> String {
+        steps(&mut self.conn);
+        known(&self.conn, self.split).unwrap().0
+    }
+
+    fn change(&self, id: i64, change: &str) {
+        let sql = format!("UPDATE split_hint_answers SET {change} WHERE thread_id=?1");
+        assert_eq!(self.conn.execute(&sql, [id]).unwrap(), 1);
+    }
+}
+
+/// The first correction ends the habit, so Rail uses the plain answers again. The errors of the
+/// hint still count: they are what this comparison is for.
+#[test]
+fn a_hint_with_more_corrections_is_taken_back() {
+    let mut all = compared(6, 5);
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "taken_back");
+    for id in &all.hinted[3..] {
+        assert_eq!(decides(&all.conn, *id, all.split), Some(0.1));
+        assert!(!stored(&all.conn, *id, all.split).unwrap().3);
+    }
+    // The form and the numbers of the test stay, for the window.
+    let (_, form, choices, _) = known(&all.conn, all.split).unwrap();
+    assert_eq!((form, choices), (Some(1), 5));
+    let since: i64 = all
+        .conn
+        .query_row("SELECT decided_at FROM split_hint_uses", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(since, NOW, "the window says since when");
+}
+
+#[test]
+fn two_corrections_are_not_enough() {
+    let mut all = compared(6, 5);
+    assert_eq!(all.choose(all.hinted[..2].to_vec(), false), "in_use");
+    assert_eq!(all.choose(all.hinted[2..3].to_vec(), false), "taken_back");
+}
+
+#[test]
+fn four_plain_answers_are_not_enough() {
+    const SHOP: &str = "shop@example.test";
+    let mut all = compared(6, 4);
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
+    // The habit for this sender ended, so the fifth plain answer is about mail of another one.
+    for id in [21, 22] {
+        mail(&mut all.conn, 1, id, SHOP);
+    }
+    assert_eq!(all.choose(vec![21, 22], true), "in_use");
+    let fifth = conversations(all.split, true).nth(4).unwrap();
+    let mail = (1, fifth, SHOP);
+    asked_and_answered(&mut all.conn, &all.snapshot, mail, [0.1, 0.9]);
+    assert_eq!(all.state(), "taken_back");
+}
+
+#[test]
+fn a_plain_question_with_as_many_errors_keeps_the_hint() {
+    let mut all = compared(6, 6);
+    // Three of six plain answers left out mail that belongs into the split.
+    assert_eq!(all.choose(all.plain[..3].to_vec(), true), "in_use");
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
+    // One more error of the hint than of the plain question.
+    assert_eq!(all.choose(all.hinted[3..4].to_vec(), false), "taken_back");
+}
+
+/// Four errors in twelve answers are fewer than two in five.
+#[test]
+fn the_part_of_wrong_answers_counts_and_not_their_number() {
+    let mut all = compared(12, 5);
+    assert_eq!(all.choose(all.plain[..2].to_vec(), true), "in_use");
+    assert_eq!(all.choose(all.hinted[..4].to_vec(), false), "in_use");
+    // Five in twelve are more.
+    assert_eq!(all.choose(all.hinted[4..5].to_vec(), false), "taken_back");
+}
+
+#[test]
+fn a_choice_that_agrees_with_the_hint_is_no_correction() {
+    let mut all = compared(6, 5);
+    assert_eq!(all.choose(all.hinted.clone(), true), "in_use");
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "taken_back");
+}
+
+/// Rail leaves mail with an unsure answer in the Inbox. The limit is that of every answer.
+#[test]
+fn an_unsure_answer_left_the_mail_out_of_the_split() {
+    for (answer, state) in [(0.7, "taken_back"), (0.71, "in_use")] {
+        let mut all = compared_with(6, 5, answer);
+        assert_eq!(
+            all.choose(all.hinted[..3].to_vec(), true),
+            state,
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_cleared_choice_is_no_correction() {
+    let mut all = compared(6, 5);
+    for id in &all.hinted[..3] {
+        let choice = file(&mut all.conn, &all.snapshot, *id, all.split, false);
+        write(&mut all.conn, |tx| undo(tx, choice.undo_token, NOW));
+    }
+    assert_eq!(all.state(), "in_use");
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "taken_back");
+}
+
+#[test]
+fn answers_before_the_start_of_use_do_not_count() {
+    let mut all = compared(6, 5);
+    for id in &all.hinted[..3] {
+        all.change(*id, "answered_at=1699999940");
+    }
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
+    assert_eq!(all.choose(all.hinted[3..].to_vec(), false), "taken_back");
+}
+
+/// A check asks about mail that a lesson filed. It says nothing about open questions.
+#[test]
+fn checks_do_not_count() {
+    let mut all = compared(6, 5);
+    for id in &all.hinted[..3] {
+        all.change(*id, "arm='check',in_use=0");
+    }
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
+    assert_eq!(all.choose(all.hinted[3..].to_vec(), false), "taken_back");
+}

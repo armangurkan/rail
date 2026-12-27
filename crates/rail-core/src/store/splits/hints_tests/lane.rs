@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
 use crate::ops::splits::SplitRulesResetRequest;
 use crate::store::splits::hints::lane::{self, due_test};
 

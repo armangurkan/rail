@@ -3,6 +3,9 @@
 pub(crate) mod answers;
 pub(crate) mod evidence;
 pub(crate) mod lane;
+mod plan;
+pub(crate) mod settle;
+mod uses;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -47,17 +50,30 @@ pub(super) fn allowed(conn: &Connection, account: i64) -> StoreResult<bool> {
     Ok(agreed && consented(conn, account)?)
 }
 
+/// A hint that passed its test, and the question that it passed the test with.
+struct HintInUse {
+    form: HintForm,
+    question_hash: String,
+}
+
 /// The hint that passed its test in this split, while the split still has the question of the test.
-fn in_use(conn: &Connection, account: i64, split: &str) -> StoreResult<Option<HintForm>> {
-    let number: Option<i64> = conn
+fn in_use(conn: &Connection, account: i64, split: &str) -> StoreResult<Option<HintInUse>> {
+    let found: Option<(i64, String)> = conn
         .prepare_cached(
-            "SELECT u.form FROM split_hint_uses u JOIN split_definitions d
+            "SELECT u.form,u.question_hash FROM split_hint_uses u JOIN split_definitions d
              ON d.id=u.split_id AND d.question_hash=u.question_hash AND d.enabled=1
              WHERE u.account_id=?1 AND u.split_id=?2 AND u.state='in_use'",
         )?
-        .query_row(params![account, split], |row| row.get(0))
+        .query_row(params![account, split], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .optional()?;
-    Ok(number.and_then(HintForm::from_number))
+    Ok(found.and_then(|(form, question_hash)| {
+        Some(HintInUse {
+            form: HintForm::from_number(form)?,
+            question_hash,
+        })
+    }))
 }
 
 /// Fewer than half of the requests of the day are used, or the day has no limit. New mail keeps the

@@ -66,6 +66,17 @@ impl Call {
     pub fn complete(self) -> bool {
         self.reply.send(Ok(answers(&self.request))).is_ok()
     }
+    /// Jev says one thing without a hint, and another one with each form of it.
+    pub fn answer(self, plain: f64, hinted: f64) -> bool {
+        let mut batch = answers(&self.request);
+        batch
+            .answers
+            .values_mut()
+            .for_each(|answer| *answer = plain);
+        let forms = batch.hinted.values_mut().flat_map(BTreeMap::values_mut);
+        forms.for_each(|answer| *answer = hinted);
+        self.reply.send(Ok(batch)).is_ok()
+    }
     pub fn fail(self, kind: JevErrorKind) -> bool {
         self.reply.send(Err(JevError::new(kind))).is_ok()
     }
