@@ -9,7 +9,7 @@ use super::Actor;
 use super::support::{obsolete, read, unexpected};
 use crate::error::ErrorClass;
 use crate::ops::OpError;
-use crate::splits::{PreparedInput, ThreadRef, canonical_input};
+use crate::splits::{PreparedInput, SplitViewRevision, ThreadRef, canonical_input};
 use crate::store::splits::{self as repository, DispatchStatus, SplitWrite, SplitWriteOutcome};
 
 /// How many small steps one look does. New mail waits until they are done.
@@ -18,19 +18,51 @@ const HINT_STEPS: usize = 4;
 /// How many conversations one look tries until it finds one that Rail can ask about.
 const TEST_LOOKS: usize = 8;
 
+/// What the looks for hints remember.
+#[derive(Default)]
+pub(super) struct HintLooks {
+    /// The newest view that a look saw.
+    seen: Option<SplitViewRevision>,
+    /// The view in which a look found no step to do.
+    settled: Option<SplitViewRevision>,
+    /// The view in which something failed that does not pass by itself.
+    failed: Option<SplitViewRevision>,
+}
+
 impl Actor {
     /// Do the next steps for hints, when something changed since the last look that found none.
-    pub(super) async fn look_at_hints(&mut self, state: &DispatchStatus) -> Result<(), OpError> {
-        let revision = state.runtime.view_revision;
-        if self.settled_hints == Some(revision) {
-            return Ok(());
+    pub(super) async fn look_at_hints(&mut self, state: &DispatchStatus) {
+        self.hints.seen = Some(state.runtime.view_revision);
+        if [self.hints.settled, self.hints.failed].contains(&self.hints.seen) {
+            return;
         }
+        if let Err(error) = self.do_hint_steps().await {
+            self.hints_failed(&error);
+        }
+    }
+
+    /// A hint is optional, so mail is sorted also when the work for hints fails. The next look
+    /// tries again. After a fault that does not pass by itself, it first waits for a change.
+    pub(super) fn hints_failed(&mut self, error: &OpError) {
+        tracing::warn!(class = ?error.class, code = ?error.code, "a step for hints failed");
+        if error.class == ErrorClass::Permanent {
+            self.hints.failed = self.hints.seen;
+        }
+    }
+
+    async fn do_hint_steps(&mut self) -> Result<(), OpError> {
         for _ in 0..HINT_STEPS {
             let now = self.clock.now();
-            let look = move |conn: &Connection| repository::needs_step(conn, now);
-            if !read(self.db.clone(), look).await? {
-                // A change since `state` was read has a newer revision, so the next look sees it.
-                self.settled_hints = Some(revision);
+            let look = move |conn: &Connection| {
+                // Each step makes a new view. A change after this line has a newer one than
+                // `view`, so the next look sees it.
+                let view = repository::runtime(conn)?.view_revision;
+                Ok((view, repository::needs_step(conn, now)?))
+            };
+            let (view, needs_step) = read(self.db.clone(), look).await?;
+            self.hints.seen = Some(view);
+            if !needs_step {
+                self.hints.settled = Some(view);
                 return Ok(());
             }
             self.write(SplitWrite::HintStep).await?;
@@ -42,11 +74,16 @@ impl Actor {
     /// Ask Jev about the next conversation of a running test. This happens only when no mail
     /// waits, and one request at a time runs for all tests, so tests never take all places from
     /// new mail.
-    pub(super) async fn start_hint_test(
-        &mut self,
-        accounts: &[i64],
-        state: &DispatchStatus,
-    ) -> Result<(), OpError> {
+    pub(super) async fn start_hint_test(&mut self, accounts: &[i64], state: &DispatchStatus) {
+        if self.hints.failed == self.hints.seen {
+            return;
+        }
+        if let Err(error) = self.ask_for_a_test(accounts, &state.utc_day).await {
+            self.hints_failed(&error);
+        }
+    }
+
+    async fn ask_for_a_test(&mut self, accounts: &[i64], utc_day: &str) -> Result<(), OpError> {
         let mut last = None;
         for _ in 0..TEST_LOOKS {
             let (accounts, now) = (accounts.to_vec(), self.clock.now());
@@ -75,7 +112,7 @@ impl Actor {
                 .await
             {
                 Ok(SplitWriteOutcome::Claimed(Some(claim))) => {
-                    self.admit(*claim, &state.utc_day).await?;
+                    self.admit(*claim, utc_day).await?;
                     break;
                 }
                 Ok(SplitWriteOutcome::Claimed(None)) => {}

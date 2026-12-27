@@ -19,6 +19,7 @@ use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, SplitScope,
 use crate::store::splits::view::resolve_thread;
 use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
 
+mod faults;
 mod stop;
 mod taken_back;
 
@@ -621,16 +622,20 @@ fn deciding(fixture: &Fixture) -> [i64; 2] {
 
 /// One look does only some steps, so a choice of the person never waits long. The next look comes
 /// by itself.
-#[tokio::test]
-async fn the_worker_does_every_step_after_one_wake() {
-    let fixture = answers_of_an_ended_hint().await;
+async fn does_every_step_after_one_wake(fixture: &Fixture) {
     fixture.service.wake().await.unwrap();
     let is_done = |conn: &Connection| {
         let left = "SELECT NOT EXISTS(SELECT 1 FROM split_hint_answers WHERE in_use=1)";
         conn.query_row(left, [], |row| row.get(0)).unwrap()
     };
     fixture.until(is_done).await;
-    assert_eq!(deciding(&fixture), [0, 6]);
+    assert_eq!(deciding(fixture), [0, 6]);
+}
+
+#[tokio::test]
+async fn the_worker_does_every_step_after_one_wake() {
+    let fixture = answers_of_an_ended_hint().await;
+    does_every_step_after_one_wake(&fixture).await;
     fixture.shutdown().await;
 }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::jev::JevError;
-use super::{ClaimedEvaluation, SplitSnapshot, SplitViewRevision, ValidatedBatch};
+use super::{ClaimedEvaluation, SplitSnapshot, ValidatedBatch};
 use crate::auth::jev_key::JevApiKey;
 use crate::ops::OpError;
 use crate::ops::splits::{SplitLearnedNotice, SplitPauseReason, SplitServiceStatus};
@@ -31,6 +31,7 @@ mod reward_worker;
 mod support;
 use choices::{Choices, Known};
 use gate::{Epoch, Recall, answer_or_stop};
+use hints::HintLooks;
 use learned::Reported;
 pub(crate) use reward_worker::TrainingProgress;
 use support::{
@@ -218,8 +219,7 @@ struct Actor {
     cycle_requested: bool,
     /// The lesson clock of the last check for withdrawn local decisions.
     settled_lessons: Option<i64>,
-    /// The state of the last look that found no step to do for hints.
-    settled_hints: Option<SplitViewRevision>,
+    hints: HintLooks,
     /// The state in which each choice had its lesson.
     settled_choices: Option<repository::choices::Stamp>,
     learned: broadcast::Sender<SplitLearnedNotice>,
@@ -269,7 +269,7 @@ impl Actor {
             undo_wake: None,
             cycle_requested: false,
             settled_lessons: None,
-            settled_hints: None,
+            hints: HintLooks::default(),
             settled_choices: None,
             learned: channels.learned,
             reported: None,
@@ -606,7 +606,7 @@ impl Actor {
             self.write(SplitWrite::SettleLocalDecisions).await?;
             self.settled_lessons = Some(lessons);
         }
-        self.look_at_hints(&state).await?;
+        self.look_at_hints(&state).await;
         if self.allowed(&state)
             && state.provider_retry_after.is_none()
             && state

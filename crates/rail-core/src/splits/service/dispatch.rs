@@ -55,7 +55,7 @@ impl Actor {
         }
         let is_mail_done = without_mail >= accounts.len().min(ACCOUNT_PAGE);
         if is_mail_done && self.attempts.len() < CONCURRENCY && self.allowed(state) {
-            self.start_hint_test(&accounts, state).await?;
+            self.start_hint_test(&accounts, state).await;
         }
         Ok(())
     }
@@ -306,7 +306,15 @@ impl Actor {
                 )
             }
         };
-        let applied = self.write(command).await?;
+        let applied = match self.write(command).await {
+            Ok(applied) => applied,
+            // The answer is lost. Its lease ends, and then Rail can ask again.
+            Err(error) if is_test => {
+                self.hints_failed(&error);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         if global && matches!(applied, SplitWriteOutcome::Applied(true)) {
             self.cancel_attempts();
         }
