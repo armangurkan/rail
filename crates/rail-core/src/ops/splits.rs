@@ -17,7 +17,12 @@ use crate::splits::{
     SplitResolution, SplitScope, SplitSetupRecord, SplitViewRevision, ThreadRef, UndoToken,
 };
 
+mod hints;
 mod teaching;
+pub use hints::{
+    SplitHintConsentRequest, SplitHintConsentResponse, SplitHintResetRequest,
+    SplitHintResetResponse,
+};
 pub use teaching::{SplitLearnedNotice, SplitTeaching, SplitTeachingState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -39,7 +39,7 @@ fn every_operation_name_is_unique_and_matches_its_marker() {
 }
 
 /// Each public operation's marker name, in the order `names::ALL` lists them.
-const MARKERS: [&str; 72] = [
+const MARKERS: [&str; 74] = [
     Status::NAME,
     AccountsList::NAME,
     PresetsList::NAME,
@@ -108,6 +108,8 @@ const MARKERS: [&str; 72] = [
     SplitTeachBulkUndo::NAME,
     SplitUndo::NAME,
     SplitRetry::NAME,
+    SplitHintConsent::NAME,
+    SplitHintReset::NAME,
     SplitSetupBegin::NAME,
     SplitSetupVerify::NAME,
     SplitSetupCommit::NAME,

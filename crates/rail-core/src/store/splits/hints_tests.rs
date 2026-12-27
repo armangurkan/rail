@@ -16,6 +16,8 @@ use crate::splits::*;
 
 #[path = "hints_tests/checks.rs"]
 mod checks;
+#[path = "hints_tests/consent.rs"]
+mod consent;
 #[path = "hints_tests/evidence.rs"]
 mod evidence;
 #[path = "hints_tests/judge.rs"]

@@ -12,6 +12,8 @@ use crate::paths::Paths;
 use crate::splits::{SplitDefinition, SplitId};
 use crate::test_support::{daemon_context, start_daemon};
 
+#[path = "split_hint_tests.rs"]
+mod hints;
 #[path = "split_reward_tests.rs"]
 mod reward;
 #[path = "split_teach_tests.rs"]
@@ -113,6 +115,8 @@ fn split_daemon_registers_all_local_operations_and_only_retries_reads() {
         "split.teach.bulk.undo",
         "split.undo",
         "split.retry",
+        "split.hint.consent",
+        "split.hint.reset",
         "split.setup.begin",
         "split.setup.verify",
         "split.setup.commit",

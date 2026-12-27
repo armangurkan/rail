@@ -19,16 +19,21 @@ use crate::store::Store;
 use crate::store::splits::{SplitWrite, consent_covers};
 
 mod cleanup;
+mod hint;
 mod transaction;
 pub use cleanup::confirm_cleanup;
 pub(crate) use cleanup::take_cleanup;
+pub use hint::confirm_hint;
+pub(crate) use hint::take_hint;
 pub(crate) use transaction::{has_pending, prepare, settle};
 
 /// Increment whenever the disclosure, recipient or data uses change.
+/// A hint from past choices has its own approval: [`HINT_CONSENT_VERSION`].
 pub const CONSENT_VERSION: u32 = 1;
 /// Increment whenever the outbound mail payload changes.
+/// A hint from past choices has its own approval: [`HINT_CONSENT_VERSION`].
 pub const PAYLOAD_VERSION: u32 = 1;
-/// The version of the words of the consent step for hints.
+/// Increment whenever the words of the consent step for hints change their meaning.
 pub const HINT_CONSENT_VERSION: u32 = 1;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 

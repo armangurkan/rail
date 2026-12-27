@@ -14,7 +14,7 @@ use crate::ops::splits::{
     SplitTeachFeedbackRequest, SplitTeachUndoRequest, SplitUndoResponse,
 };
 use crate::splits::{
-    ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, RuntimeGeneration,
+    ClaimedEvaluation, EvaluationRequest, LeaseToken, PreparedInput, RuntimeGeneration, SplitId,
     SplitSnapshot, ThreadRef, UndoToken, ValidatedBatch,
 };
 
@@ -89,6 +89,20 @@ pub enum SplitWrite {
     ClaimHintTest {
         thread: ThreadRef,
         input: Option<Box<PreparedInput>>,
+    },
+    /// The person agreed to hints for this account. They wait while choices teach nothing.
+    AllowHints {
+        account_id: i64,
+        enabled: bool,
+    },
+    /// The person stopped the hints of this account.
+    StopHints {
+        account_id: i64,
+    },
+    /// Forget the result of one split, and test its hint again.
+    ResetHint {
+        account_id: i64,
+        split_id: SplitId,
     },
     ReserveRequest {
         lease: LeaseToken,
@@ -169,6 +183,9 @@ impl SplitWrite {
                 | Self::TeachBulkUndo { .. }
                 | Self::PublishRewardModel { .. }
                 | Self::ApplyRewardPoint { .. }
+                | Self::AllowHints { .. }
+                | Self::StopHints { .. }
+                | Self::ResetHint { .. }
         )
     }
 }
@@ -238,6 +255,15 @@ pub fn apply(tx: &Transaction<'_>, command: &SplitWrite, now: i64) -> Result<Spl
             super::hints::lane::claim(tx, thread, input.as_deref(), now)
                 .map(|claim| Claimed(claim.map(Box::new)))
         }
+        AllowHints {
+            account_id,
+            enabled,
+        } => super::hints::consent::allow(tx, *account_id, *enabled, now).map(|()| Changed),
+        StopHints { account_id } => super::hints::consent::stop(tx, *account_id).map(Applied),
+        ResetHint {
+            account_id,
+            split_id,
+        } => super::hints::consent::reset(tx, *account_id, *split_id).map(Applied),
         ReserveRequest { lease, utc_day } => {
             jobs::reserve_request(tx, lease, utc_day, now).map(Reservation)
         }

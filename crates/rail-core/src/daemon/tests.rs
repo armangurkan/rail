@@ -30,7 +30,7 @@ fn the_registry_serves_exactly_the_implemented_operations() {
 }
 
 /// Every operation the daemon serves, in the registry's order.
-const IMPLEMENTED: [&str; 75] = [
+const IMPLEMENTED: [&str; 77] = [
     names::ACCOUNT_ADD_BEGIN,
     names::ACCOUNT_LOGIN_BEGIN,
     names::ACCOUNT_REMOVE,
@@ -83,6 +83,8 @@ const IMPLEMENTED: [&str; 75] = [
     names::SPLIT_CLEANUP,
     names::SPLIT_DELETE,
     names::SPLIT_ENABLE,
+    names::SPLIT_HINT_CONSENT,
+    names::SPLIT_HINT_RESET,
     names::SPLIT_LIST,
     names::SPLIT_PUT,
     names::SPLIT_REORDER,

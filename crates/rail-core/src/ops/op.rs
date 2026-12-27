@@ -128,13 +128,15 @@ pub mod names {
     pub const SPLIT_TEACH_BULK_UNDO: &str = "split.teach.bulk.undo";
     pub const SPLIT_UNDO: &str = "split.undo";
     pub const SPLIT_RETRY: &str = "split.retry";
+    pub const SPLIT_HINT_CONSENT: &str = "split.hint.consent";
+    pub const SPLIT_HINT_RESET: &str = "split.hint.reset";
     pub const SPLIT_SETUP_BEGIN: &str = "split.setup.begin";
     pub const SPLIT_SETUP_VERIFY: &str = "split.setup.verify";
     pub const SPLIT_SETUP_COMMIT: &str = "split.setup.commit";
     pub const SPLIT_SETUP_CANCEL: &str = "split.setup.cancel";
 
     /// Every user operation, in the order of the specs' tables.
-    pub const ALL: [&str; 72] = [
+    pub const ALL: [&str; 74] = [
         STATUS,
         ACCOUNTS_LIST,
         PRESETS_LIST,
@@ -203,6 +205,8 @@ pub mod names {
         SPLIT_TEACH_BULK_UNDO,
         SPLIT_UNDO,
         SPLIT_RETRY,
+        SPLIT_HINT_CONSENT,
+        SPLIT_HINT_RESET,
         SPLIT_SETUP_BEGIN,
         SPLIT_SETUP_VERIFY,
         SPLIT_SETUP_COMMIT,
@@ -372,6 +376,18 @@ operation!(
     names::SPLIT_RETRY,
     super::splits::SplitRetryRequest,
     super::splits::SplitRetryResponse
+);
+operation!(
+    SplitHintConsent,
+    names::SPLIT_HINT_CONSENT,
+    super::splits::SplitHintConsentRequest,
+    super::splits::SplitHintConsentResponse
+);
+operation!(
+    SplitHintReset,
+    names::SPLIT_HINT_RESET,
+    super::splits::SplitHintResetRequest,
+    super::splits::SplitHintResetResponse
 );
 operation!(
     SplitSetupBegin,

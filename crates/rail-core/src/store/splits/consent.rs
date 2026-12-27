@@ -45,6 +45,12 @@ fn account_ids(conn: &Connection, addresses: &[String]) -> StoreResult<Option<BT
     Ok((!wanted.is_empty() && matched == wanted).then_some(ids))
 }
 
+/// The account with this address.
+pub(crate) fn account_id(conn: &Connection, address: &str) -> StoreResult<Option<i64>> {
+    let ids = account_ids(conn, &[address.to_owned()])?;
+    Ok(ids.and_then(|ids| ids.first().copied()))
+}
+
 fn exact_ids(
     conn: &Connection,
     ids: &BTreeSet<i64>,

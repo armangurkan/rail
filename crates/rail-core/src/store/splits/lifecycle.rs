@@ -216,6 +216,7 @@ fn prepare_snapshot(tx: &Transaction<'_>, snapshot: &SplitSnapshot) -> StoreResu
     } else {
         super::mail_tracking::invalidate_mail_tracking(tx)?;
     }
+    super::hints::consent::follow_switch(tx, snapshot.teach_similar)?;
     Ok(())
 }
 

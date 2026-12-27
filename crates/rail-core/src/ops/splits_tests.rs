@@ -278,6 +278,29 @@ fn split_cleanup_warning_identifies_only_the_temporary_reference() {
 }
 
 #[test]
+fn split_hint_wire_has_no_field_for_the_confirmation_of_the_person() {
+    let yes = json!({"account": "owner@example.test", "allow": true});
+    let request: SplitHintConsentRequest = serde_json::from_value(yes.clone()).unwrap();
+    assert!(request.allow);
+    for (field, value) in [("confirmed", json!(true)), ("consent_version", json!(1))] {
+        let mut more = yes.clone();
+        more[field] = value;
+        let refused = serde_json::from_value::<SplitHintConsentRequest>(more);
+        assert!(refused.is_err(), "{field}");
+    }
+    for field in ["account", "allow"] {
+        let mut less = yes.clone();
+        less.as_object_mut().unwrap().remove(field);
+        let refused = serde_json::from_value::<SplitHintConsentRequest>(less);
+        assert!(refused.is_err(), "without {field}");
+    }
+    let mut reset = json!({"account": "owner@example.test", "split_id": SplitId::new()});
+    assert!(serde_json::from_value::<SplitHintResetRequest>(reset.clone()).is_ok());
+    reset["force"] = json!(true);
+    assert!(serde_json::from_value::<SplitHintResetRequest>(reset).is_err());
+}
+
+#[test]
 fn split_choice_waits_for_nothing_while_the_switch_is_off() {
     use SplitTeachingState::{
         Amount, Disagrees, Filter, Forgotten, LongQuestion, NoText, Number, Off, Older, OwnMessage,

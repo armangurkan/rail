@@ -64,7 +64,14 @@ fn change(fixture: &Fixture, write: impl FnOnce(&Connection)) {
     tx.commit().unwrap();
 }
 
-/// The person agrees to hints for account 1.
+/// The person agrees to hints for account 1, and stops them.
+const YES: SplitWrite = SplitWrite::AllowHints {
+    account_id: 1,
+    enabled: true,
+};
+const STOP: SplitWrite = SplitWrite::StopHints { account_id: 1 };
+
+/// The person agreed some time ago. A test that also needs a hint writes both in one change.
 fn agree(conn: &Connection) {
     conn.execute(
         "INSERT INTO split_hint_accounts(account_id,consent_version,approved_at) VALUES(1,?1,?2)",
@@ -301,18 +308,6 @@ async fn an_answer_that_a_stop_takes_in_starts_no_look() {
     fixture.shutdown().await;
 }
 
-/// A look of the worker that waits after Rail counted its next request, and before that leaves.
-async fn held_look(fixture: &Fixture) -> (JoinHandle<Result<(), OpError>>, oneshot::Sender<()>) {
-    let (reserved, release) = fixture.service.pause_before_admission(0);
-    let service = fixture.service.clone();
-    let look = tokio::spawn(async move { service.wake().await });
-    tokio::time::timeout(Duration::from_secs(3), reserved)
-        .await
-        .unwrap()
-        .unwrap();
-    (look, release)
-}
-
 fn make_unreadable(fixture: &Fixture, id: i64) {
     let broken = "UPDATE messages SET subject=CAST(x'ff' AS TEXT) WHERE thread_id=?1";
     connection(fixture).execute(broken, [id]).unwrap();
@@ -397,7 +392,7 @@ async fn without_consent_the_worker_writes_nothing_for_hints() {
     let (mut fixture, split) = five_choices().await;
     fixture.no_call().await;
     assert_eq!(rows(&fixture), [0; 4]);
-    change(&fixture, agree);
+    fixture.writer.split_at(YES, NOW).await.unwrap();
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
     assert!(is_test(&test, split), "the same choices start a test");
@@ -408,7 +403,7 @@ async fn without_consent_the_worker_writes_nothing_for_hints() {
 #[tokio::test]
 async fn consent_leads_to_a_test_and_then_to_use() {
     let (mut fixture, split) = five_choices().await;
-    change(&fixture, agree);
+    fixture.writer.split_at(YES, NOW).await.unwrap();
     fixture.service.wake().await.unwrap();
     for _ in 0..5 {
         let test = fixture.call().await;
@@ -432,18 +427,67 @@ async fn consent_leads_to_a_test_and_then_to_use() {
 #[tokio::test]
 async fn a_stop_during_the_test_ends_it() {
     let (mut fixture, split) = five_choices().await;
-    change(&fixture, agree);
+    fixture.writer.split_at(YES, NOW).await.unwrap();
     fixture.service.wake().await.unwrap();
     let test = fixture.call().await;
     assert!(is_test(&test, split));
-    let stop = "DELETE FROM split_hint_accounts";
-    change(&fixture, |conn| {
-        conn.execute(stop, []).unwrap();
-    });
+    fixture.writer.split_at(STOP, NOW).await.unwrap();
     assert!(test.complete());
     fixture.service.wake().await.unwrap();
     fixture.no_call().await;
     assert_eq!(rows(&fixture), [0; 4]);
+    fixture.shutdown().await;
+}
+
+/// A look of the worker that waits after Rail counted its next request, and before that leaves.
+async fn held_look(fixture: &Fixture) -> (JoinHandle<Result<(), OpError>>, oneshot::Sender<()>) {
+    let (reserved, release) = fixture.service.pause_before_admission(0);
+    let service = fixture.service.clone();
+    let look = tokio::spawn(async move { service.wake().await });
+    tokio::time::timeout(Duration::from_secs(3), reserved)
+        .await
+        .unwrap()
+        .unwrap();
+    (look, release)
+}
+
+/// The person stops the hints after Rail counted the next request, and before it leaves.
+async fn stop_before_the_request_leaves(fixture: &mut Fixture) {
+    let (sent, counted) = fixture.dispatch_counts();
+    let (look, release) = held_look(fixture).await;
+    assert_eq!(fixture.dispatch_counts(), (sent, counted + 1));
+    fixture.writer.split_at(STOP, NOW).await.unwrap();
+    release.send(()).unwrap();
+    look.await.unwrap().unwrap();
+    fixture.no_call().await;
+    assert_eq!(fixture.dispatch_counts(), (sent, counted + 1));
+}
+
+#[tokio::test]
+async fn a_stop_before_new_mail_leaves_keeps_the_hint_at_home() {
+    let (mut fixture, split) = five_choices().await;
+    change(&fixture, |conn| {
+        agree(conn);
+        hint(conn, split, "in_use", Some(1));
+    });
+    incident_arrives(&fixture, 21, 1, 0).await;
+    stop_before_the_request_leaves(&mut fixture).await;
+    fixture.clock.set(NOW + 46);
+    let mail = fixture.call().await;
+    assert_eq!(mail.request.questions.len(), 2);
+    assert!(mail.request.hinted.is_empty(), "the plain questions alone");
+    assert!(mail.complete());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_before_a_test_leaves_keeps_it_at_home() {
+    let (mut fixture, split) = filed(&[1]).await;
+    start_test(&fixture, split, &[(1, 0)]);
+    stop_before_the_request_leaves(&mut fixture).await;
+    assert_eq!(rows(&fixture), [0; 4]);
+    fixture.clock.set(NOW + 46);
+    fixture.no_call().await;
     fixture.shutdown().await;
 }
 
