@@ -25,8 +25,9 @@ const PLAIN_ONE_IN: u32 = 5;
 /// present text. Until the worker prepares a changed conversation, its `input_hash` is still the
 /// one of the older text.
 ///
-/// The queue runs this for each conversation. The `+` keeps the bound value out of the plan:
-/// without it, SQLite prepares the cached statement again at each run.
+/// The queue runs this for each conversation. The `+` hides the bound value from the planner of
+/// SQLite. Without it, SQLite prepares the statement again each time that it comes out of the
+/// statement cache, also in a store without statistics.
 pub(in crate::store::splits) fn unasked_checks() -> String {
     format!(
         "SELECT m.split_id FROM split_hint_uses u

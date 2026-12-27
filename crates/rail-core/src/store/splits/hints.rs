@@ -21,8 +21,8 @@ const TABLES: [&str; 4] = [
 
 /// Whether this store has the tables of the hint. Without them every question is a plain one. The
 /// queue asks this for each conversation, so the answer comes from the schema that SQLite holds in
-/// memory. A statement would read the list of all tables again each time. SQLite renews that schema
-/// when a statement finds it changed, and each caller has just run one.
+/// memory. A statement would read the list of all tables again each time. SQLite looks for a
+/// changed schema when a statement uses a table, so a caller runs such a statement first.
 fn installed(conn: &Connection) -> StoreResult<bool> {
     for table in TABLES {
         if !conn.table_exists(Some("main"), table)? {

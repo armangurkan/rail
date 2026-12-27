@@ -61,7 +61,6 @@ fn mail_that_only_a_lesson_filed_goes_to_the_queue_for_its_check() {
     assert!(ask(&mut conn, &snapshot, 20).is_none());
 }
 
-/// Two lessons filed the mail into two splits. Each split has its own check.
 /// The queue searches for each conversation. A statement that SQLite prepares again at each use
 /// costs far more than the search.
 #[test]
@@ -81,6 +80,7 @@ fn the_search_for_checks_is_prepared_once() {
     }
 }
 
+/// Two lessons filed the mail into two splits. Each split has its own check.
 #[test]
 fn only_the_split_without_an_answer_is_checked_again() {
     let (mut conn, snapshot, first) = lesson_and_hint(2);
