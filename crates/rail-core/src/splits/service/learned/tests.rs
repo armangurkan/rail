@@ -8,12 +8,14 @@ use crate::ops::{ErrorCode, OpError};
 use crate::splits::RuleDecision::Include;
 use crate::splits::service::choices::Known;
 use crate::splits::service::reward_worker::{failed_for_good, record};
-use crate::splits::service::{PendingWork, TrainingProgress, pending_work};
+use crate::splits::service::{PendingWork, TrainingProgress, look_for_work, pending_work};
 use crate::splits::service_test_support::{Fixture, NOW};
 use crate::splits::service_tests::choices::{changed, choose, incidents, lessons, notes};
 use crate::splits::{ConfigRevision, RulesRevision};
 use crate::store::splits as repository;
 use rusqlite::Connection;
+use rusqlite::functions::{Context, FunctionFlags};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::{mpsc, watch};
@@ -175,7 +177,8 @@ async fn the_switch_deletes_only_while_split_inboxes_are_on() {
 }
 
 /// What a look at the work of a settled worker finds. The windows know nothing yet.
-async fn look(fixture: &Fixture) -> PendingWork {
+/// The clock of the lessons, and what the worker knows when it has read each choice.
+fn all_read(fixture: &Fixture) -> (i64, Known) {
     let (lessons, stamp) = fixture.read(|conn| {
         let runtime = repository::runtime(conn).unwrap();
         (
@@ -190,6 +193,11 @@ async fn look(fixture: &Fixture) -> PendingWork {
         training_failed: false,
         pages: 1,
     };
+    (lessons, known)
+}
+
+async fn look(fixture: &Fixture) -> PendingWork {
+    let (lessons, known) = all_read(fixture);
     let work = pending_work(fixture.db.clone(), NOW, Some(lessons), Some(known)).await;
     work.unwrap().expect("the store has its first index")
 }
@@ -279,6 +287,48 @@ async fn an_answer_is_reported_after_its_training() {
     let work = look(&fixture).await;
     assert!(!work.learning);
     assert_eq!(work.learned.unwrap().effect, effect(Trains, 1));
+    fixture.shutdown().await;
+}
+
+/// A connection where the training ends when it first asks for a look at the Inbox.
+fn reader_that_ends_the_training(fixture: &Fixture) -> Connection {
+    let (db, ended) = (fixture.db.clone(), AtomicBool::new(false));
+    let training_ends = move |_: &mut Context<'_>| {
+        if !ended.swap(true, Ordering::Relaxed) {
+            let end = "BEGIN IMMEDIATE;
+                UPDATE split_reward_models SET active=wanted;
+                INSERT INTO split_personal_reviews(account_id,token,until_row)
+                    SELECT account_id,randomblob(16),0 FROM split_reward_models;
+                COMMIT;";
+            Connection::open(&db)?.execute_batch(end)?;
+        }
+        Ok(false)
+    };
+    let reader = Connection::open(&fixture.db).unwrap();
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let made = reader.create_scalar_function("training_ends", 0, flags, training_ends);
+    made.unwrap();
+    let view = "CREATE TEMP VIEW split_personal_reviews AS
+        SELECT * FROM main.split_personal_reviews
+        UNION ALL SELECT * FROM main.split_personal_reviews WHERE training_ends()";
+    reader.execute_batch(view).unwrap();
+    reader
+}
+
+/// The end of a training is a new model and a wish for a look at the Inbox. One look of the
+/// worker must not see only a part of that.
+#[tokio::test]
+async fn a_training_that_ends_during_a_look_brings_no_early_report() {
+    let (fixture, store) = taught().await;
+    answer(&store);
+    let (lessons, known) = all_read(&fixture);
+    let reader = reader_that_ends_the_training(&fixture);
+    let work = look_for_work(&reader, NOW, Some(lessons), Some(known)).unwrap();
+    let work = work.expect("the store has its first index");
+    let trained = "SELECT COUNT(*) FROM split_reward_models WHERE wanted=active";
+    assert_eq!(fixture.scalar(trained), 1, "the training has ended");
+    assert_eq!(work.learned, None);
+    assert!(work.learning);
     fixture.shutdown().await;
 }
 

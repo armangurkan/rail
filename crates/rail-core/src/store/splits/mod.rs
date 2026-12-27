@@ -21,6 +21,7 @@ mod types;
 pub mod view;
 mod write;
 
+pub(crate) use common::snapshot_read;
 pub use common::{runtime, thread_ref};
 pub use consent::consent_covers;
 pub(in crate::store) use consent::current_sql;

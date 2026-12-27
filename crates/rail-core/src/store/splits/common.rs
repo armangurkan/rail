@@ -100,7 +100,7 @@ pub(super) fn atomic<T>(
 }
 
 /// Reuse a caller's snapshot, or open a deferred read transaction on an autocommit reader.
-pub(super) fn snapshot_read<T>(
+pub(crate) fn snapshot_read<T>(
     conn: &Connection,
     read: impl FnOnce(&Connection) -> StoreResult<T>,
 ) -> StoreResult<T> {

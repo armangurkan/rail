@@ -138,7 +138,18 @@ async fn pending_work(
     settled: Option<i64>,
     known: Option<Known>,
 ) -> Result<Option<PendingWork>, OpError> {
-    read(db, move |conn| {
+    read(db, move |conn| look_for_work(conn, now, settled, known)).await
+}
+
+/// Every statement reads the same state of the store. A training that ends writes its model and
+/// asks for a look at the Inbox, and only a part of that looks like finished work.
+fn look_for_work(
+    conn: &rusqlite::Connection,
+    now: i64,
+    settled: Option<i64>,
+    known: Option<Known>,
+) -> Result<Option<PendingWork>, repository::SplitStoreError> {
+    repository::snapshot_read(conn, |conn| {
         let state = match repository::dispatch_status(conn, now) {
             Err(repository::SplitStoreError::NotReady) => return Ok(None),
             state => state?,
@@ -173,7 +184,6 @@ async fn pending_work(
             learned,
         }))
     })
-    .await
 }
 
 struct Actor {
