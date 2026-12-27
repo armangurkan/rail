@@ -83,6 +83,25 @@ fn only_the_split_without_an_answer_is_checked_again() {
 }
 
 #[test]
+fn each_split_is_checked_from_the_start_of_its_own_hint() {
+    let (mut conn, snapshot, first) = lesson_and_hint(2);
+    let second = snapshot.definitions[1].id;
+    for id in [11, 12] {
+        teach(&mut conn, &snapshot, id, second);
+    }
+    put_in_use(&conn, second, HintForm::Soft);
+    conn.execute(
+        "UPDATE split_hint_uses SET decided_at=?2 WHERE split_id=?1",
+        params![second.to_string(), NOW + 1],
+    )
+    .unwrap();
+    alert(&mut conn, 20, NOW);
+    assert_eq!(source(&conn, 20, second), ResolutionSource::Personal);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(claimed.lease.question_hashes.keys().eq([&first]));
+}
+
+#[test]
 fn mail_from_before_the_hint_is_not_checked() {
     let (mut conn, snapshot, split) = lesson_and_hint(1);
     alert(&mut conn, 20, NOW - 60);
@@ -139,6 +158,7 @@ fn half_of_the_daily_limit_stops_a_check_for_good() {
     assert!(ask(&mut conn, &snapshot, 21).is_none());
     let expected = ("check".to_owned(), None, None, false);
     assert_eq!(stored(&conn, 21, split), Some(expected));
+    assert!(!waits(&conn, 21));
     conn.execute("DELETE FROM split_budget", []).unwrap();
     look(&mut conn, 21);
     assert!(!waits(&conn, 21));
@@ -166,6 +186,7 @@ fn an_open_question_is_asked_when_half_of_the_daily_limit_is_used() {
         claimed.lease.question_hashes.keys().collect::<Vec<_>>(),
         [&open]
     );
+    assert!(claimed.request.hinted.is_empty() && claimed.lease.hints.is_empty());
     let expected = ("check".to_owned(), None, None, false);
     assert_eq!(stored(&conn, 20, split), Some(expected));
 }
@@ -315,6 +336,23 @@ fn a_check_that_fails_for_good_shows_no_error_and_is_not_asked_again() {
     assert!(!shows_error(&conn, 20));
     look(&mut conn, 20);
     assert!(!waits(&conn, 20));
+}
+
+#[test]
+fn a_check_is_asked_again_after_a_failure_that_can_pass() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    reserved(write(&mut conn, |tx| {
+        reserve_request(tx, &claimed.lease, DAY, NOW)
+    }));
+    assert!(write(&mut conn, |tx| {
+        fail(tx, &claimed.lease, FailureKind::RateLimited, Some(NOW), NOW)
+    }));
+    assert_eq!(stored(&conn, 20, split), None);
+    assert!(waits(&conn, 20));
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert_eq!(claimed.lease.hints[&split].arm, HintArm::Check);
 }
 
 /// Rail was closed three times while a request was on its way, so no answer and no failure came.

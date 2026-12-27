@@ -93,6 +93,42 @@ fn a_habit_to_leave_the_split_says_so() {
     assert_eq!(claimed.lease.hints[&split].direction, RuleDecision::Exclude);
 }
 
+/// The comparison of the two parts and the limit for doubts read this row later.
+#[test]
+fn the_row_of_an_answer_says_what_was_asked_and_when() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    conn.execute(
+        "UPDATE split_hint_uses SET form=?1",
+        [HintForm::Firm.number()],
+    )
+    .unwrap();
+    for id in [11, 12] {
+        file(&mut conn, &snapshot, id, split, false);
+    }
+    let id = conversation(split, false);
+    mail(&mut conn, 1, id, NEWS);
+    let claimed = ask(&mut conn, &snapshot, id).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.1, Some(0.2)));
+    let columns = "account_id,direction,form,answered_at,sender,input_hash,question_hash";
+    let (numbers, texts): ([i64; 4], [String; 3]) = conn
+        .query_row(
+            &format!("SELECT {columns} FROM split_hint_answers"),
+            [],
+            |row| {
+                Ok((
+                    [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?],
+                    [row.get(4)?, row.get(5)?, row.get(6)?],
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(numbers, [1, -1, HintForm::Firm.number(), NOW]);
+    let lease = &claimed.lease;
+    assert_eq!(texts[0], NEWS);
+    assert_eq!(texts[1], lease.input_hash.as_str());
+    assert_eq!(texts[2], lease.question_hashes[&split].as_str());
+}
+
 #[test]
 fn a_sender_without_a_habit_is_asked_as_today() {
     let (mut conn, snapshot, split) = hint_in_use();
@@ -264,6 +300,20 @@ fn a_withdrawn_consent_stops_the_request_before_it_leaves() {
         reserve_request(&tx, &claimed.lease, DAY, NOW).unwrap_err(),
         SplitStoreError::StaleLease
     );
+}
+
+/// The approval for hints is an addition to the one for split sorting. New words of the first
+/// one ask the person again, and until then nobody may use a hint.
+#[test]
+fn a_hint_also_needs_the_current_consent_for_split_sorting() {
+    let (conn, _, _) = hint_in_use();
+    assert!(hints::allowed(&conn, 1).unwrap());
+    conn.execute(
+        "UPDATE split_accounts SET consent_version=consent_version+1",
+        [],
+    )
+    .unwrap();
+    assert!(!hints::allowed(&conn, 1).unwrap());
 }
 
 /// The question of the plain part is the one of today, so it needs no approval for hints.
