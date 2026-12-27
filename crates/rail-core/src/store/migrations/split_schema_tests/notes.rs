@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 use super::super::{
-    ensure_choice_notes, install_foundation_for_test, install_split_schema, uninstall_split_schema,
+    ensure_split_tables, install_foundation_for_test, install_split_schema, uninstall_split_schema,
 };
 use crate::store::filter::Filter;
 use crate::store::splits::test_support::{dump, persisted_fixture};
@@ -145,7 +145,7 @@ fn an_open_reports_a_full_disk_and_not_a_damaged_schema() {
     conn.query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))
         .unwrap();
 
-    let error = ensure_choice_notes(&mut conn).unwrap_err();
+    let error = ensure_split_tables(&mut conn).unwrap_err();
 
     let StoreError::Sqlite(error) = error else {
         panic!("{error}");
@@ -276,7 +276,7 @@ fn the_table_is_not_added_after_split_storage_is_gone() {
     let mut conn = Store::open_in_memory().unwrap().into_connection();
     install(&mut conn, install_split_schema);
     install(&mut conn, uninstall_split_schema);
-    ensure_choice_notes(&mut conn).unwrap();
+    ensure_split_tables(&mut conn).unwrap();
     assert!(notes(&conn).is_empty());
     install(&mut conn, install_split_schema);
     assert_eq!(notes(&conn), NOTES);

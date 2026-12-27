@@ -344,7 +344,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         migrations::migrate(&mut conn)?;
         let observed = if migrations::splits_installed(&conn)? {
-            migrations::ensure_choice_notes(&mut conn)?;
+            migrations::ensure_split_tables(&mut conn)?;
             if splits::view::count_projection::installed(&conn) {
                 splits::view::count_projection::restore_on_open(&mut conn)?;
             }

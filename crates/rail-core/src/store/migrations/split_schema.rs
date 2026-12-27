@@ -5,6 +5,7 @@ use super::{LATEST_VERSION, StoreError};
 const SCHEMA: &str = include_str!("splits/0001_initial.sql");
 const TEACH_ME: &str = include_str!("splits/teach_me.sql");
 const CHOICE_NOTES: &str = include_str!("splits/0002_choice_notes.sql");
+const QUESTION_HINTS: &str = include_str!("splits/0003_question_hints.sql");
 const ADOPT_FOUNDATION: &str = include_str!("splits/adopt_foundation.sql");
 const FOUNDATION: &str = include_str!("split_schema_tests/fixtures/foundation_0001.sql");
 const VERSION: i64 = 1;
@@ -116,15 +117,18 @@ pub(super) fn restore_body_trigger(tx: &Transaction<'_>) -> Result<(), StoreErro
     }
 }
 
-/// Split storage of an earlier Rail has no table of notes and no index for what a lesson filed.
-/// The daemon adds them before it reads split state. `IF NOT EXISTS` in the script makes a second
-/// writer harmless. This step never keeps mail closed because of a damaged split schema: such a
-/// schema stays as it is.
-pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(), StoreError> {
+/// Split storage of an earlier Rail has no notes about a choice, no index for what a lesson filed
+/// and no tables for the hint in a question to Jev. The daemon adds them before it reads split
+/// state. `IF NOT EXISTS` in the scripts makes a second writer harmless. This step never keeps
+/// mail closed because of a damaged split schema: such a schema stays as it is.
+pub(in crate::store) fn ensure_split_tables(conn: &mut Connection) -> Result<(), StoreError> {
     // With everything there, an open of the store must not wait for another writer.
     let complete: bool = conn.query_row(
-        "SELECT count(*)=3 FROM main.sqlite_schema WHERE name IN
-         ('split_choice_notes','split_choice_notes_by_split','split_memberships_by_lesson')",
+        "SELECT count(*)=11 FROM main.sqlite_schema WHERE name IN
+         ('split_choice_notes','split_choice_notes_by_split','split_memberships_by_lesson',
+          'split_hint_accounts','split_hint_uses','split_hint_tests','split_hint_tests_by_use',
+          'split_hint_answers','split_hint_answers_by_sender','split_hint_answers_doubted',
+          'split_trainings')",
         [],
         |row| row.get(0),
     )?;
@@ -133,17 +137,20 @@ pub(in crate::store) fn ensure_choice_notes(conn: &mut Connection) -> Result<(),
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Another process can have removed split storage since the check of the open.
-    if splits_installed(&tx)? && !add_choice_notes(&tx)? {
+    if splits_installed(&tx)? && !add_missing(&tx)? {
         return Ok(());
     }
     Ok(tx.commit()?)
 }
 
-/// Add what is missing of the notes. `false`: SQLite refuses the script, because an object that it
+/// Add what later scripts brought. `false`: SQLite refuses a script, because an object that it
 /// needs is missing or has another shape. The next approval of split sorting names this damage. In
-/// this case the caller must not commit: a part of the script can have run.
-fn add_choice_notes(tx: &Transaction<'_>) -> Result<bool, StoreError> {
-    let Err(error) = tx.execute_batch(CHOICE_NOTES) else {
+/// this case the caller must not commit: a part of the scripts can have run.
+fn add_missing(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    let added = tx
+        .execute_batch(CHOICE_NOTES)
+        .and_then(|()| tx.execute_batch(QUESTION_HINTS));
+    let Err(error) = added else {
         return Ok(true);
     };
     // A statement does not fit the schema. SQLite can name the place in the text, or not.
@@ -152,7 +159,7 @@ fn add_choice_notes(tx: &Transaction<'_>) -> Result<bool, StoreError> {
     if !refused {
         return Err(error.into());
     }
-    tracing::warn!(%error, "left the damaged split schema as it is, without notes");
+    tracing::warn!(%error, "left the damaged split schema as it is");
     Ok(false)
 }
 
@@ -177,7 +184,7 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             // check expects it.
             tx.execute_batch(INVALIDATE_BODY)?;
             // A damage that stops the script also fails the layout check, which names it.
-            add_choice_notes(tx)?;
+            add_missing(tx)?;
             super::foundation::validate_product(tx)
         }
         Some(SplitLayout::Foundation) => {
@@ -186,6 +193,7 @@ pub fn install_split_schema(tx: &Transaction<'_>) -> Result<(), StoreError> {
             tx.execute_batch(ADOPT_FOUNDATION)?;
             tx.execute_batch(TEACH_ME)?;
             tx.execute_batch(CHOICE_NOTES)?;
+            tx.execute_batch(QUESTION_HINTS)?;
             tx.execute_batch(
                 "ALTER TABLE main.rail_split_schema ADD COLUMN product_layout
                 INTEGER NOT NULL DEFAULT 1 CHECK (product_layout = 1)",
@@ -225,6 +233,7 @@ pub(super) fn install_objects(tx: &Transaction<'_>, layout: SplitLayout) -> Resu
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(TEACH_ME)?;
             tx.execute_batch(CHOICE_NOTES)?;
+            tx.execute_batch(QUESTION_HINTS)?;
         }
     }
     tx.execute_batch(INVALIDATE_BODY)?;

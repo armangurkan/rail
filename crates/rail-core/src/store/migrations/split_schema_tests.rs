@@ -3,6 +3,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use super::{LATEST_VERSION, install_split_schema, splits_installed};
 use crate::store::Store;
 
+mod hints;
 mod lifecycle;
 mod notes;
 mod upgrade;
