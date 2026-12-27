@@ -12,14 +12,24 @@ use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
 use crate::splits::HintForm;
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 
-/// Whether this store has the tables of the hint. Without them every question is a plain one.
+const TABLES: [&str; 4] = [
+    "split_hint_accounts",
+    "split_hint_uses",
+    "split_hint_tests",
+    "split_hint_answers",
+];
+
+/// Whether this store has the tables of the hint. Without them every question is a plain one. The
+/// queue asks this for each conversation, so the answer comes from the schema that SQLite holds in
+/// memory. A statement would read the list of all tables again each time. SQLite renews that schema
+/// when a statement finds it changed, and each caller has just run one.
 fn installed(conn: &Connection) -> StoreResult<bool> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT count(*)=4 FROM main.sqlite_schema WHERE type='table' AND name IN
-             ('split_hint_accounts','split_hint_uses','split_hint_tests','split_hint_answers')",
-        )?
-        .query_row([], |row| row.get(0))?)
+    for table in TABLES {
+        if !conn.table_exists(Some("main"), table)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the person of this account agreed to hints with the words of today, and choices teach.
