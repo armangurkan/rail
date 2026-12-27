@@ -13,8 +13,8 @@ use super::super::types::{SplitStoreError, StoreResult};
 use super::super::view;
 use super::{allowed, evidence, in_use, installed};
 use crate::splits::{
-    HintArm, HintAsk, InputHash, LeaseToken, RuleDecision, SplitId, SplitResolution, ThreadRef,
-    ValidatedBatch,
+    HintArm, HintAsk, HintForm, InputHash, LeaseToken, RuleDecision, SplitId, SplitResolution,
+    ThreadRef, ValidatedBatch,
 };
 
 /// One conversation in five gets the plain question only, so that Rail can compare both parts.
@@ -47,6 +47,41 @@ pub(in crate::store::splits) fn unasked_checks() -> String {
     )
 }
 
+/// What a hint tells Jev: where the person files the mail of this sender.
+struct Habit {
+    sender: String,
+    direction: RuleDecision,
+    form: HintForm,
+}
+
+/// The habit that a hint in use would name for this conversation. A choice for the conversation
+/// itself does not count.
+fn habit(conn: &Connection, thread: &ThreadRef, split: &str) -> StoreResult<Option<Habit>> {
+    if !allowed(conn, thread.account_id)? {
+        return Ok(None);
+    }
+    let Some(form) = in_use(conn, thread.account_id, split)? else {
+        return Ok(None);
+    };
+    let Some(sender) = sender(conn, thread.thread_id)? else {
+        return Ok(None);
+    };
+    let without = Some(thread.thread_id);
+    let earlier = evidence::tally(conn, thread.account_id, split, &sender, without)?;
+    let Some(included) = earlier.direction() else {
+        return Ok(None);
+    };
+    let direction = match included {
+        true => RuleDecision::Include,
+        false => RuleDecision::Exclude,
+    };
+    Ok(Some(Habit {
+        sender,
+        direction,
+        form,
+    }))
+}
+
 /// The hint for one question about a conversation. `None`: the question is asked without a hint.
 pub(in crate::store::splits) fn ask(
     conn: &Connection,
@@ -55,18 +90,7 @@ pub(in crate::store::splits) fn ask(
     is_open: bool,
 ) -> StoreResult<Option<HintAsk>> {
     let id = split.to_string();
-    if !allowed(conn, thread.account_id)? {
-        return Ok(None);
-    }
-    let Some(form) = in_use(conn, thread.account_id, &id)? else {
-        return Ok(None);
-    };
-    let Some(sender) = sender(conn, thread.thread_id)? else {
-        return Ok(None);
-    };
-    let without = Some(thread.thread_id);
-    let earlier = evidence::tally(conn, thread.account_id, &id, &sender, without)?;
-    let Some(included) = earlier.direction() else {
+    let Some(habit) = habit(conn, thread, &id)? else {
         return Ok(None);
     };
     let arm = match is_open {
@@ -75,14 +99,10 @@ pub(in crate::store::splits) fn ask(
         false if is_unasked_check(conn, thread.thread_id, &id)? => HintArm::Check,
         false => return Ok(None),
     };
-    let direction = match included {
-        true => RuleDecision::Include,
-        false => RuleDecision::Exclude,
-    };
     Ok(Some(HintAsk {
-        sender,
-        direction,
-        form,
+        sender: habit.sender,
+        direction: habit.direction,
+        form: habit.form,
         arm,
     }))
 }
@@ -125,11 +145,13 @@ pub(crate) fn checks(conn: &Connection, thread_id: i64) -> StoreResult<Vec<Split
         .query_map([thread_id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     let mut wanted = Vec::new();
+    if found.is_empty() {
+        return Ok(wanted);
+    }
+    let thread = thread_ref(conn, thread_id)?.ok_or(SplitStoreError::NotFound)?;
     for split in found {
-        let split = split.parse().map_err(|_| SplitStoreError::InvalidInput)?;
-        let thread = thread_ref(conn, thread_id)?.ok_or(SplitStoreError::NotFound)?;
-        if ask(conn, &thread, split, false)?.is_some() {
-            wanted.push(split);
+        if habit(conn, &thread, &split)?.is_some() {
+            wanted.push(split.parse().map_err(|_| SplitStoreError::InvalidInput)?);
         }
     }
     Ok(wanted)

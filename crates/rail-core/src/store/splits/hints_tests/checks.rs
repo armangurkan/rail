@@ -1,8 +1,12 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rusqlite::StatementStatus;
+use rusqlite::functions::FunctionFlags;
 
 use super::*;
 use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
-use crate::store::splits::hints::answers::{checks, unasked_check, unasked_checks};
+use crate::store::splits::hints::answers::{self, checks, unasked_check, unasked_checks};
 
 /// A hint is in use in the first split, and two lessons file mail with these words into it.
 fn lesson_and_hint(splits: usize) -> (Connection, SplitSnapshot, SplitId) {
@@ -72,6 +76,9 @@ fn the_search_for_checks_is_prepared_once() {
     }
     for id in mail {
         assert_eq!(checks(&conn, id).unwrap(), [split]);
+        let thread = thread_ref(&conn, id).unwrap().unwrap();
+        let check = answers::ask(&conn, &thread, split, false).unwrap();
+        assert_eq!(check.unwrap().arm, HintArm::Check);
     }
     for search in [unasked_checks(), unasked_check()] {
         let search = conn.prepare_cached(&search).unwrap();
@@ -81,6 +88,45 @@ fn the_search_for_checks_is_prepared_once() {
 }
 
 /// Two lessons filed the mail into two splits. Each split has its own check.
+/// A conversation can wait for a check in several splits. Rail reads it once for all of them, and
+/// it does not search for each split again.
+#[test]
+fn a_conversation_is_read_once_for_all_of_its_checks() {
+    let (mut conn, snapshot, _) = lesson_and_hint(2);
+    let second = snapshot.definitions[1].id;
+    for id in [11, 12] {
+        teach(&mut conn, &snapshot, id, second);
+    }
+    put_in_use(&conn, second, HintForm::Soft);
+    alert(&mut conn, 20, NOW);
+    conn.flush_prepared_statement_cache();
+    let reads = reads_of_an_account(&conn);
+
+    assert_eq!(checks(&conn, 20).unwrap().len(), 2);
+
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    let search_for_one = conn.prepare_cached(&unasked_check()).unwrap();
+    assert_eq!(search_for_one.get_status(StatementStatus::Run), 0);
+}
+
+/// Counts how often a statement of this connection reads the address of an account. `checks` needs
+/// it only to say which conversation it means.
+fn reads_of_an_account(conn: &Connection) -> Arc<AtomicUsize> {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&reads);
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("is_counted", 0, flags, move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    })
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TEMP VIEW accounts AS SELECT * FROM main.accounts WHERE is_counted()",
+    )
+    .unwrap();
+    reads
+}
+
 #[test]
 fn only_the_split_without_an_answer_is_checked_again() {
     let (mut conn, snapshot, first) = lesson_and_hint(2);
