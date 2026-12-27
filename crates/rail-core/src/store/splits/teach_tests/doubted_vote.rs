@@ -61,14 +61,20 @@ fn state(db: &Connection, config: &SplitSnapshot) -> (ResolutionSource, Option<i
 /// A trained model files conversation 20 into the split. The person kept the other mail of this
 /// sender out, so Rail asks Jev with this hint.
 fn asked() -> (Connection, SplitSnapshot, ClaimedEvaluation) {
+    asked_against(Reject)
+}
+
+/// The person answered a suggestion in this way, and the model votes like that about conversation
+/// 20. The other mail of its sender was filed against it.
+fn asked_against(feedback: SplitTeachFeedback) -> (Connection, SplitSnapshot, ClaimedEvaluation) {
     let (mut db, mut config) = fixture();
     config.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
     setup(&mut db, &mut config);
-    answer(&mut db, &config, 1, Reject, hints::NOW - 90);
+    answer(&mut db, &config, 1, feedback, hints::NOW - 90);
     let split = config.definitions[0].id;
     for id in [13, 14] {
         hints::mail(&mut db, 1, id, hints::NEWS);
-        hints::file(&mut db, &config, id, split, false);
+        hints::file(&mut db, &config, id, split, feedback == Accept);
     }
     approve(&mut db, &config);
     hints::arrive(&mut db, 1, 20, hints::NEWS, OUTAGE, hints::NOW);
@@ -108,6 +114,66 @@ fn jev_against_a_trained_vote_keeps_the_mail_in_the_inbox() {
         look_again(&mut db);
         assert_eq!(state(&db, &config), (Model, None), "{fact:?}");
     }
+}
+
+/// The mail is in the Inbox anyway, so the end of this doubt does not touch the vote.
+#[test]
+fn a_vote_that_keeps_the_mail_out_stays_when_the_doubt_ends() {
+    let (mut db, config, claimed) = asked_against(Accept);
+    assert!(hints::reply_with(&mut db, &claimed, 0.5, Some(0.95), None));
+    assert_eq!(hints::doubt(&db, 20), Some((-1, true)));
+    assert_eq!(state(&db, &config), (Personal, Some(1)));
+    db.execute("DELETE FROM split_hint_accounts", []).unwrap();
+    assert_eq!(hints::steps(&mut db), 1);
+    assert_eq!(hints::doubt(&db, 20), Some((-1, false)));
+    assert_eq!(state(&db, &config), (Personal, Some(1)));
+}
+
+/// The worker of the trained model takes the mail in its order, and one that it cannot read would
+/// stop it.
+#[test]
+fn the_trained_model_does_not_get_a_mail_that_nobody_can_read() {
+    let (mut db, _) = questioned(None);
+    let damage = "UPDATE messages SET subject=CAST(x'ff' AS TEXT) WHERE thread_id=20";
+    assert_eq!(db.execute(damage, []).unwrap(), 1);
+    db.execute("DELETE FROM split_hint_accounts", []).unwrap();
+    assert_eq!(hints::steps(&mut db), 1);
+    assert_eq!(hints::doubt(&db, 20), Some((1, false)));
+    assert!(reward::pending_point(&db).unwrap().is_none());
+}
+
+/// A lesson filed this mail against a trained model. Jev says the same as the model. So the next
+/// look at the Inbox stores the older vote, and then nobody has to answer.
+#[test]
+fn an_older_vote_that_agrees_with_jev_decides_about_the_mail() {
+    let (mut db, mut config) = fixture();
+    config.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
+    setup(&mut db, &mut config);
+    let split = config.definitions[0].id;
+    answer(&mut db, &config, 1, Accept, hints::NOW - 90);
+    hints::teach_at(
+        &mut db,
+        &config,
+        (3, split),
+        RuleDecision::Include,
+        hints::NOW - 90,
+    );
+    for id in [13, 14] {
+        hints::mail(&mut db, 1, id, hints::NEWS);
+        hints::file(&mut db, &config, id, split, false);
+    }
+    approve(&mut db, &config);
+    hints::arrive(&mut db, 1, 20, hints::NEWS, OUTAGE, hints::NOW);
+    look_again(&mut db);
+    assert_eq!(state(&db, &config), (Personal, None), "the lesson");
+    let claimed = hints::ask(&mut db, &config, 20).unwrap();
+    assert!(hints::reply_with(&mut db, &claimed, 0.5, Some(0.05), None));
+    assert_eq!(hints::doubt(&db, 20), Some((1, true)));
+    assert_eq!(waiting_mail(&db, &[1]).unwrap().total, 1);
+    personal_review::request(&db, 1).unwrap();
+    review(&mut db);
+    assert_eq!(state(&db, &config), (Personal, Some(1)), "the vote");
+    assert_eq!(waiting_mail(&db, &[1]).unwrap().total, 0);
 }
 
 /// The worker computes the votes for a page of the Inbox, and then it waits for the write lock.
@@ -156,6 +222,33 @@ fn a_stop_of_the_hints_lets_a_trained_vote_file_the_mail() {
     withdraw(&mut db);
     assert_eq!(state(&db, &config), (Personal, Some(1)));
     assert_eq!(hints::doubt(&db, 20), Some((1, false)));
+}
+
+/// The hints ended while this mail was outside the Inbox.
+#[test]
+fn a_trained_vote_files_a_mail_that_comes_back_after_the_end_of_its_doubt() {
+    let (mut db, config) = questioned(None);
+    let folder = hints::leave_the_inbox(&mut db, 20);
+    withdraw(&mut db);
+    assert_eq!(hints::doubt(&db, 20), Some((1, false)));
+    hints::come_back(&mut db, 20, folder);
+    look_again(&mut db);
+    assert_eq!(state(&db, &config), (Personal, Some(1)));
+}
+
+/// The trained vote filed this mail before it left the Inbox, and then the doubt came back.
+#[test]
+fn no_trained_vote_files_a_mail_that_comes_back_after_the_return_of_its_doubt() {
+    let (mut db, config) = questioned(None);
+    withdraw(&mut db);
+    assert_eq!(state(&db, &config), (Personal, Some(1)));
+    let folder = hints::leave_the_inbox(&mut db, 20);
+    approve(&mut db, &config);
+    assert_eq!(hints::steps(&mut db), 1);
+    assert_eq!(hints::doubt(&db, 20), Some((1, true)));
+    hints::come_back(&mut db, 20, folder);
+    look_again(&mut db);
+    assert_eq!(state(&db, &config), (Model, None));
 }
 
 /// The model learned nothing in between, so its vote is older than the doubt.

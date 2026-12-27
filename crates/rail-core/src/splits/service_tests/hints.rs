@@ -20,6 +20,7 @@ use crate::splits::{HintForm, ResolutionKind, RuleDecision, SplitId, SplitScope,
 use crate::store::splits::view::resolve_thread;
 use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
 
+mod doubts;
 mod faults;
 mod stop;
 mod taken_back;
