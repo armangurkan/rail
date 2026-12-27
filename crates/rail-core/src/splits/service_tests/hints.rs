@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use super::closing::{until_a_job_waits, withdraw};
 use super::withdrawn::{connection, filed_locally, incident_arrives, teach};
 use crate::ops::OpError;
 use crate::ops::splits::SplitRouteRequest;
@@ -386,6 +387,29 @@ async fn an_answer_that_a_stop_takes_in_starts_no_look() {
     fixture.service.close_gate().await.unwrap();
     assert!(fixture.read(|conn| answered(conn, 1)));
     assert_eq!(fixture.read(|conn| state(conn, split)), "testing");
+    fixture.shutdown().await;
+}
+
+/// The same when the gate closes while a look waits for the store.
+#[tokio::test]
+async fn an_answer_that_a_busy_look_takes_in_after_a_stop_starts_no_look() {
+    let (mut fixture, split) = filed(&[1]).await;
+    start_test(&fixture, split, &[(1, 0)]);
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    incident_arrives(&fixture, 9, 1, 0).await;
+    let store = fixture.writer.hold_the_store().await;
+    let service = fixture.service.clone();
+    let look = tokio::spawn(async move { service.wake().await });
+    until_a_job_waits(&fixture).await;
+    assert!(test.complete());
+    withdraw(&fixture).await;
+    drop(store);
+    look.await.unwrap().unwrap();
+    fixture.service.close_gate().await.unwrap();
+    fixture.service.close_gate().await.unwrap();
+    assert_eq!(fixture.read(|conn| state(conn, split)), "testing");
+    assert!(fixture.read(|conn| answered(conn, 1)));
     fixture.shutdown().await;
 }
 

@@ -279,9 +279,9 @@ impl Actor {
         self.active.remove(&claim.lease.thread.thread_id);
         // An answer can end inside a look, and then nothing else asks for the next one. Mail that
         // waits wakes the worker by itself (`next_wake_at`), the next question of a test does not.
-        // No look follows a closed gate: whoever closed it relies on that.
+        // After the gate closed nobody asks for a look here: whoever closed it relies on that.
         let is_test = claim.lease.purpose == LeasePurpose::HintTest;
-        self.cycle_requested |= is_test && self.permit_epoch.is_some();
+        self.cycle_requested |= is_test && self.is_gate_open();
         let Some(result) = result else {
             return Ok(());
         };

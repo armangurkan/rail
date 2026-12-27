@@ -575,10 +575,12 @@ impl SplitRuntime {
             let _ = task.await;
         }
         self.stop_applying().await;
-        if let Some(active) = self.running.lock().await.take()
-            && let Err(error) = activation::stop_running(active).await
-        {
-            self.report_reconcile_error(&error);
+        if let Some(active) = self.take_actor().await {
+            #[cfg(test)]
+            self.before_actor_ends.pass().await;
+            if let Err(error) = activation::stop_running(active).await {
+                self.report_reconcile_error(&error);
+            }
         }
     }
 }

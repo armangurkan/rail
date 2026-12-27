@@ -584,6 +584,29 @@ async fn a_stop_while_split_inboxes_go_off_leaves_no_request_with_a_hint_open() 
     s.daemon.stop().await;
 }
 
+/// The same at the end of the daemon. The stop does not wait for the end of the worker.
+#[tokio::test]
+async fn a_stop_while_the_daemon_ends_leaves_no_request_with_a_hint_open() {
+    let s = Session::start_with_an_open_test().await;
+    let gate = &s.daemon.runtime.before_actor_ends;
+    gate.armed.store(true, Ordering::SeqCst);
+    let runtime = s.daemon.runtime.clone();
+    let end = tokio::spawn(async move { runtime.shutdown().await });
+    tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
+        .await
+        .expect("the daemon takes the worker away");
+
+    let stop = tokio::time::timeout(Duration::from_secs(10), s.request(ACCOUNT, false)).await;
+    let accounts = stop.expect("the worker holds up the answer").unwrap();
+    assert!(accounts.is_empty());
+    assert_eq!(s.open(), 0);
+
+    gate.armed.store(false, Ordering::SeqCst);
+    gate.release.notify_one();
+    end.await.unwrap();
+    s.daemon.stop().await;
+}
+
 #[tokio::test]
 async fn the_status_names_the_accounts_with_hints() {
     let s = Session::start().await;

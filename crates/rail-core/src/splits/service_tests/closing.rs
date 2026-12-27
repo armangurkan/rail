@@ -13,7 +13,7 @@ use crate::splits::service_test_support::{Call, Fixture, key};
 /// The store is held during the whole wait, so this limit only bounds a failing run.
 const LIMIT: Duration = Duration::from_secs(5);
 
-async fn withdraw(fixture: &Fixture) {
+pub(super) async fn withdraw(fixture: &Fixture) {
     tokio::time::timeout(LIMIT, fixture.service.withdraw())
         .await
         .expect("the gate must close without waiting for the store");
@@ -28,7 +28,7 @@ async fn two_requests_and_a_busy_store(
     (first, second, fixture.writer.hold_the_store().await)
 }
 
-async fn until_a_job_waits(fixture: &Fixture) {
+pub(super) async fn until_a_job_waits(fixture: &Fixture) {
     tokio::time::timeout(LIMIT, async {
         while !fixture.writer.has_waiting_jobs() {
             tokio::task::yield_now().await;

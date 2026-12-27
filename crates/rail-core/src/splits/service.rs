@@ -622,7 +622,7 @@ impl Actor {
     }
 
     fn allowed(&self, state: &DispatchStatus) -> bool {
-        self.permit_epoch == Some(self.epoch.current())
+        self.is_gate_open()
             && state.runtime.enabled
             && state.runtime.ready
             && state.pause.is_none()
@@ -651,7 +651,7 @@ impl Actor {
             Err(error) => self.defer_undo_wake(&OpError::from(error)),
         }
         // A read-only wake can succeed while dispatch is still fenced after a failure.
-        if self.permit_epoch == Some(self.epoch.current()) {
+        if self.is_gate_open() {
             self.storage_failed = false;
         }
         let pause_reason = if self.storage_failed {

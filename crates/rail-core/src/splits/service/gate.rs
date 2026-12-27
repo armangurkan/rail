@@ -143,6 +143,11 @@ impl Actor {
         }
     }
 
+    /// Nobody closed the gate since the actor got its permission to ask Jev.
+    pub(super) fn is_gate_open(&self) -> bool {
+        self.permit_epoch == Some(self.epoch.current())
+    }
+
     /// Drop every open request and say so. An answer that is ready stays for `drain_ready`: it
     /// can be a refused key, and the store refuses what no longer applies.
     pub(super) fn withdraw(&mut self) {
