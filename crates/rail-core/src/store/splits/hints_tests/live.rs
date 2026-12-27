@@ -75,6 +75,16 @@ fn a_hint_with_more_corrections_is_taken_back() {
     assert_eq!(since, NOW, "the window says since when");
 }
 
+/// Rail asks a question with the hint four times as often as the plain question. So chance often
+/// corrects three answers with the hint before the first plain one.
+#[test]
+fn the_hint_must_also_be_worse_with_one_more_corrected_plain_answer() {
+    let mut all = compared(20, 5);
+    // Four of twenty are as many of each hundred as one of five.
+    assert_eq!(all.choose(all.hinted[..4].to_vec(), false), "in_use");
+    assert_eq!(all.choose(all.hinted[4..5].to_vec(), false), "taken_back");
+}
+
 #[test]
 fn two_corrections_are_not_enough() {
     let mut all = compared(6, 5);
@@ -104,18 +114,20 @@ fn a_plain_question_with_as_many_errors_keeps_the_hint() {
     // Three of six plain answers left out mail that belongs into the split.
     assert_eq!(all.choose(all.plain[..3].to_vec(), true), "in_use");
     assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
-    // One more error of the hint than of the plain question.
-    assert_eq!(all.choose(all.hinted[3..4].to_vec(), false), "taken_back");
+    // One more error of the hint than of the plain question can be chance. Two more are enough.
+    assert_eq!(all.choose(all.hinted[3..4].to_vec(), false), "in_use");
+    assert_eq!(all.choose(all.hinted[4..5].to_vec(), false), "taken_back");
 }
 
-/// Four errors in twelve answers are fewer than two in five.
+/// The plain question made two errors in five answers. Seven in twelve are fewer than three in
+/// five.
 #[test]
 fn the_part_of_wrong_answers_counts_and_not_their_number() {
     let mut all = compared(12, 5);
     assert_eq!(all.choose(all.plain[..2].to_vec(), true), "in_use");
-    assert_eq!(all.choose(all.hinted[..4].to_vec(), false), "in_use");
-    // Five in twelve are more.
-    assert_eq!(all.choose(all.hinted[4..5].to_vec(), false), "taken_back");
+    assert_eq!(all.choose(all.hinted[..7].to_vec(), false), "in_use");
+    // Eight in twelve are more.
+    assert_eq!(all.choose(all.hinted[7..8].to_vec(), false), "taken_back");
 }
 
 #[test]

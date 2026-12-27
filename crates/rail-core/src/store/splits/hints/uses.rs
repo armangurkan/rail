@@ -199,7 +199,9 @@ fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
 }
 
 /// Whether the person corrected a larger part of the answers with the hint than of the plain ones
-/// since the hint is in use, and there are enough of both to say so.
+/// since the hint is in use, and there are enough of both to say so. Rail asks the plain question
+/// so rarely that chance alone often corrects some answers of a good hint before the first plain
+/// one. So the hint must also be worse with one more corrected plain answer.
 fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> {
     let corrected = conn.prepare_cached(CORRECTED)?.query_row(
         params![hint.account, hint.split, since, INCLUDED_ABOVE],
@@ -210,7 +212,7 @@ fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> 
     }
     let asked = asked(conn, hint, since)?;
     Ok(asked.plain >= i64::from(MIN_PAIRS)
-        && corrected.hinted * asked.plain > corrected.plain * asked.hinted)
+        && corrected.hinted * asked.plain > (corrected.plain + 1) * asked.hinted)
 }
 
 /// A hint in use that the person corrects more often than the plain question.

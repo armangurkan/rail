@@ -123,7 +123,7 @@ fn after_a_stop_a_look_costs_the_same_with_four_times_as_many_answers() {
 /// answers Rail knows the share, one in five, and no older answer changes it.
 #[test]
 fn after_a_thousand_answers_the_share_of_the_plain_question_is_one_in_five() {
-    let mut all = live::compared(4, 1);
+    let mut all = live::compared(8, 1);
     assert_eq!(all.choose(all.plain.clone(), true), "in_use");
     assert_eq!(all.choose(all.hinted.clone(), false), "in_use");
     let mut answers = Answers {
@@ -133,25 +133,27 @@ fn after_a_thousand_answers_the_share_of_the_plain_question_is_one_in_five() {
         decides: false,
         at: NOW,
     };
-    answers.store(&mut all.conn, 10_000..10_796);
+    answers.store(&mut all.conn, 10_000..10_792);
     answers.arm = "plain";
-    answers.store(&mut all.conn, 10_796..10_995);
-    // Of the newest 1,000 answers, 4 of 800 and 1 of 200 are corrected: as many of each hundred.
+    answers.store(&mut all.conn, 10_792..10_991);
+    // Of the newest 1,000 answers, 8 of 800 are corrected. With one more corrected plain answer
+    // that would be 2 of 200: as many of each hundred.
     assert_eq!(all.state(), "in_use");
     answers.at = NOW - 1;
     answers.store(&mut all.conn, 11_000..12_000);
     assert_eq!(all.state(), "in_use");
 }
 
-/// Of 1,600 answers with the hint 4 are corrected, of 400 plain ones 1: as many of each hundred.
-/// Among some of these answers the plain ones are more than one in five, by chance or by the order
-/// inside one second. That says nothing about the hint.
+/// Of 1,600 answers with the hint 8 are corrected, of 400 plain ones 1. With one more corrected
+/// plain answer that is as many of each hundred. Among some of these answers the plain ones are
+/// more than one in five, by chance or by the order inside one second. That says nothing about the
+/// hint.
 #[test]
 fn an_uneven_part_of_the_answers_takes_no_hint_back() {
     for older in [NOW - 1, NOW] {
-        let mut all = live::compared(5, 1);
+        let mut all = live::compared(9, 1);
         assert_eq!(all.choose(all.plain.clone(), true), "in_use");
-        assert_eq!(all.choose(all.hinted[..4].to_vec(), false), "in_use");
+        assert_eq!(all.choose(all.hinted[..8].to_vec(), false), "in_use");
         let hinted = Answers {
             split: all.split,
             sender: SHOP,
@@ -165,17 +167,17 @@ fn an_uneven_part_of_the_answers_takes_no_hint_back() {
         };
         hinted.store(&mut all.conn, 10_000..10_850);
         plain.store(&mut all.conn, 10_850..11_000);
-        Answers { at: NOW, ..hinted }.store(&mut all.conn, 11_000..11_745);
-        Answers { at: NOW, ..plain }.store(&mut all.conn, 11_745..11_994);
+        Answers { at: NOW, ..hinted }.store(&mut all.conn, 11_000..11_741);
+        Answers { at: NOW, ..plain }.store(&mut all.conn, 11_741..11_990);
         assert_eq!(all.state(), "in_use", "the older answers are from {older}");
         // One more correction makes the hint worse.
-        assert_eq!(all.choose(all.hinted[4..].to_vec(), false), "taken_back");
+        assert_eq!(all.choose(all.hinted[8..].to_vec(), false), "taken_back");
     }
 }
 
 #[test]
 fn a_correction_of_an_older_answer_counts() {
-    let mut all = live::compared(3, 1);
+    let mut all = live::compared(5, 1);
     assert_eq!(all.choose(all.hinted.clone(), false), "in_use");
     for id in all.hinted.iter().chain(&all.plain) {
         all.change(*id, "answered_at=answered_at-1");
