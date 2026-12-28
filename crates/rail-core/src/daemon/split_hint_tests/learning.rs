@@ -44,7 +44,8 @@ impl Session {
         answer.unwrap()
     }
 
-    /// Wait until the window behind these notices heard of what the page shows now.
+    /// Wait until the window behind these notices heard of what the page shows now. The window must
+    /// listen since before the last change: nothing repeats an older notice.
     async fn until_told(&self, notices: &mut Receiver<Notification>) {
         let now = self.learning().await.view_revision.0;
         let told = async {
@@ -179,7 +180,6 @@ async fn each_change_of_hints_is_told_to_every_window() {
     let request = SplitListRequest::default();
     other.call::<op::SplitList>(&request).await.unwrap();
     let mut notices = other.notifications();
-    s.until_told(&mut notices).await;
 
     assert!(s.reset(ACCOUNT, s.jev.split).await.unwrap());
     s.until_told(&mut notices).await;
