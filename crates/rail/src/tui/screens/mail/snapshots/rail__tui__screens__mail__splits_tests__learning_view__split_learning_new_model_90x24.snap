@@ -1,0 +1,23 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: text
+---
+
+
+
+
+
+
+ ┌ Learning ────────────────────────────────────────────────────────────────────────────┐
+ │   SPLIT                                    CHOICES  HINT         WRONG WITH  WITHOUT │
+ │ work@example.test   Hints for Jev: on                                                │
+ │ > Billing                                       12  new model          1/20    18/20 │
+ │    Test: 1 of 20 answers wrong with the hint, 18 of 20 without it.                   │
+ │    Another model of Jev answers now. Rail asks your plain question until the hint    │
+ │    has passed a new test. The test starts at the latest a day after the last one, or │
+ │    press x.                                                                          │
+ │    Examples: 4 of these choices compare new mail.                                    │
+ │    Local model: no training yet. It learns from your answers to its suggestions.     │
+ │ h Stop hints   x New test                                                            │
+ │ Esc Close                                                                            │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

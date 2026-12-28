@@ -1,0 +1,22 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: text
+---
+
+
+
+
+
+
+
+ ┌ Learning ────────────────────────────────────────────────────────────────────────────┐
+ │   SPLIT                                    CHOICES  HINT         WRONG WITH  WITHOUT │
+ │ work@example.test   Hints for Jev: on                                                │
+ │ > Billing                                       12  too few                          │
+ │    A test needs Jev's answers for at least 5 of your choices from senders with a     │
+ │    clear habit. This split has fewer. Rail looks again after your next choice.       │
+ │    Examples: 4 of these choices compare new mail.                                    │
+ │    Local model: no training yet. It learns from your answers to its suggestions.     │
+ │ h Stop hints                                                                         │
+ │ Esc Close                                                                            │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

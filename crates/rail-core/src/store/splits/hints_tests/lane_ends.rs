@@ -110,6 +110,30 @@ fn an_outage_does_not_use_a_test_up() {
     }
 }
 
+/// After more than a day without Jev each conversation has had its three tries, and the test ends.
+#[test]
+fn a_very_long_outage_ends_a_test_as_too_few() {
+    let ids = [20, 21, 22, 23, 24];
+    let (mut conn, mut snapshot, split) = running_test(&ids);
+    keep_only(&mut conn, &mut snapshot, split);
+    let mut now = NOW;
+    for rest in [HOUR, 24 * HOUR, HOUR] {
+        assert_eq!(steps_at(&mut conn, now), 0, "the test still runs");
+        for _ in ids {
+            let id = due(&conn, now).unwrap();
+            let claimed = claim_test(&mut conn, id, now).unwrap();
+            send(&mut conn, &claimed, now);
+            no_answer(&mut conn, &claimed, FailureKind::Transient, now);
+            // The longest time that Rail waits in an outage before it asks again.
+            now += 300;
+        }
+        now += rest;
+    }
+    assert_eq!(due(&conn, now), None);
+    assert_eq!(steps_at(&mut conn, now), 1);
+    assert_eq!(known(&conn, split).unwrap().0, "few");
+}
+
 /// The request for another split of this mail failed for good, and the window shows that. The
 /// test does not touch it: the person has a day to try the mail again. Then the row fails.
 #[test]

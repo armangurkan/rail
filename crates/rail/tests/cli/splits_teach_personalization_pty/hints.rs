@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rail_core::ops::op;
 use rail_core::ops::splits::{SplitListRequest, SplitRetryRequest};
-use rail_core::splits::{ResolutionKind, ResolutionSource, RuleDecision, SplitId};
+use rail_core::splits::{ResolutionKind, ResolutionSource, RuleDecision, SplitId, ThreadRef};
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
@@ -152,6 +152,7 @@ impl Story {
             let text = (subject(number), words(number));
             let mail = self.profile.arrive(*account, &text.0, &text.1, sender);
             self.mails.push(mail);
+            self.thread(number);
         }
         self.wake().await;
     }
@@ -164,14 +165,19 @@ impl Story {
         self.mails.push(mail);
     }
 
+    /// The conversation of mail `number`. It has the same number in the store, which decides
+    /// about its hint.
+    fn thread(&self, number: usize) -> ThreadRef {
+        let thread = self.profile.thread(&self.mails[number - 1]);
+        assert_eq!(usize::try_from(thread.thread_id).unwrap(), number);
+        thread
+    }
+
     /// This test writes to the store from outside, but the service sleeps until its own store
     /// changes. A retry of a mail that Jev was never asked about changes nothing else.
     async fn wake(&self) {
-        let number = self.mails.len();
-        let thread = self.profile.thread(&self.mails[number - 1]);
-        assert_eq!(usize::try_from(thread.thread_id).unwrap(), number);
         let request = SplitRetryRequest {
-            thread: Some(thread),
+            thread: Some(self.thread(self.mails.len())),
         };
         let client = &self.daemon.client;
         client.call::<op::SplitRetry>(&request).await.unwrap();
@@ -310,6 +316,7 @@ async fn hint_in_use(senders: [Sender; 6]) -> (Story, Terminal) {
     let story = six_choices(senders).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
+    shows(&mut tui, "off > Operations 6 off").await;
     approve(&mut tui).await;
     shows(&mut tui, "on > Operations 6 in use 0/6 6/6").await;
     (story, tui)
@@ -569,6 +576,7 @@ async fn split_too_few_choices_start_no_test() {
     story.file(1..=4, RuleDecision::Include).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
+    shows(&mut tui, "off > Operations 4 off").await;
     approve(&mut tui).await;
     shows(&mut tui, "on > Operations 4 too few").await;
     let why = "A test needs Jev's answers for at least 5 of your choices";

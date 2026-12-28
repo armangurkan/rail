@@ -321,6 +321,8 @@ fn each_state_has_its_word_and_says_what_comes_next() {
         expected.extend(numbers.into_iter().flatten());
         assert_eq!(cells, expected, "{text}");
         assert!(words(&text).contains(says), "{word}\n{text}");
+        let name = format!("split_learning_{}_90x24", word.replace(' ', "_"));
+        insta::assert_snapshot!(name, text);
     }
 }
 
