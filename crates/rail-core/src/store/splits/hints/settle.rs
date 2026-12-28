@@ -16,9 +16,9 @@ use crate::store::splits::common::{atomic, bump_view, runtime, snapshot_read};
 use crate::store::splits::rules::reproject_action;
 use crate::store::splits::types::StoreResult;
 
-/// The most conversations that one write puts into their splits again. With twice as many, the
-/// write lock is held for longer than 10 ms.
-const PAGE: i64 = 16;
+/// The most conversations that one write puts into their splits again. With twice as many, a busy
+/// computer holds the write lock for longer than 10 ms.
+const PAGE: i64 = 8;
 
 /// The same for doubts. The lessons read each of these mails again and file it, and with four of
 /// them the write lock is held for longer than 10 ms.

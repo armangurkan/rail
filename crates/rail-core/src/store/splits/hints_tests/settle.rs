@@ -186,9 +186,9 @@ fn another_account_keeps_its_answers() {
     );
 }
 
-/// One write takes at most 16 conversations, so no other write waits long.
+/// One write takes at most 8 conversations, so no other write waits long.
 #[test]
-fn a_group_of_seventy_needs_five_steps() {
+fn a_group_of_seventy_needs_nine_steps() {
     let (mut conn, _, split, ids) = filed_with_a_hint(70);
     disagree(&conn);
     let left = |conn: &Connection| -> i64 {
@@ -199,7 +199,7 @@ fn a_group_of_seventy_needs_five_steps() {
         )
         .unwrap()
     };
-    for expected in [54, 38, 22, 6, 0] {
+    for expected in [62, 54, 46, 38, 30, 22, 14, 6, 0] {
         assert!(needs_step(&conn, NOW).unwrap());
         assert!(write(&mut conn, |tx| step(tx, NOW)));
         assert_eq!(left(&conn), expected);
