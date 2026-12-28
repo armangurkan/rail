@@ -1,10 +1,11 @@
 use std::cell::LazyCell;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
     BanditModel, Events, MailEvidence, Policy, RuleDecision, SplitStoreError, StoreResult,
-    ThreadRef, events, extract_with_evidence, mail_evidence, personal,
+    ThreadRef, events, extract_with_evidence, mail_evidence, personal, record_training,
 };
 use crate::ops::daemon::SplitTrainingStatus;
 use crate::splits::{PreparedInput, personalization};
@@ -31,6 +32,8 @@ pub struct Trained {
     revision: i64,
     last: i64,
     weights: Option<Vec<u8>>,
+    /// The training that gave these weights, and its length. A model without an example has none.
+    fit: Option<(SplitTrainingStatus, Duration)>,
 }
 
 impl Batch {
@@ -47,7 +50,9 @@ impl Batch {
         if !self.needs_fit() {
             return (self.with_model(BanditModel::default()), None);
         }
+        let begun = Instant::now();
         let model = BanditModel::fit(&self.events.feedback);
+        let length = begun.elapsed();
         let signed_examples = model.update_count();
         let status = (signed_examples != 0).then(|| SplitTrainingStatus {
             backend: "cpu".into(),
@@ -55,7 +60,9 @@ impl Batch {
             fallback_reason: None,
             signed_examples,
         });
-        (self.with_model(model), status)
+        let mut trained = self.with_model(model);
+        trained.fit = status.clone().map(|status| (status, length));
+        (trained, status)
     }
 
     fn with_model(self, model: BanditModel) -> Trained {
@@ -65,6 +72,7 @@ impl Batch {
             revision: self.revision,
             last: self.events.ordinals.last().copied().unwrap_or(0),
             weights: self.events.supported.then(|| model.encode()),
+            fit: None,
         }
     }
 }
@@ -117,6 +125,7 @@ pub(crate) fn publish(tx: &Transaction<'_>, model: &Trained) -> StoreResult<bool
             model.weights
         ])? != 0;
     if changed {
+        record_training(tx, (model.account, &model.split), model.fit.as_ref())?;
         personal_review::request(tx, model.account)?;
         bump_view(tx)?;
     }

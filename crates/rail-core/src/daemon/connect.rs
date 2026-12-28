@@ -41,7 +41,7 @@ use crate::paths::{Paths, canonical_dir, create_private_dir};
 /// reuse while it still recognises the `transactionId`; `calendar.change` only reads; and
 /// `calendar.note.set` (equal text answers `Saved`) finds its own text stored after a save that
 /// landed.
-const RETRY_SAFE: [&str; 45] = [
+const RETRY_SAFE: [&str; 46] = [
     names::STATUS,
     names::ACCOUNTS_LIST,
     names::PRESETS_LIST,
@@ -86,6 +86,7 @@ const RETRY_SAFE: [&str; 45] = [
     names::SPLIT_LIST,
     names::SPLIT_ROUTE_PREVIEW,
     names::SPLIT_RULES_LIST,
+    names::SPLIT_LEARNING_READ,
     names::SPLIT_TEACH_READ,
     names::SPLIT_TEACH_BULK_READ,
 ];

@@ -8,6 +8,8 @@ use crate::store::splits::reward;
 mod doubted_vote;
 #[path = "last_look.rs"]
 mod last_look;
+#[path = "trainings.rs"]
+mod trainings;
 
 pub(super) fn setup(db: &mut Connection, snapshot: &mut SplitSnapshot) {
     snapshot.definitions.truncate(1);

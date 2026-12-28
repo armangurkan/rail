@@ -8,9 +8,11 @@ use rusqlite::StatementStatus;
 use super::super::hints::doubts::{
     CHOICE_AFTER, UNREAD, decide_again, help, help_sql, unread, waiting, waiting_sql,
 };
+use super::super::hints::read::learning;
 use super::super::hints::settle::READS_ANSWERS;
 use super::doubts::{asked, doubted};
 use super::*;
+use crate::ops::splits::{HintAnswers, HintLive, SplitHintState};
 
 const SHOP: &str = "shop@example.test";
 
@@ -405,6 +407,37 @@ fn after_a_thousand_answers_the_share_of_the_plain_question_is_one_in_five() {
     answers.at = NOW - 1;
     answers.store(&mut all.conn, 11_000..12_000);
     assert_eq!(all.state(), "in_use");
+}
+
+/// Rail counts at most one thousand answers. From there on the window names no number.
+#[test]
+fn the_number_of_answers_is_told_up_to_nine_hundred_and_ninety_nine() {
+    let mut all = live::compared(6, 5);
+    assert_eq!(all.choose(all.hinted[..1].to_vec(), false), "in_use");
+    let told = |conn: &Connection| match learning(conn).unwrap()[0].splits[0].hint {
+        SplitHintState::InUse { live, .. } => live,
+        ref other => panic!("{other:?}"),
+    };
+    let answers = Answers {
+        split: all.split,
+        sender: SHOP,
+        arm: "hint",
+        decides: false,
+        at: NOW,
+    };
+    answers.store(&mut all.conn, 10_000..10_988);
+    let mut expected = HintLive {
+        with_corrected: 1,
+        without_corrected: 0,
+        answers: Some(HintAnswers {
+            with: 994,
+            without: 5,
+        }),
+    };
+    assert_eq!(told(&all.conn), expected);
+    answers.store(&mut all.conn, 10_988..10_989);
+    expected.answers = None;
+    assert_eq!(told(&all.conn), expected);
 }
 
 /// Of 1,600 answers with the hint 8 are corrected, of 400 plain ones 1. With one more corrected

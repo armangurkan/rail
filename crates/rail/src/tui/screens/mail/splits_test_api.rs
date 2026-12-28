@@ -10,15 +10,16 @@ pub(crate) fn test_teach_epoch() -> SplitTeachEpoch {
 }
 
 pub(crate) fn test_teach_reply(thread: ThreadRef, rules: SplitRulesListResponse) -> SplitReply {
-    SplitReply::TeachRead(SplitTeachReadResponse {
+    SplitReply::TeachRead(Box::new(SplitTeachReadResponse {
         thread,
         rules,
         epoch: test_teach_epoch(),
         lessons: Default::default(),
         proposals: Default::default(),
         teaching: Default::default(),
+        hints: Default::default(),
         teaches_similar: false,
-    })
+    }))
 }
 
 impl SplitUi {

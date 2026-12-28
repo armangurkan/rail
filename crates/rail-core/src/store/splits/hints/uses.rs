@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::answers::PLAIN_ONE_IN;
 use super::evidence::{OWN, stands};
+use crate::ops::splits::{HintAnswers, HintLive};
 use crate::splits::{HintForm, INCLUDED_ABOVE};
 use crate::store::splits::types::StoreResult;
 
@@ -180,21 +181,51 @@ pub(super) const ASKED: &str =
      FROM (SELECT arm FROM split_hint_answers
            WHERE account_id=?1 AND split_id=?2 AND arm<>'check' AND answered_at>=?3 LIMIT ?4)";
 
-/// How many questions had the hint, and how many had none. After many answers this is the share
-/// that Rail chose. Their exact number would cost a longer read with each new answer, and the share
-/// among some of them goes up and down by chance: Rail would take back a good hint for that.
-fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
+fn corrected(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
+    Ok(conn.prepare_cached(CORRECTED)?.query_row(
+        params![hint.account, hint.split, since, INCLUDED_ABOVE],
+        Arms::read,
+    )?)
+}
+
+/// How many questions had the hint, and how many had none. After many answers Rail counts no
+/// further: their exact number would cost a longer read with each new answer.
+fn counted(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Option<Arms>> {
     let counted = conn.prepare_cached(ASKED)?.query_row(
         params![hint.account, hint.split, since, COUNTED],
         Arms::read,
     )?;
-    if counted.hinted + counted.plain < COUNTED {
-        return Ok(counted);
-    }
+    Ok((counted.hinted + counted.plain < COUNTED).then_some(counted))
+}
+
+/// Their numbers, or after many answers the share that Rail chose. The share among some of them
+/// goes up and down by chance: Rail would take back a good hint for that.
+fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
     let plain = COUNTED / i64::from(PLAIN_ONE_IN);
-    Ok(Arms {
+    Ok(counted(conn, hint, since)?.unwrap_or(Arms {
         hinted: COUNTED - plain,
         plain,
+    }))
+}
+
+/// What became of new mail since the hint of this split came into use.
+pub(super) fn live(
+    conn: &Connection,
+    account: i64,
+    split: &str,
+    since: i64,
+) -> StoreResult<HintLive> {
+    let split = split.to_owned();
+    let hint = HintUse { account, split };
+    let told = |count| u32::try_from(count).unwrap_or(u32::MAX);
+    let corrected = corrected(conn, &hint, since)?;
+    Ok(HintLive {
+        with_corrected: told(corrected.hinted),
+        without_corrected: told(corrected.plain),
+        answers: counted(conn, &hint, since)?.map(|all| HintAnswers {
+            with: told(all.hinted),
+            without: told(all.plain),
+        }),
     })
 }
 
@@ -203,10 +234,7 @@ fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
 /// so rarely that chance alone often corrects some answers of a good hint before the first plain
 /// one. So the hint must also be worse with one more corrected plain answer.
 fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> {
-    let corrected = conn.prepare_cached(CORRECTED)?.query_row(
-        params![hint.account, hint.split, since, INCLUDED_ABOVE],
-        Arms::read,
-    )?;
+    let corrected = corrected(conn, hint, since)?;
     if corrected.hinted < MIN_CORRECTED {
         return Ok(false);
     }

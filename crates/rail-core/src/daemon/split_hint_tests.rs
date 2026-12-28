@@ -26,6 +26,9 @@ use crate::store::{Store, splits};
 use crate::sync::ProviderFactory;
 use crate::test_support::{daemon_context, logged};
 
+#[path = "split_hint_tests/learning.rs"]
+mod learning;
+
 const ACCOUNT: &str = "owner@example.test";
 /// An account of Rail whose mail is not sorted by Jev.
 const OTHER: &str = "other@example.test";

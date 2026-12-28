@@ -337,6 +337,41 @@ fn split_hint_wire_has_no_field_for_the_confirmation_of_the_person() {
 }
 
 #[test]
+fn split_learning_wire_tells_the_state_of_a_hint_by_its_name() {
+    let test = json!({"pairs": 20, "wrong_with": 1, "wrong_without": 18});
+    let answers = json!({"with": 14, "without": 5});
+    let live = json!({"with_corrected": 1, "without_corrected": 2, "answers": answers});
+    let status = json!({"backend": "cpu", "device_name": null, "fallback_reason": null,
+        "signed_examples": 34});
+    let training = json!({"finished_at": 5, "milliseconds": 8, "status": status});
+    let states = [
+        json!({"state": "off"}),
+        json!({"state": "paused"}),
+        json!({"state": "planned"}),
+        json!({"state": "few"}),
+        json!({"state": "testing", "answered": 3, "of": 20}),
+        json!({"state": "in_use", "form": "firm", "since": 5, "test": test, "live": live}),
+        json!({"state": "not_better", "test": test}),
+        json!({"state": "taken_back", "since": 5, "test": test}),
+        json!({"state": "model_changed", "test": test}),
+    ];
+    let rows: Vec<Value> = states
+        .into_iter()
+        .map(|hint| {
+            json!({"split_id": SplitId::new(), "choices": 323, "examples": 104,
+                "training": training, "hint": hint})
+        })
+        .collect();
+    let sample = json!({"view_revision": 7, "teaches_similar": true, "accounts": [
+        {"account": "owner@example.test", "hints_allowed": true, "splits": rows}]});
+    let told: SplitLearningResponse = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(serde_json::to_value(told).unwrap(), sample);
+    assert!(serde_json::from_value::<SplitLearningRequest>(json!({})).is_ok());
+    let with_an_account = json!({"account": "owner@example.test"});
+    assert!(serde_json::from_value::<SplitLearningRequest>(with_an_account).is_err());
+}
+
+#[test]
 fn split_choice_waits_for_nothing_while_the_switch_is_off() {
     use SplitTeachingState::{
         Amount, Disagrees, Filter, Forgotten, LongQuestion, NoText, Number, Off, Older, OwnMessage,

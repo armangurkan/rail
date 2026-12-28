@@ -16,7 +16,7 @@ use crate::store::splits::{self as repository, SplitWrite, SplitWriteOutcome};
 
 mod hints;
 mod teach_bulk;
-pub(super) use hints::{accounts_with_hints, hint_consent, hint_reset};
+pub(super) use hints::{accounts_with_hints, hint_consent, hint_reset, learning_read};
 pub(super) use teach_bulk::{teach_bulk_apply, teach_bulk_read, teach_bulk_undo};
 
 pub(super) async fn list(

@@ -335,11 +335,11 @@ fn follow_reply(rules: SplitRulesListResponse, followers: u32) -> SplitReply {
     let SplitReply::TeachRead(answer) = test_teach_reply(thread(1), rules) else {
         unreachable!()
     };
-    SplitReply::TeachRead(SplitTeachReadResponse {
+    SplitReply::TeachRead(Box::new(SplitTeachReadResponse {
         teaching: [(id(2), SplitTeaching { state, followers })].into(),
         teaches_similar: true,
-        ..answer
-    })
+        ..*answer
+    }))
 }
 
 /// On the rules page the answer would change the list under the person.

@@ -124,7 +124,7 @@ impl SplitUi {
                 self.bulk_read_done(request, answer)
             }
             (SplitCommand::TeachRead(request), SplitReply::TeachRead(answer)) => {
-                self.teach_rules_done(request, answer)
+                self.teach_rules_done(request, *answer)
             }
             (SplitCommand::Rules(request), SplitReply::Rules(answer)) => {
                 self.rules_done(request, answer)

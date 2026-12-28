@@ -18,6 +18,8 @@ use crate::splits::{
     ResolutionSource, RuleDecision, RulesRevision, SplitId, SplitResolution, ThreadRef,
 };
 
+mod report;
+pub(in crate::store::splits) use report::{last_training, record_training};
 mod worker;
 pub use worker::{Point, Trained};
 pub(crate) use worker::{

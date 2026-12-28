@@ -6,6 +6,7 @@ pub(crate) mod doubts;
 pub(crate) mod evidence;
 pub(crate) mod lane;
 mod plan;
+pub(crate) mod read;
 pub(crate) mod settle;
 mod uses;
 
@@ -18,11 +19,12 @@ use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
 use crate::splits::HintForm;
 use crate::splits::hosted_consent::HINT_CONSENT_VERSION;
 
-const TABLES: [&str; 4] = [
+const TABLES: [&str; 5] = [
     "split_hint_accounts",
     "split_hint_uses",
     "split_hint_tests",
     "split_hint_answers",
+    "split_trainings",
 ];
 
 /// Whether this store has the tables of the hint. Without them every question is a plain one. The

@@ -307,6 +307,11 @@ pub(crate) fn waiting(conn: &Connection, accounts: &[i64]) -> StoreResult<Waitin
     Ok(mail)
 }
 
+/// The person has not answered this doubt. `h` is the doubt, and `m` the place of its mail in the
+/// split.
+pub(super) const UNANSWERED: &str = "m.source IN ('none','model')
+     AND (h.doubted>0 AND m.personal_revision IS NULL OR h.doubted<0 AND m.personal_revision<0)";
+
 /// From the newest doubts to their mail. A doubt that holds the mail in the Inbox released its
 /// lesson, and any other lesson came later. The list does not ask the lessons again, so the mail
 /// also waits when its lesson is gone. A lesson that keeps the mail out of the split stays at the
@@ -325,10 +330,9 @@ pub(in crate::store::splits) fn waiting_sql() -> String {
          CROSS JOIN split_definitions d
             ON d.id=h.split_id AND d.question_hash=h.question_hash AND d.enabled=1
          CROSS JOIN split_memberships m
-            ON m.thread_id=h.thread_id AND m.split_id=h.split_id AND m.source IN ('none','model')
+            ON m.thread_id=h.thread_id AND m.split_id=h.split_id
          CROSS JOIN threads t ON t.id=h.thread_id
-         WHERE (h.doubted>0 AND m.personal_revision IS NULL
-                OR h.doubted<0 AND m.personal_revision<0) AND {inbox}
+         WHERE {UNANSWERED} AND {inbox}
          GROUP BY h.thread_id
          ORDER BY t.last_date DESC,t.id DESC LIMIT ?2"
     )

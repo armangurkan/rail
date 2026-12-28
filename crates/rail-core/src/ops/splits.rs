@@ -20,8 +20,10 @@ use crate::splits::{
 mod hints;
 mod teaching;
 pub use hints::{
-    SplitHintConsentRequest, SplitHintConsentResponse, SplitHintResetRequest,
-    SplitHintResetResponse, WaitingConversation, WaitingMail,
+    HintAnswers, HintLive, HintSeen, HintTest, JevSays, SplitHintConsentRequest,
+    SplitHintConsentResponse, SplitHintResetRequest, SplitHintResetResponse, SplitHintState,
+    SplitLearningAccount, SplitLearningRequest, SplitLearningResponse, SplitLearningRow,
+    SplitTrainingReport, WaitingConversation, WaitingMail,
 };
 pub use teaching::{SplitLearnedNotice, SplitTeaching, SplitTeachingState};
 
@@ -368,6 +370,9 @@ pub struct SplitTeachReadResponse {
     /// What the standing choices for this conversation do, for each enabled split that has one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub teaching: BTreeMap<SplitId, SplitTeaching>,
+    /// What a hint did for this conversation, for each split whose question had one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hints: BTreeMap<SplitId, HintSeen>,
     /// Whether each new choice teaches Rail about similar mail.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub teaches_similar: bool,

@@ -21,7 +21,7 @@ fn choice(
 }
 
 /// Account 1 agreed to hints, and the person put this many mails of `NEWS` into the only split.
-fn chosen(count: i64) -> (Connection, SplitSnapshot, SplitId) {
+pub(super) fn chosen(count: i64) -> (Connection, SplitSnapshot, SplitId) {
     let (mut conn, mut snapshot) = fixture();
     let split = snapshot.definitions[0].id;
     keep_only(&mut conn, &mut snapshot, split);

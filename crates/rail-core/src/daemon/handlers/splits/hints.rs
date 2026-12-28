@@ -80,6 +80,26 @@ pub(in crate::daemon::handlers) async fn hint_reset(
     }
 }
 
+/// What the choices taught in each account. The read takes no lock of the edits, so it waits for no
+/// save of another window.
+pub(in crate::daemon::handlers) async fn learning_read(
+    call: Call,
+    _request: SplitLearningRequest,
+) -> Result<SplitLearningResponse, OpError> {
+    let (config, _) = readable_config(&call.ctx).await?;
+    read(&call.ctx, move |store| {
+        let told = repository::snapshot_read(store.conn(), |conn| {
+            Ok(SplitLearningResponse {
+                view_revision: repository::runtime(conn)?.view_revision,
+                accounts: repository::learning(conn)?,
+                teaches_similar: config.general.teach_similar,
+            })
+        });
+        Ok(told?)
+    })
+    .await
+}
+
 /// The accounts whose mail can get a hint now, for the state of the service. The state must
 /// answer also when the store cannot be read, and without the store no hint leaves.
 pub(in crate::daemon::handlers) async fn accounts_with_hints(ctx: &DaemonContext) -> Vec<String> {

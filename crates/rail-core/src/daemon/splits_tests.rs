@@ -117,6 +117,7 @@ fn split_daemon_registers_all_local_operations_and_only_retries_reads() {
         "split.retry",
         "split.hint.consent",
         "split.hint.reset",
+        "split.learning.read",
         "split.setup.begin",
         "split.setup.verify",
         "split.setup.commit",
@@ -130,6 +131,7 @@ fn split_daemon_registers_all_local_operations_and_only_retries_reads() {
                 "split.list"
                     | "split.route.preview"
                     | "split.rules.list"
+                    | "split.learning.read"
                     | "split.teach.read"
                     | "split.teach.bulk.read"
             )

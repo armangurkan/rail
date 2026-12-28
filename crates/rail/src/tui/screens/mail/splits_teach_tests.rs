@@ -180,9 +180,10 @@ fn split_teach_example_reports_exact_readback_and_can_forget_after_reopening() {
             lessons: lessons.clone(),
             proposals: Default::default(),
             teaching: Default::default(),
+            hints: Default::default(),
             teaches_similar: false,
         };
-        ui.finish(read.ticket, Ok(SplitReply::TeachRead(readback)));
+        ui.finish(read.ticket, Ok(SplitReply::TeachRead(Box::new(readback))));
         let screen_after = teaching_frame(&ui);
         assert!(
             screen_after.contains(if saved {
@@ -413,6 +414,7 @@ fn split_teach_undo_displays_the_example_that_was_actually_restored() {
         let reply = SplitTeachReadResponse {
             proposals: Default::default(),
             teaching: Default::default(),
+            hints: Default::default(),
             teaches_similar: false,
             thread: thread(1),
             rules,
@@ -422,7 +424,7 @@ fn split_teach_undo_displays_the_example_that_was_actually_restored() {
                 .into_iter()
                 .collect(),
         };
-        ui.finish(read.ticket, Ok(SplitReply::TeachRead(reply)));
+        ui.finish(read.ticket, Ok(SplitReply::TeachRead(Box::new(reply))));
         let frame = snapshot(90, 24, |f| {
             ui.view(f, f.area(), &Theme::default(), Icons::Ascii)
         });

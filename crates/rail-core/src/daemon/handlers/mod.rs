@@ -181,6 +181,7 @@ fn register_splits(registry: &mut Registry) {
     registry.register::<op::SplitRetry, _, _>(splits::retry);
     registry.register::<op::SplitHintConsent, _, _>(splits::hint_consent);
     registry.register::<op::SplitHintReset, _, _>(splits::hint_reset);
+    registry.register::<op::SplitLearningRead, _, _>(splits::learning_read);
     registry.register::<op::SplitSetupBegin, _, _>(splits_setup::begin);
     registry.register::<op::SplitSetupVerify, _, _>(splits_setup::verify);
     registry.register::<op::SplitSetupCommit, _, _>(splits_setup::commit);

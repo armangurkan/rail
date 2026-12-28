@@ -38,6 +38,8 @@ mod live;
 mod plan;
 #[path = "hints_tests/queue.rs"]
 mod queue;
+#[path = "hints_tests/read.rs"]
+mod read;
 #[path = "hints_tests/settle.rs"]
 mod settle;
 #[path = "hints_tests/settled_doubts.rs"]

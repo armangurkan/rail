@@ -67,7 +67,7 @@ pub(crate) enum SplitReply {
     Preview(SplitRoutePreviewResponse),
     Route(SplitRouteResponse),
     Rules(SplitRulesListResponse),
-    TeachRead(SplitTeachReadResponse),
+    TeachRead(Box<SplitTeachReadResponse>),
     TeachBulkRead(SplitTeachBulkReadResponse),
     Reset(SplitRulesResetResponse),
     Undo(SplitUndoResponse),
@@ -200,7 +200,8 @@ impl SplitCommand {
             Self::Rules(request) => call_rules(connector, request).await,
             Self::Reset(request) => call::<op::SplitRulesReset>(connector, request, Reset).await,
             Self::TeachRead(request) => {
-                call::<op::SplitTeachRead>(connector, request, TeachRead).await
+                let boxed = |answer| TeachRead(Box::new(answer));
+                call::<op::SplitTeachRead>(connector, request, boxed).await
             }
             Self::TeachApply(request) => {
                 call::<op::SplitTeachApply>(connector, request, Route).await
