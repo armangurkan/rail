@@ -175,11 +175,12 @@ If the day has a limit, Rail sends a test, or asks about a lesson, only while at
 least half of it is left for new mail. To turn hints off, press `h` in
 **Learning**, then `y`. Rail then sends no hint and none of this extra mail, and
 Jev's answers without the hint count again. Rail deletes the approval, the
-results of the tests and each test that still runs. What Jev said about single
-conversations stays in the database without an effect, until Jev answers about
-them again. Rail cannot call back what it sent. An approval for hints ends with
-the approval of the account for hosted sorting. It stands in Rail's database, so
-an older copy of the database brings back the approval of that time. [Using
+results of the tests and each test that still runs. The records about single
+conversations, with the address of the sender and Jev's answers, stay in the
+database without an effect, until Jev answers about these conversations again.
+Rail cannot call back what it sent. An approval for hints ends with the approval
+of the account for hosted sorting. It stands in Rail's database, so an older copy
+of the database brings back the approval of that time. [Using
 hints](reading.md#hints-for-jev)
 
 TypeSafe says it does not train Jev on customer inputs or outputs. Its standard
@@ -202,8 +203,10 @@ a hint was in use: new mail that Jev got with the hint, the one conversation in
 five that it got without the hint, and mail that Jev had to check a lesson for,
 also when Rail did not ask in the end. The record holds the address of the
 sender, whether your choices say that the mail belongs to the split, and Jev's
-answers with the hint and without it. For each split Rail keeps the numbers of
-the last test. Also without hints,
+answers with the hint and without it. While a test runs, Rail keeps for each of
+its conversations your choice, what the hint says and Jev's answers. Rail deletes
+them when the test ends. For each split Rail keeps the numbers of the last test.
+Also without hints,
 Rail keeps for each split when the local model trained last, on which device,
 with how many examples and how long it took.
 Treat these records as mail-derived data.
