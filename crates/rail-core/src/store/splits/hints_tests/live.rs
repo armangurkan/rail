@@ -181,3 +181,35 @@ fn checks_do_not_count() {
     assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
     assert_eq!(all.choose(all.hinted[3..].to_vec(), false), "taken_back");
 }
+
+/// Two splits of the account have a hint in use. The person corrects the answers of one of them.
+#[test]
+fn only_the_hint_that_is_worse_is_taken_back() {
+    for worse in [0, 1] {
+        let (mut conn, mut snapshot, _) = hint_in_use();
+        snapshot.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
+        snapshot.revision = ConfigRevision::from_bytes(b"no limit for a day");
+        write(&mut conn, |tx| reconcile(tx, &snapshot));
+        put_in_use(&conn, snapshot.definitions[1].id, HintForm::Soft);
+        let (split, good) = (
+            snapshot.definitions[worse].id,
+            snapshot.definitions[1 - worse].id,
+        );
+        for id in [13, 14] {
+            mail(&mut conn, 1, id, NEWS);
+            file(&mut conn, &snapshot, id, split, true);
+        }
+        let hinted: Vec<i64> = conversations(split, false).take(6).collect();
+        let plain: Vec<i64> = conversations(split, true).take(5).collect();
+        for id in hinted.iter().chain(&plain) {
+            asked_and_answered(&mut conn, &snapshot, (1, *id, NEWS), [0.1, 0.9]);
+        }
+        for id in &hinted[..3] {
+            assert_eq!(known(&conn, split).unwrap().0, "in_use", "{worse}: {id}");
+            file(&mut conn, &snapshot, *id, split, false);
+            steps(&mut conn);
+        }
+        assert_eq!(known(&conn, split).unwrap().0, "taken_back", "{worse}");
+        assert_eq!(known(&conn, good).unwrap().0, "in_use", "{worse}");
+    }
+}

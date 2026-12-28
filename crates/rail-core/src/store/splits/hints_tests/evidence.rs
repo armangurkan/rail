@@ -159,3 +159,55 @@ fn every_sender_of_a_split_has_the_count_of_its_own_look() {
         );
     }
 }
+
+/// The same as above, the other way round.
+#[test]
+fn one_choice_for_the_split_ends_a_habit_against_it() {
+    let (mut conn, snapshot, split) = newsletters();
+    file(&mut conn, &snapshot, 11, split, true);
+    file(&mut conn, &snapshot, 12, split, false);
+    file(&mut conn, &snapshot, 13, split, false);
+    assert_eq!(counted(&conn, split, None), (1, 2));
+    assert_eq!(direction(&conn, split, NEWS), None);
+}
+
+/// One action moves two mails from one split to another, so its four choices have one revision. A
+/// mark belongs to one of them.
+#[test]
+fn a_mark_takes_out_one_choice_of_an_action() {
+    let (mut conn, snapshot, split) = newsletters();
+    let other = snapshot.definitions[1].id;
+    let mut moved = change(&conn, &snapshot, 11, other, true);
+    moved.source_split_id = Some(split);
+    moved.threads.push(thread_ref(&conn, 12).unwrap().unwrap());
+    write(&mut conn, |tx| route(tx, &moved, NOW));
+    assert_eq!(counted(&conn, split, None), (0, 2));
+    assert_eq!(counted(&conn, other, None), (2, 0));
+    note(&conn, 11, split, Some("set_aside"));
+    assert_eq!(counted(&conn, split, None), (0, 1));
+    assert_eq!(counted(&conn, other, None), (2, 0));
+}
+
+/// A mail can come with a broken header. The person can file it, and it shows no habit.
+#[test]
+fn mail_without_a_sender_shows_no_habit() {
+    let (mut conn, snapshot, split) = newsletters();
+    seed(&conn, 1, 50);
+    conn.execute("UPDATE messages SET from_json='[]' WHERE thread_id=50", [])
+        .unwrap();
+    look(&mut conn, 50);
+    let sender = "SELECT anchor_sender IS NULL FROM split_thread_state WHERE thread_id=50";
+    assert!(
+        conn.query_row(sender, [], |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
+    for id in [11, 12, 50] {
+        file(&mut conn, &snapshot, id, split, true);
+    }
+    let found = tallies(&conn, 1, &split.to_string()).unwrap();
+    let numbers: Vec<_> = found
+        .iter()
+        .map(|(sender, tally)| (sender.as_str(), tally.included, tally.excluded))
+        .collect();
+    assert_eq!(numbers, [(NEWS, 2, 0)]);
+}

@@ -14,7 +14,7 @@ pub(super) fn answer_as(conn: &mut Connection, name: &str) -> i64 {
     id
 }
 
-fn model(conn: &Connection, split: SplitId) -> Option<String> {
+pub(super) fn model(conn: &Connection, split: SplitId) -> Option<String> {
     let sql = "SELECT model FROM split_hint_uses WHERE account_id=1 AND split_id=?1";
     conn.query_row(sql, [split.to_string()], |row| row.get(0))
         .unwrap()

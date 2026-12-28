@@ -69,7 +69,7 @@ pub(super) fn running_test(ids: &[i64]) -> (Connection, SplitSnapshot, SplitId) 
 
 /// The person filed this conversation into one more split before it left the Inbox, and that
 /// split tests its hint with it too.
-fn also_filed(conn: &mut Connection, snapshot: &SplitSnapshot, id: i64, split: SplitId) {
+pub(super) fn also_filed(conn: &mut Connection, snapshot: &SplitSnapshot, id: i64, split: SplitId) {
     back_to_inbox(conn, id);
     file(conn, snapshot, id, split, true);
     archive(conn, id);
@@ -228,6 +228,8 @@ fn a_test_rests_while_rail_may_not_ask() {
         "UPDATE split_runtime SET ready=0",
         "UPDATE split_runtime SET dispatch_pause='auth_failed'",
         "UPDATE split_accounts SET consent_version=consent_version+1",
+        "UPDATE split_runtime SET daily_request_limit=1",
+        "UPDATE split_runtime SET provider_retry_after=1700000060",
     ] {
         let (mut conn, _, split) = running_test(&[20]);
         let input = present(&conn, 20);
@@ -435,8 +437,8 @@ fn a_question_that_opens_during_a_test_request_is_asked_next() {
     assert_eq!(mail.lease.purpose, LeasePurpose::Mail);
 }
 
-#[test]
-fn seven_splits_need_two_requests() {
+/// Seven splits test their hints with conversation 20.
+pub(super) fn seven_splits() -> (Connection, SplitSnapshot) {
     let (mut conn, mut snapshot, _) = running_test(&[20]);
     for number in 3..=7 {
         let mut split = definition();
@@ -449,6 +451,12 @@ fn seven_splits_need_two_requests() {
     for split in &snapshot.definitions[1..] {
         also_filed(&mut conn, &snapshot, 20, split.id);
     }
+    (conn, snapshot)
+}
+
+#[test]
+fn seven_splits_need_two_requests() {
+    let (mut conn, _) = seven_splits();
     let first = claim_test(&mut conn, 20, NOW).unwrap();
     assert_eq!(
         (first.request.questions.len(), first.request.hinted.len()),

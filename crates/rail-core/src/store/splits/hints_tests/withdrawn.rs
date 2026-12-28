@@ -3,6 +3,7 @@
 use super::lane::{
     HOUR, answer, archive, claim_test, due, row, running_test, send, three_answers, wait,
 };
+use super::lane_ends::model;
 use super::*;
 use crate::ops::splits::SplitRulesResetRequest;
 
@@ -23,19 +24,23 @@ const CHANGES: [Change; 4] = [
     Change::Reset,
 ];
 
+/// The person puts a new mail of the Inbox into the split, and the test wants the answers of Jev
+/// for it. Returns the way back.
+fn choose(conn: &mut Connection, snapshot: &SplitSnapshot, id: i64, split: SplitId) -> UndoToken {
+    mail(conn, 1, id, NEWS);
+    let filed = file(conn, snapshot, id, split, true);
+    // Jev answers for the other split, so this conversation leaves the queue.
+    let claimed = ask(conn, snapshot, id).unwrap();
+    assert!(reply(conn, &claimed, 0.9, None));
+    wait(conn, id, split);
+    filed.undo_token
+}
+
 /// A test of the first split runs with conversations 20 and 21 of the Inbox. The person put both
 /// into it, and the last value is the way back for 20.
 fn two_choices() -> (Connection, SplitSnapshot, SplitId, UndoToken) {
     let (mut conn, snapshot, split) = running_test(&[]);
-    let filed = [20, 21].map(|id| {
-        mail(&mut conn, 1, id, NEWS);
-        let filed = file(&mut conn, &snapshot, id, split, true);
-        // Jev answers for the other split, so this conversation leaves the queue.
-        let claimed = ask(&mut conn, &snapshot, id).unwrap();
-        assert!(reply(&mut conn, &claimed, 0.9, None));
-        wait(&conn, id, split);
-        filed.undo_token
-    });
+    let filed = [20, 21].map(|id| choose(&mut conn, &snapshot, id, split));
     (conn, snapshot, split, filed[0])
 }
 
@@ -130,6 +135,52 @@ fn a_choice_that_changes_before_the_request_leaves_keeps_it_at_home() {
             "{change:?}"
         );
     }
+}
+
+/// The person takes the choice back while its request runs. The answer that comes then is about a
+/// choice that nobody makes any more.
+#[test]
+fn a_late_answer_does_not_bring_a_choice_back_into_its_test() {
+    let (mut conn, snapshot, split, filed) = two_choices();
+    let claimed = claim_test(&mut conn, 20, NOW).unwrap();
+    send(&mut conn, &claimed, NOW);
+    take_back(&mut conn, &snapshot, split, filed, Change::Undo);
+    steps(&mut conn);
+    let gone = ("failed".to_owned(), None, None, None);
+    assert_eq!(row(&conn, 20, split), gone);
+    let batch = three_answers(&claimed, 0.2, Some(0.7), Some(0.9));
+    assert!(
+        answer(&mut conn, &claimed, &batch),
+        "the request still counts"
+    );
+    assert_eq!(row(&conn, 20, split), gone);
+}
+
+/// Rail judged the test without the choice that the person took back, and the hint is in use. Then
+/// the late answer comes from another model. The hint keeps the model that passed the test.
+#[test]
+fn a_late_answer_does_not_change_the_model_of_a_hint_in_use() {
+    let (mut conn, snapshot, split, filed) = two_choices();
+    for id in 22..=25 {
+        choose(&mut conn, &snapshot, id, split);
+    }
+    for id in 21..=25 {
+        let claimed = claim_test(&mut conn, id, NOW).unwrap();
+        send(&mut conn, &claimed, NOW);
+        let batch = three_answers(&claimed, 0.1, Some(0.9), Some(0.9));
+        assert!(answer(&mut conn, &claimed, &batch));
+    }
+    let late = claim_test(&mut conn, 20, NOW).unwrap();
+    send(&mut conn, &late, NOW);
+    take_back(&mut conn, &snapshot, split, filed, Change::Undo);
+    steps(&mut conn);
+    let result = known(&conn, split).unwrap();
+    assert_eq!((result.0.as_str(), result.3), ("in_use", [5, 5, 0, 0]));
+    let mut batch = three_answers(&late, 0.1, Some(0.9), Some(0.9));
+    batch.model = "jev-1.16.0".to_owned();
+    assert!(answer(&mut conn, &late, &batch));
+    assert_eq!(known(&conn, split).unwrap(), result);
+    assert_eq!(model(&conn, split).as_deref(), Some(MODEL));
 }
 
 /// A request asks two splits about one conversation. The person took one of these choices back, so

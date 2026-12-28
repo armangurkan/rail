@@ -32,6 +32,8 @@ mod judge;
 mod lane;
 #[path = "hints_tests/lane_ends.rs"]
 mod lane_ends;
+#[path = "hints_tests/lane_turns.rs"]
+mod lane_turns;
 #[path = "hints_tests/live.rs"]
 mod live;
 #[path = "hints_tests/plan.rs"]

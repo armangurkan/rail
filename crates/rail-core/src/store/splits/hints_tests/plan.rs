@@ -364,3 +364,21 @@ fn a_changed_question_with_too_few_choices_leaves_no_older_row() {
     assert_eq!(known(&conn, split), begun("few", 4));
     assert!(numbers(&conn, split).is_empty());
 }
+
+/// The person takes one choice back and makes another one. Their number is the old one again, and
+/// now they can start a test.
+#[test]
+fn a_split_that_lost_a_choice_is_looked_at_again() {
+    let (mut conn, snapshot, split) = chosen(4);
+    // One choice about mail of this sender shows no habit, so four of the five can be tested.
+    asked_and_answered(&mut conn, &snapshot, (1, 50, SHOP), [0.1, 0.1]);
+    let filed = file(&mut conn, &snapshot, 50, split, true);
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("few", 5));
+    write(&mut conn, |tx| undo(tx, filed.undo_token, NOW));
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("few", 4));
+    more(&mut conn, &snapshot, 105..=105);
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("testing", 5));
+}

@@ -134,3 +134,70 @@ fn a_test_with_a_waiting_row_is_not_judged() {
     assert_eq!(steps(&mut conn), 1);
     assert_eq!(known(&conn, split).unwrap().0, "in_use");
 }
+
+/// Exactly the limit is unsure too, for the plain question and for each form of the hint.
+#[test]
+fn an_answer_on_the_limit_counts_as_not_in_the_split() {
+    let expected = ("in_use".to_owned(), Some(2), [5, 5, 5, 0]);
+    assert_eq!(judged(&[(true, [0.7, 0.7, IN]); 5], 0), expected);
+    let expected = ("in_use".to_owned(), Some(1), [5, 5, 0, 5]);
+    assert_eq!(judged(&[(true, [0.7, IN, 0.7]); 5], 0), expected);
+}
+
+/// Jev answered these rows of the test. Only the hint was right.
+fn answered(conn: &Connection, rows: &str) {
+    let change = "UPDATE split_hint_tests SET state='answered',plain=0.1,soft=0.9,firm=0.9,tries=1";
+    conn.execute(&format!("{change} WHERE {rows}"), []).unwrap();
+    conn.execute("UPDATE split_hint_uses SET model=?1", [MODEL])
+        .unwrap();
+}
+
+/// Another split of the account and the same split of another account still wait for Jev.
+#[test]
+fn a_finished_test_does_not_wait_for_another_one() {
+    let (mut conn, snapshot, split) = lane::running_test(&[20, 21, 22, 23, 24]);
+    let other = snapshot.definitions[1].id;
+    lane::start_test(&conn, other);
+    allow(&conn, 2);
+    let of_the_other_account = "INSERT INTO split_hint_uses
+            (account_id,split_id,question_hash,state,choices,decided_at)
+        SELECT 2,split_id,question_hash,state,choices,decided_at FROM split_hint_uses
+        WHERE split_id=?1";
+    conn.execute(of_the_other_account, [split.to_string()])
+        .unwrap();
+    for (account, id, split) in [(1, 30, other), (2, 40, split)] {
+        mail(&mut conn, account, id, NEWS);
+        file(&mut conn, &snapshot, id, split, true);
+        lane::archive(&mut conn, id);
+        lane::wait(&conn, id, split);
+    }
+    answered(&conn, "thread_id<30");
+    let before = runtime(&conn).unwrap().view_revision;
+    assert!(write(&mut conn, |tx| step(tx, NOW)));
+    let (state, form, choices, numbers) = known(&conn, split).unwrap();
+    assert_eq!((state.as_str(), form, choices), ("in_use", Some(1), 5));
+    assert_eq!(numbers, [5, 5, 0, 0]);
+    let after = runtime(&conn).unwrap().view_revision;
+    assert!(after > before, "the windows read the result");
+    assert_eq!(known(&conn, other).unwrap().0, "testing");
+    assert_eq!(lane::row(&conn, 30, other).0, "waiting");
+    assert_eq!(lane::row(&conn, 40, split).0, "waiting");
+}
+
+/// The person turns the split off after the last answer came. A hint comes into use only for a
+/// split that is on.
+#[test]
+fn a_finished_test_of_a_split_that_is_off_is_judged_later() {
+    let (mut conn, mut snapshot, split) = lane::running_test(&[20, 21, 22, 23, 24]);
+    answered(&conn, "1");
+    switch_off(&mut conn, &mut snapshot, split);
+    steps(&mut conn);
+    assert_eq!(known(&conn, split).unwrap().0, "testing");
+    for definition in &mut snapshot.definitions {
+        definition.enabled = true;
+    }
+    snapshot.revision = ConfigRevision::from_bytes(b"each split is on");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    steps(&mut conn);
+    assert_eq!(known(&conn, split).unwrap().0, "in_use");
+}
