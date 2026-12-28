@@ -21,13 +21,13 @@ fn uses(conn: &Connection) -> Vec<(i64, String)> {
         .unwrap()
 }
 
-/// A hint in use, and a new mail that it filed: Jev says 0.1 without it and 0.9 with it.
 /// Each hint in use made more errors than the plain question.
 fn take_every_hint_back(conn: &Connection) {
     let sql = "UPDATE split_hint_uses SET state='taken_back' WHERE state='in_use'";
     assert!(conn.execute(sql, []).unwrap() > 0);
 }
 
+/// A hint in use, and a new mail that it filed: Jev says 0.1 without it and 0.9 with it.
 fn filed_with_a_hint() -> (Connection, SplitSnapshot, SplitId, i64) {
     let (mut conn, mut snapshot, split) = hint_in_use();
     keep_only(&mut conn, &mut snapshot, split);
@@ -232,18 +232,20 @@ fn a_reset_touches_one_split_of_one_account() {
 #[test]
 fn a_reset_ends_only_a_result_without_a_hint_in_use() {
     let (mut conn, _, split) = hint_in_use();
-    for (state, has_form, ends) in [
-        ("in_use", true, false),
-        ("few", false, false),
-        ("testing", false, false),
-        ("not_better", false, true),
-        ("taken_back", true, true),
-        ("model_changed", true, true),
+    for (state, has_form, is_tested, ends) in [
+        ("in_use", true, true, false),
+        ("few", false, false, false),
+        ("testing", false, false, false),
+        ("not_better", false, true, true),
+        ("taken_back", true, true, true),
+        ("model_changed", true, true, true),
     ] {
         conn.execute("DELETE FROM split_hint_uses", []).unwrap();
         put_in_use(&conn, split, HintForm::Soft);
-        let sql = "UPDATE split_hint_uses SET state=?1,form=iif(?2,form,NULL)";
-        assert_eq!(conn.execute(sql, params![state, has_form]).unwrap(), 1);
+        let sql = "UPDATE split_hint_uses SET state=?1,form=iif(?2,form,NULL),
+                       model=iif(?3,model,NULL),tested_at=iif(?3,tested_at,NULL)";
+        let row = params![state, has_form, is_tested];
+        assert_eq!(conn.execute(sql, row).unwrap(), 1);
         let before = view_revision(&conn);
         assert_eq!(
             write(&mut conn, |tx| grants::reset(tx, 1, split)),
