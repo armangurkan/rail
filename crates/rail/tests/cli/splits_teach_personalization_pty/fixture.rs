@@ -92,6 +92,15 @@ impl Profile {
         Self::with_config(&text, "Conversation:")
     }
 
+    /// `learning` with another number of requests to Jev in a day.
+    pub fn limited(requests: u32) -> Self {
+        let text = CONFIG.replace("teach_similar=false\n", "").replace(
+            "daily_request_limit=100",
+            &format!("daily_request_limit={requests}"),
+        );
+        Self::with_config(&text, "Conversation:")
+    }
+
     /// Give Rail a key and the address of a Jev that the test runs on this computer. The program
     /// must first prove that it uses such an address: a release build would ask the real Jev.
     pub async fn connect_jev(&mut self, binary: &Path, address: String) {
@@ -161,6 +170,18 @@ impl Profile {
         self.arrive_with_read_state(account, subject, body, sender, false)
     }
 
+    /// `arrive` with the time of the clock, so this mail is newer than what happened before.
+    pub fn arrive_now(
+        &mut self,
+        account: usize,
+        subject: &str,
+        body: &str,
+        sender: &str,
+    ) -> String {
+        let at = rail_core::auth::unix_now();
+        self.arrive_at(at, account, subject, body, sender, false)
+    }
+
     pub fn arrive_with_read_state(
         &mut self,
         account: usize,
@@ -169,8 +190,20 @@ impl Profile {
         sender: &str,
         is_read: bool,
     ) -> String {
+        let at = self.base + self.next + 1;
+        self.arrive_at(at, account, subject, body, sender, is_read)
+    }
+
+    fn arrive_at(
+        &mut self,
+        at: i64,
+        account: usize,
+        subject: &str,
+        body: &str,
+        sender: &str,
+        is_read: bool,
+    ) -> String {
         self.next += 1;
-        let at = self.base + self.next;
         let thread = format!("case-{:03}", self.next);
         let message = format!("message-{:03}", self.next);
         let envelope = Envelope {

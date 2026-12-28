@@ -18,7 +18,7 @@ use super::{
 use crate::daemon::relay::Relay;
 
 const TWO_FOLLOW: &str = "2 similar conversations in the Inbox follow this choice.";
-const EVALUATE: &str = "/v1/systemone";
+pub(super) const EVALUATE: &str = "/v1/systemone";
 
 fn outage(number: usize) -> String {
     format!("Checkout outage INC-60{number:02}")
@@ -36,7 +36,12 @@ async fn open(profile: &Profile, binary: &Path) -> Terminal {
 
 /// What the Teach me window says, without its frame and its line breaks.
 fn page(frame: &str) -> String {
-    let title: Vec<char> = "┌ Teach me ".chars().collect();
+    window(frame, "Teach me")
+}
+
+/// What the window with this `title` says, without its frame and its line breaks.
+pub(super) fn window(frame: &str, title: &str) -> String {
+    let title: Vec<char> = format!("┌ {title} ").chars().collect();
     let lines: Vec<Vec<char>> = frame.lines().map(|line| line.chars().collect()).collect();
     let corner = lines.iter().enumerate().find_map(|(row, line)| {
         let left = line.windows(title.len()).position(|part| part == title)?;
@@ -64,7 +69,7 @@ async fn reads(tui: &mut Terminal, sentence: &str) {
         .await;
 }
 
-async fn status_line(tui: &mut Terminal, text: &str) {
+pub(super) async fn status_line(tui: &mut Terminal, text: &str) {
     tui.wait(text, |frame| frame.contains(text)).await;
 }
 
@@ -117,7 +122,7 @@ async fn finish(mut tui: Terminal, daemon: Daemon) {
 }
 
 /// Run the command of the palette whose row reads `row`, after typing `name`.
-async fn command(tui: &mut Terminal, name: &str, row: &str) {
+pub(super) async fn command(tui: &mut Terminal, name: &str, row: &str) {
     tui.keys(b":");
     tui.wait("the palette is open", |frame| {
         frame.contains("Command palette")
@@ -140,7 +145,12 @@ async fn answer(tui: &mut Terminal, key: &[u8], offer: &str, sentence: &str) {
 }
 
 /// Save a choice for one conversation, as `i` and `e` do.
-async fn choose(profile: &Profile, client: &DaemonClient, remote: &str, decision: RuleDecision) {
+pub(super) async fn choose(
+    profile: &Profile,
+    client: &DaemonClient,
+    remote: &str,
+    decision: RuleDecision,
+) {
     let (_, split_id, now) = filing_view(profile, client, remote).await;
     client
         .call::<op::SplitTeachApply>(&SplitTeachApplyRequest {
@@ -347,6 +357,14 @@ async fn split_teach_similar_off_and_on() {
 
 /// A Jev that says no to each question.
 async fn jev() -> MockServer {
+    answering(|question| Some(refusal(question))).await
+}
+
+/// A Jev that answers a question as `reply` does. A request with a question that gets no answer
+/// fails, as in an outage.
+pub(super) async fn answering(
+    reply: impl Fn(&Value) -> Option<Value> + Send + Sync + 'static,
+) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(path("/v1/models"))
         .respond_with(
@@ -355,14 +373,17 @@ async fn jev() -> MockServer {
         .mount(&server)
         .await;
     Mock::given(path(EVALUATE))
-        .respond_with(|request: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let asked: Value = request.body_json().unwrap();
-            let answers: serde_json::Map<_, _> = asked["questions"]
+            let answers: Option<serde_json::Map<_, _>> = asked["questions"]
                 .as_object()
                 .unwrap()
                 .iter()
-                .map(|(id, question)| (id.clone(), refusal(question)))
+                .map(|(id, question)| Some((id.clone(), reply(question)?)))
                 .collect();
+            let Some(answers) = answers else {
+                return ResponseTemplate::new(503);
+            };
             ResponseTemplate::new(200).set_body_json(json!({"model":"jev-1.14.0",
                 "answers":answers, "usage":{"input_tokens":40,"output_tokens":4}}))
         })
@@ -372,7 +393,7 @@ async fn jev() -> MockServer {
 }
 
 /// No to a split. The facts about the mail are unknown.
-fn refusal(question: &Value) -> Value {
+pub(super) fn refusal(question: &Value) -> Value {
     let Some(facts) = question["criteria"].as_object() else {
         return json!({"type":"noul","noul":0.05});
     };
@@ -391,7 +412,7 @@ async fn questions(jev: &MockServer) -> usize {
         .count()
 }
 
-async fn filing(
+pub(super) async fn filing(
     profile: &Profile,
     daemon: &Daemon,
     remote: &str,
@@ -402,7 +423,7 @@ async fn filing(
 }
 
 /// Wait until Jev has said no to all of `remotes`.
-async fn refused(profile: &Profile, daemon: &Daemon, remotes: &[String]) {
+pub(super) async fn refused(profile: &Profile, daemon: &Daemon, remotes: &[String]) {
     let no = (ResolutionKind::Excluded, ResolutionSource::Model);
     let done = async {
         for remote in remotes {

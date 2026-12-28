@@ -19,6 +19,8 @@ mod bulk;
 mod choices;
 #[path = "splits_teach_personalization_pty/fixture.rs"]
 mod fixture;
+#[path = "splits_teach_personalization_pty/hints.rs"]
+mod hints;
 #[path = "splits_teach_personalization_pty/reward.rs"]
 mod reward;
 use fixture::{
