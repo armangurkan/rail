@@ -70,6 +70,32 @@ fn a_larger_number_or_word_moves_no_column() {
 }
 
 #[test]
+fn a_control_character_in_an_address_is_drawn_as_its_name() {
+    let rows = vec![row(1, SplitHintState::Planned)];
+    let accounts = vec![account("work\u{202e}@example.test", true, rows)];
+    let text = at_90x24(&page(answer(accounts)));
+    assert!(!text.contains('\u{202e}'), "{text}");
+    let line = "work\\u{202e}@example.test   Hints for Jev: on";
+    assert!(text.contains(line), "{text}");
+}
+
+#[test]
+fn up_goes_back_in_the_text_of_the_question() {
+    let mut ui = consent_page();
+    let small = |ui: &SplitUi| drawn(ui, 40, 12, Icons::Ascii);
+    let mut shown = vec![small(&ui)];
+    for _ in 0..3 {
+        press(&mut ui, KeyCode::Down);
+        shown.push(small(&ui));
+    }
+    assert_ne!(shown[0], shown[3], "the text is longer than the window");
+    while let Some(text) = shown.pop() {
+        assert_eq!(small(&ui), text);
+        press(&mut ui, KeyCode::Up);
+    }
+}
+
+#[test]
 fn the_details_stay_on_the_screen_with_their_row() {
     for (width, height) in [(90, 24), (150, 40), (60, 18)] {
         let mut ui = many_splits();

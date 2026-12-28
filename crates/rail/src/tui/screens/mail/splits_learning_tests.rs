@@ -295,7 +295,11 @@ fn the_selected_split_stays_selected_in_a_new_answer() {
     assert!(selected(&ui).starts_with("Needs reply"), "the same split");
     next(&mut ui, &|answer| answer.accounts.reverse(), 3);
     assert!(selected(&ui).starts_with("Needs reply"), "the same account");
-    next(&mut ui, &|answer| _ = answer.accounts[0].splits.pop(), 4);
+    let without_it = |answer: &mut SplitLearningResponse| {
+        answer.accounts[0].splits.pop();
+        answer.accounts.reverse();
+    };
+    next(&mut ui, &without_it, 4);
     assert!(
         selected(&ui).starts_with("Billing"),
         "its account comes next"
@@ -471,6 +475,11 @@ fn a_step_ends_when_a_new_answer_settles_its_question() {
     assert!(stopped.contains("CHOICES"), "{stopped}");
     let allowed = settled(2, &|answer| answer.accounts[1].hints_allowed = true);
     assert!(allowed.contains("CHOICES"), "{allowed}");
+    let other_way = settled(2, &|answer| {
+        answer.accounts[0].hints_allowed = false;
+        answer.accounts[1].hints_allowed = true;
+    });
+    assert!(other_way.contains("CHOICES"), "{other_way}");
     let switched_off = settled(2, &|answer| answer.teaches_similar = false);
     assert!(switched_off.contains("CHOICES"), "{switched_off}");
     let gone = settled(0, &|answer| _ = answer.accounts.remove(0));
@@ -593,6 +602,32 @@ fn a_saved_change_is_named_and_read_again() {
         Some("Rail plans a new test of the hint.")
     );
     assert_eq!(reset(false), None, "nothing was there to forget");
+}
+
+#[test]
+fn only_y_answers_the_question_before_a_stop() {
+    let mut ui = page(two_accounts());
+    assert!(sends_nothing(&press(&mut ui, 'h')));
+    let question = screen(&ui);
+    assert!(question.contains("Stop hints for Jev"), "{question}");
+    for letter in ['h', 'n', 'r', 's', 't', 'x'] {
+        assert!(sends_nothing(&press(&mut ui, letter)), "{letter}");
+        assert_eq!(screen(&ui), question, "{letter}");
+    }
+}
+
+#[test]
+fn the_page_opens_again_without_its_old_rows() {
+    let mut ui = page(two_accounts());
+    ui.key(key(KeyCode::Down));
+    let read = ui.open_learning().effect.expect("the page reads");
+    let text = screen(&ui);
+    assert!(
+        text.contains(LOADING) && !text.contains("Billing"),
+        "{text}"
+    );
+    reply(&mut ui, &read, SplitReply::Learning(two_accounts()));
+    assert!(selected(&ui).starts_with("Billing"), "the first row");
 }
 
 #[test]

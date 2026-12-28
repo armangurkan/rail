@@ -162,6 +162,56 @@ fn a_split_with_a_doubt_stands_first_and_is_selected() {
     );
 }
 
+/// The window opens at the first split that Rail decided.
+#[test]
+fn a_hint_without_a_doubt_does_not_move_the_selection() {
+    let mut rules = teaching_rules();
+    rules.resolutions.remove(&id(1));
+    let mut ui = SplitUi::new(listing(), FieldKeys::Readline);
+    ui.open_teach(thread(1), rules, None);
+    ui.set_teach_epoch(test_teach_epoch());
+    assert_eq!(selected(&ui), "> Pending   Needs reply");
+    ui.set_hints([(id(2), seen(HintArm::Hint))].into(), true);
+    assert_eq!(selected(&ui), "> Pending   Needs reply");
+}
+
+#[test]
+fn a_split_that_is_off_has_no_row() {
+    let mut list = listing();
+    list.definitions.push(SplitDefinition {
+        enabled: false,
+        ..definition(3, "Updates")
+    });
+    let mut ui = SplitUi::new(list, FieldKeys::Readline);
+    ui.open_teach(thread(1), teaching_rules(), None);
+    ui.set_teach_epoch(test_teach_epoch());
+    ui.set_hints([(id(3), doubt(true))].into(), true);
+    assert_eq!(
+        order(&ui),
+        ["> Included  Billing", "  Pending   Needs reply"]
+    );
+}
+
+/// The window opened while each split was off, so it has no selection.
+#[test]
+fn without_a_selection_up_starts_at_the_end_and_down_at_the_start() {
+    for (code, row) in [
+        (KeyCode::Up, "> Pending   Needs reply"),
+        (KeyCode::Down, "> Included  Billing"),
+    ] {
+        let mut off = listing();
+        for split in &mut off.definitions {
+            split.enabled = false;
+        }
+        let mut ui = SplitUi::new(off, FieldKeys::Readline);
+        ui.open_teach(thread(1), teaching_rules(), None);
+        ui.set_teach_epoch(test_teach_epoch());
+        ui.refresh(listing());
+        ui.key(key(code));
+        assert_eq!(selected(&ui), row, "{code:?}");
+    }
+}
+
 #[test]
 fn up_and_down_follow_the_shown_order() {
     let mut ui = doubted(None);
@@ -362,14 +412,21 @@ fn a_check_says_what_rail_looks_for() {
 /// The lesson that filed the mail can be gone. Then Jev decides, with the plain answer.
 #[test]
 fn a_check_without_its_lesson_says_which_answer_counts() {
-    assert_eq!(
-        details(by_jev(ResolutionKind::Uncertain), seen(HintArm::Check)),
-        format!(
-            "Jev is uncertain about this split. Criterion: Invoices and receipts {JEV_DECIDES} \
-             {CHECKED} {} {BOTH} {PLAIN_COUNTS}",
-            hint_words(HintForm::Soft, true)
-        )
-    );
+    for in_use in [false, true] {
+        let check = HintSeen {
+            in_use,
+            ..seen(HintArm::Check)
+        };
+        assert_eq!(
+            details(by_jev(ResolutionKind::Uncertain), check),
+            format!(
+                "Jev is uncertain about this split. Criterion: Invoices and receipts \
+                 {JEV_DECIDES} {CHECKED} {} {BOTH} {PLAIN_COUNTS}",
+                hint_words(HintForm::Soft, true)
+            ),
+            "the hint is in use: {in_use}"
+        );
+    }
 }
 
 /// The question of the split stands above the words of the hint: it counts for the answer. The
@@ -525,6 +582,11 @@ fn n_names_how_many_others_wait() {
             true,
             "n Next: 3 more wait for your answer",
         ),
+        (
+            waiting(4, &[5, 6]),
+            false,
+            "n Next: 4 more wait for your answer",
+        ),
         // The list is older than the doubt in the window.
         (
             waiting(1, &[5]),
@@ -579,6 +641,32 @@ fn n_waits_for_a_save_and_not_for_a_read() {
     assert!(saved.effect.is_some(), "the choice is on its way");
     assert!(!words(&ui).contains("n Next"), "{}", words(&ui));
     assert!(ui.key(key(KeyCode::Char('n'))).teach.is_none());
+}
+
+#[test]
+fn no_next_mail_is_offered_during_a_question_or_a_save() {
+    let mut ui = beside(waiting(2, &[1, 5]), true);
+    assert!(ui.next_waiting().is_some());
+    let sent = ui.key(key(KeyCode::Char('i'))).effect.expect("a choice");
+    assert!(matches!(sent.command, SplitCommand::TeachApply(_)));
+    assert!(ui.next_waiting().is_none(), "the choice is on its way");
+
+    let mut ui = beside(waiting(2, &[1, 5]), true);
+    let offer = SplitTeachProposal {
+        action: SplitTeachAction::Include,
+        source: SplitTeachProposalSource::Learned,
+        token: ConfigRevision::from_bytes(b"the input and the split"),
+        model_version: 7,
+    };
+    let epoch = test_teach_epoch();
+    ui.set_teach_authority(epoch, BTreeMap::new(), [(id(3), offer)].into());
+    ui.key(key(KeyCode::Char('t')));
+    let question = words(&ui);
+    assert!(question.contains("Enter Accept Include"), "{question}");
+    assert!(ui.next_waiting().is_none(), "a question is open");
+    let sent = ui.key(key(KeyCode::Enter)).effect.expect("an answer");
+    assert!(matches!(sent.command, SplitCommand::TeachFeedback(_)));
+    assert!(ui.next_waiting().is_none(), "the answer is on its way");
 }
 
 #[test]

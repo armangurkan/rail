@@ -358,6 +358,10 @@ fn a_hint_in_use_names_its_test_its_new_mail_and_its_words() {
             "New mail: you corrected 0 of 1 answer with the hint and 0 of 0 without it.",
         ),
         (
+            live(0, 1, answers(0, 3)),
+            "New mail: you corrected 0 of 0 answers with the hint and 1 of 3 without it.",
+        ),
+        (
             live(3, 1, None),
             "New mail: you corrected 3 answers with the hint and 1 without it, of at least 1,000 \
              answers.",

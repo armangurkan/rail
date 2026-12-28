@@ -527,8 +527,22 @@ async fn taught(
     page
 }
 
-/// Press `t` and answer what Teach me reads. The first conversation is selected in the list.
-async fn teach_the_waiting_mail(focus: Focus) -> (CaptureFixture, String) {
+/// Jev is certain against a lesson that would file this mail.
+fn doubt() -> HintSeen {
+    HintSeen {
+        included: true,
+        form: HintForm::Soft,
+        arm: HintArm::Check,
+        with: Some(JevSays::Out),
+        without: JevSays::Out,
+        in_use: true,
+        doubts_lesson: Some(true),
+    }
+}
+
+/// Press `t` and answer what Teach me reads, with a doubt about these splits. The first
+/// conversation is selected in the list.
+async fn teach_the_waiting_mail(focus: Focus, doubts: &[usize]) -> (CaptureFixture, String) {
     let mut f = CaptureFixture::new();
     f.screen.focus = focus;
     let list = waiting(&f, &[1, 0]);
@@ -536,30 +550,38 @@ async fn teach_the_waiting_mail(focus: Focus) -> (CaptureFixture, String) {
     drop(answer(&mut f, rows(0, 3)));
 
     let sent = press(&mut f, KeyCode::Char('t'));
+    assert!(f.screen.split.manager.is_none(), "the page is closed");
     let opening = drawn(&f);
     assert!(
         opening.contains("Teach me") && opening.contains("Waiting 1"),
         "{opening}"
     );
-    let rules = selected_rules(&f.targets[1]);
-    let page = taught(&mut f, sent, 1, rules).await;
+    let SplitReply::TeachRead(mut read) = selected_rules(&f.targets[1]) else {
+        unreachable!()
+    };
+    let doubts = doubts.iter().map(|split| listing().definitions[*split].id);
+    read.hints = doubts.map(|split| (split, doubt())).collect();
+    let page = taught(&mut f, sent, 1, SplitReply::TeachRead(read)).await;
     (f, page)
 }
 
 #[tokio::test]
 async fn t_opens_teach_me_for_mail_that_is_not_selected() {
-    let (_, page) = teach_the_waiting_mail(Focus::List).await;
-    assert!(page.contains("Waiting 1"), "{page}");
-    assert!(
-        page.contains("> Pending   Split 2"),
-        "the split of the doubt\n{page}"
-    );
+    // Another split can have a doubt too. The list names the split of the mail that waits.
+    for doubts in [&[][..], &[0, 1]] {
+        let (_, page) = teach_the_waiting_mail(Focus::List, doubts).await;
+        assert!(page.contains("Waiting 1"), "{page}");
+        assert!(
+            page.contains("> Pending   Split 2"),
+            "the split of the doubt\n{page}"
+        );
+    }
 }
 
 /// The palette opens the page from the sidebar too. Teach me needs the list.
 #[tokio::test]
 async fn t_from_the_sidebar_opens_teach_me_too() {
-    let (f, page) = teach_the_waiting_mail(Focus::Sidebar).await;
+    let (f, page) = teach_the_waiting_mail(Focus::Sidebar, &[]).await;
     assert!(f.screen.focus == Focus::List);
     assert!(
         page.contains("Waiting 1") && page.contains("i Include once   e Exclude once"),
@@ -570,7 +592,7 @@ async fn t_from_the_sidebar_opens_teach_me_too() {
 #[tokio::test]
 async fn n_opens_the_next_waiting_conversation_and_then_none() {
     const NEXT: &str = "n Next: 1 more waits for your answer";
-    let (mut f, page) = teach_the_waiting_mail(Focus::List).await;
+    let (mut f, page) = teach_the_waiting_mail(Focus::List, &[]).await;
     assert!(page.contains(NEXT), "{page}");
 
     let sent = press(&mut f, KeyCode::Char('n'));
@@ -599,15 +621,6 @@ async fn n_opens_the_next_waiting_conversation_and_then_none() {
 /// The person opens Teach me for mail in the Inbox, and names no split.
 #[tokio::test]
 async fn teach_me_opens_at_the_split_with_a_doubt() {
-    let doubt = HintSeen {
-        included: true,
-        form: HintForm::Soft,
-        arm: HintArm::Check,
-        with: Some(JevSays::Out),
-        without: JevSays::Out,
-        in_use: true,
-        doubts_lesson: Some(true),
-    };
     for (doubted, selected) in [
         (None, "> Pending   Split 1"),
         (Some(1), "> Excluded  Split 2"),
@@ -618,7 +631,7 @@ async fn teach_me_opens_at_the_split_with_a_doubt() {
             unreachable!()
         };
         if let Some(split) = doubted.map(|split: usize| listing().definitions[split].id) {
-            answer.hints.insert(split, doubt);
+            answer.hints.insert(split, doubt());
             let decided = answer.rules.resolutions.get_mut(&split).unwrap();
             decided.kind = ResolutionKind::Excluded;
             decided.source = ResolutionSource::Model;

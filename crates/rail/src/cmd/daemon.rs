@@ -291,6 +291,21 @@ mod tests {
     }
 
     #[test]
+    fn status_escapes_the_device_of_the_last_training() {
+        let mut info = older_info();
+        info.last_split_training = Some(rail_core::ops::daemon::SplitTrainingStatus {
+            backend: "metal".into(),
+            device_name: Some("Apple\u{1b}[31m M5".into()),
+            fallback_reason: None,
+            signed_examples: 1,
+        });
+        let text = describe(&info);
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let device = "Metal on Apple\\u{1b}[31m M5 (1 signed example).";
+        assert!(text.contains(device), "{text}");
+    }
+
+    #[test]
     fn status_says_nothing_about_hints_when_no_account_gets_one() {
         let text = describe(&older_info());
         assert_eq!(text.lines().count(), 2, "{text}");

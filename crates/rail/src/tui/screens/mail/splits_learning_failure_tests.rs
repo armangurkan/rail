@@ -51,6 +51,12 @@ fn newer() -> SplitReply {
     SplitReply::Learning(newer)
 }
 
+fn home_is_allowed() -> SplitReply {
+    SplitReply::HintConsent(SplitHintConsentResponse {
+        accounts: vec![WORK.into(), HOME.into()],
+    })
+}
+
 #[test]
 fn a_failed_read_keeps_the_rows_and_r_reads_again() {
     for way in WAYS {
@@ -70,6 +76,10 @@ fn a_failed_read_keeps_the_rows_and_r_reads_again() {
 
         let again = press(&mut ui, 'r').effect;
         assert!(is_read(again.as_ref()), "{way:?}");
+        assert!(
+            !screen(&ui).contains("r Read again"),
+            "{way:?}: it runs already"
+        );
         assert!(sends_nothing(&press(&mut ui, 'r')), "{way:?}: one read");
         reply(&mut ui, &again.unwrap(), newer());
         let text = screen(&ui);
@@ -111,6 +121,40 @@ fn the_next_list_reads_again_after_a_failed_read() {
         fail(&mut ui, &read, way);
         ui.refresh(list(2));
         assert!(is_read(ui.renew_learning().as_ref()), "{way:?}: old rows");
+    }
+}
+
+/// The daemon has the approval, and the window shows rows from before it.
+#[test]
+fn a_list_of_the_same_view_reads_again_when_the_read_after_a_change_failed() {
+    for way in WAYS {
+        let mut ui = page(two_accounts());
+        let yes = allow_home(&mut ui);
+        let read = reply(&mut ui, &yes, home_is_allowed()).effect;
+        fail(&mut ui, &read.expect("the rows are read again"), way);
+        ui.refresh(list(1));
+        assert!(is_read(ui.renew_learning().as_ref()), "{way:?}");
+    }
+}
+
+#[test]
+fn a_late_failure_of_a_read_does_not_end_the_change_after_it() {
+    for way in [Way::Code, Way::NoCode] {
+        let mut ui = page(two_accounts());
+        ui.refresh(list(2));
+        let read = ui.renew_learning().expect("a newer list");
+        let yes = allow_home(&mut ui);
+        assert!(sends_nothing(&fail(&mut ui, &read, way)), "{way:?}");
+        let text = screen(&ui);
+        assert!(text.contains("Saving..."), "{way:?}\n{text}");
+
+        let outcome = reply(&mut ui, &yes, home_is_allowed());
+        assert!(
+            is_read(outcome.effect.as_ref()),
+            "{way:?}: the answer counts"
+        );
+        let text = screen(&ui);
+        assert!(!text.contains(YES_FAILED), "{way:?}\n{text}");
     }
 }
 
@@ -201,6 +245,12 @@ fn rows_that_show_the_change_end_the_line_about_it() {
     });
     shows(new_test, TEST_FAILED, &|answer| {
         answer.accounts[0].splits[1].hint = SplitHintState::Planned;
+    });
+    // The result of another split says nothing about this one.
+    shows(new_test, TEST_FAILED, &|answer| {
+        let splits = &mut answer.accounts[0].splits;
+        splits[0].hint = SplitHintState::NotBetter { test: tested() };
+        splits[1].hint = SplitHintState::Planned;
     });
     shows(stop_work, STOP_FAILED, &|answer| {
         answer.accounts.remove(0);
