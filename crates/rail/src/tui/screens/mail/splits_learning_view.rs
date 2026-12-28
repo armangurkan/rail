@@ -6,12 +6,24 @@ use std::cell::Cell;
 use rail_core::ops::splits::{
     HintLive, HintTest, SplitHintState, SplitLearningAccount, SplitLearningRow, SplitTrainingReport,
 };
+use rail_core::splits::{
+    HINT_COUNTED, HINT_MIN_PAIRS, HINT_MORE_CHOICES, HINT_PLAIN_ONE_IN, HINT_TEST_CHOICES,
+};
 use ratatui::style::{Modifier, Style};
 
 use super::super::learning_page::{Change, Step, TableRow};
 use super::teach::{draw_sections, section_heights};
 use super::*;
 use crate::cmd::daemon::{training_device, training_fallback};
+
+// The sentences of this page name these numbers. A change of one of them needs new words here.
+const _: () = assert!(
+    HINT_MIN_PAIRS == 5
+        && HINT_MORE_CHOICES == 10
+        && HINT_TEST_CHOICES == 20
+        && HINT_PLAIN_ONE_IN == 5
+        && HINT_COUNTED == 1_000
+);
 
 /// The width from which the table shows the errors of the test.
 const NUMBERS_FROM: usize = 62;

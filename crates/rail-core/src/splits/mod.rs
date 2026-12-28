@@ -12,7 +12,10 @@ mod resolve;
 pub mod service;
 pub mod setup;
 
-pub use hints::{HintArm, HintAsk, HintForm, LeasePurpose, habit};
+pub use hints::{
+    HINT_COUNTED, HINT_MIN_PAIRS, HINT_MORE_CHOICES, HINT_PLAIN_ONE_IN, HINT_TEST_CHOICES, HintArm,
+    HintAsk, HintForm, LeasePurpose, habit,
+};
 pub(crate) use hints::{question_id, with_habit};
 pub use input::{canonical_input, definition_hash, question_hash};
 pub use mail_evidence::MailEvidence;

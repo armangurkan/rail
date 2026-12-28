@@ -13,14 +13,9 @@ use super::super::types::{SplitStoreError, StoreResult};
 use super::super::view;
 use super::{HintInUse, allowed, doubts, evidence, in_use, installed};
 use crate::splits::{
-    HintArm, HintAsk, HintForm, InputHash, LeaseToken, RuleDecision, SplitId, SplitResolution,
-    ThreadRef, ValidatedBatch,
+    HINT_PLAIN_ONE_IN, HintArm, HintAsk, HintForm, InputHash, LeaseToken, RuleDecision, SplitId,
+    SplitResolution, ThreadRef, ValidatedBatch,
 };
-
-/// One conversation in five gets the plain question only, so that Rail can compare both parts.
-/// After many answers Rail takes this share for granted (`uses::asked`). The answers that are in
-/// the store keep the older share after a change here, so the comparison must then start again.
-pub(super) const PLAIN_ONE_IN: u32 = 5;
 
 /// Splits into which a lesson or a trained vote filed conversation `?1`, and in which a hint is in
 /// use since before a message that somebody sent to the person. Jev was not asked yet about the
@@ -138,7 +133,7 @@ fn is_unasked_check(conn: &Connection, thread_id: i64, split: &str) -> StoreResu
 pub(in crate::store::splits) fn plain_part(thread_id: i64, split: &str) -> bool {
     let digest: [u8; 32] = Sha256::digest(format!("{thread_id}:{split}")).into();
     let [first, second, third, fourth, ..] = digest;
-    u32::from_be_bytes([first, second, third, fourth]).is_multiple_of(PLAIN_ONE_IN)
+    u32::from_be_bytes([first, second, third, fourth]).is_multiple_of(HINT_PLAIN_ONE_IN)
 }
 
 /// Splits into which a lesson or a trained vote filed this conversation, and about which Rail still

@@ -8,6 +8,25 @@ use serde::{Deserialize, Serialize};
 use super::model::redacted_debug;
 use super::{Question, RuleDecision, SplitId};
 
+// Rail works with the next five numbers, and its windows name them to the person.
+
+/// The most conversations of one test. Jev gets each of them again.
+pub const HINT_TEST_CHOICES: usize = 20;
+
+/// With fewer answers to compare, one of them decides too much.
+pub const HINT_MIN_PAIRS: u8 = 5;
+
+/// The choices that a split needs for a new test after the plain question was as good.
+pub const HINT_MORE_CHOICES: i64 = 10;
+
+/// One conversation in five gets the plain question only, so that Rail can compare both parts.
+/// After many answers Rail takes this share for granted. The answers that are in the store keep
+/// the older share after a change here, so the comparison must then start again.
+pub const HINT_PLAIN_ONE_IN: u32 = 5;
+
+/// Up to this number Rail counts the answers of a hint. One look reads no more of them.
+pub const HINT_COUNTED: i64 = 1_000;
+
 /// Which words tell Jev about the habit. The number is stored: new words get a new number.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

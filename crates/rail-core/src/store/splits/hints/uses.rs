@@ -3,14 +3,10 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::answers::PLAIN_ONE_IN;
 use super::evidence::{OWN, stands};
 use crate::ops::splits::{HintAnswers, HintLive};
-use crate::splits::{HintForm, INCLUDED_ABOVE};
+use crate::splits::{HINT_COUNTED, HINT_MIN_PAIRS, HINT_PLAIN_ONE_IN, HintForm, INCLUDED_ABOVE};
 use crate::store::splits::types::StoreResult;
-
-/// With fewer answers to compare, one of them decides too much.
-pub(super) const MIN_PAIRS: u8 = 5;
 
 /// Rail takes no hint back for fewer corrections of its answers.
 const MIN_CORRECTED: i64 = 3;
@@ -101,7 +97,7 @@ pub(super) fn judge(tx: &Transaction<'_>, test: &HintUse, now: i64) -> StoreResu
     } else {
         (HintForm::Soft, errors.soft)
     };
-    let (state, form) = if errors.pairs < i64::from(MIN_PAIRS) {
+    let (state, form) = if errors.pairs < i64::from(HINT_MIN_PAIRS) {
         ("few", None)
     } else if wrong < errors.plain {
         ("in_use", Some(form.number()))
@@ -140,9 +136,6 @@ pub(super) fn own_choices(conn: &Connection, account: i64, split: &str) -> Store
         .prepare_cached(&sql)?
         .query_row(params![account, split], |row| row.get(0))?)
 }
-
-/// Up to this number Rail counts the answers of a hint. One look reads no more of them.
-const COUNTED: i64 = 1_000;
 
 /// The answers with the hint and without it.
 struct Arms {
@@ -192,18 +185,18 @@ fn corrected(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms>
 /// further: their exact number would cost a longer read with each new answer.
 fn counted(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Option<Arms>> {
     let counted = conn.prepare_cached(ASKED)?.query_row(
-        params![hint.account, hint.split, since, COUNTED],
+        params![hint.account, hint.split, since, HINT_COUNTED],
         Arms::read,
     )?;
-    Ok((counted.hinted + counted.plain < COUNTED).then_some(counted))
+    Ok((counted.hinted + counted.plain < HINT_COUNTED).then_some(counted))
 }
 
 /// Their numbers, or after many answers the share that Rail chose. The share among some of them
 /// goes up and down by chance: Rail would take back a good hint for that.
 fn asked(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<Arms> {
-    let plain = COUNTED / i64::from(PLAIN_ONE_IN);
+    let plain = HINT_COUNTED / i64::from(HINT_PLAIN_ONE_IN);
     Ok(counted(conn, hint, since)?.unwrap_or(Arms {
-        hinted: COUNTED - plain,
+        hinted: HINT_COUNTED - plain,
         plain,
     }))
 }
@@ -239,7 +232,7 @@ fn is_worse(conn: &Connection, hint: &HintUse, since: i64) -> StoreResult<bool> 
         return Ok(false);
     }
     let asked = asked(conn, hint, since)?;
-    Ok(asked.plain >= i64::from(MIN_PAIRS)
+    Ok(asked.plain >= i64::from(HINT_MIN_PAIRS)
         && corrected.hinted * asked.plain > (corrected.plain + 1) * asked.hinted)
 }
 

@@ -6,14 +6,9 @@ use rusqlite::{Connection, Transaction, params};
 
 use super::allowed;
 use super::evidence::{MARKED, OWN, direction_number, tallies};
-use super::uses::{MIN_PAIRS, own_choices};
+use super::uses::own_choices;
+use crate::splits::{HINT_MIN_PAIRS, HINT_MORE_CHOICES, HINT_TEST_CHOICES};
 use crate::store::splits::types::StoreResult;
-
-/// The most conversations of one test. Jev gets each of them again.
-const TEST_CHOICES: usize = 20;
-
-/// The choices that a split needs for a new test after the plain question was as good.
-const MORE_CHOICES: i64 = 10;
 
 /// Rail starts a test of the same question by itself at most once in this time, because each test
 /// sends its conversations again.
@@ -45,7 +40,7 @@ impl Known {
         !self.rests(now)
             && match self.state.as_str() {
                 "few" => self.choices != split.choices,
-                "not_better" => split.choices >= self.choices + MORE_CHOICES,
+                "not_better" => split.choices >= self.choices + HINT_MORE_CHOICES,
                 "model_changed" => true,
                 _ => false,
             }
@@ -114,7 +109,7 @@ struct Tested {
 /// with the rows of its test: they would count in the new one, or hold it back.
 pub(super) fn plan(tx: &Transaction<'_>, split: &Unplanned, now: i64) -> StoreResult<()> {
     let mut tests = in_turn(candidates(tx, split)?);
-    let state = if tests.len() < usize::from(MIN_PAIRS) {
+    let state = if tests.len() < usize::from(HINT_MIN_PAIRS) {
         tests.clear();
         "few"
     } else {
@@ -199,6 +194,6 @@ fn in_turn(tests: Vec<Tested>) -> Vec<Tested> {
         })
         .collect();
     turns.sort_by_key(|(turn, _)| *turn);
-    turns.truncate(TEST_CHOICES);
+    turns.truncate(HINT_TEST_CHOICES);
     turns.into_iter().map(|(_, test)| test).collect()
 }
