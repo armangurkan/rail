@@ -46,6 +46,37 @@ struct Look<'a> {
     clock: &'a Clock,
 }
 
+const FEW: &str = "A test needs Jev's answers for at least 5 of your choices from senders with a \
+                   clear habit. This split has fewer. Rail looks again after your next choice.";
+const TAKEN_BACK: &str = "You corrected a larger part of the answers with the hint than of the \
+                          plain ones. Rail asks your plain question. Press x for a new test.";
+const MODEL_CHANGED: &str = "Another model of Jev answers now. Rail asks your plain question \
+                             until the hint has passed a new test. The test starts at the latest \
+                             a day after the last one, or press x.";
+
+/// A text below the selected split.
+struct Detail {
+    text: String,
+    /// The page promises a fact for each split. A low window drops the other texts first.
+    is_fact: bool,
+}
+
+impl Detail {
+    fn fact(text: String) -> Self {
+        Self {
+            text,
+            is_fact: true,
+        }
+    }
+
+    fn more(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            is_fact: false,
+        }
+    }
+}
+
 struct Parts {
     header: Vec<Row>,
     body: Vec<Row>,
@@ -122,15 +153,16 @@ impl SplitUi {
         let rows = self.learning.rows();
         self.header_rows(&mut header, look, !rows.is_empty());
         let footer = self.table_keys(look, rows.len());
+        let [_, room, _] = section_heights(height, header.len(), footer.len());
+        let room = usize::from(room);
         let (body, focus) = if rows.is_empty() {
             (self.no_rows(look), 0..0)
         } else {
-            self.body_rows(&rows, look)
+            self.body_rows(&rows, look, room)
         };
-        let [_, room, _] = section_heights(height, header.len(), footer.len());
         Parts {
-            // The details stay on the screen with their row, and the row itself always does.
-            start: focus.start.min(focus.end.saturating_sub(usize::from(room))),
+            // The selected row stays on the screen with its details: together they fit.
+            start: focus.end.saturating_sub(room),
             header,
             body,
             footer,
@@ -189,9 +221,15 @@ impl SplitUi {
     }
 
     /// The accounts with their splits, and the lines of the selected split with its details.
-    fn body_rows(&self, rows: &[TableRow<'_>], look: &Look) -> (Vec<Row>, std::ops::Range<usize>) {
+    /// These lines are at most `room`.
+    fn body_rows(
+        &self,
+        rows: &[TableRow<'_>],
+        look: &Look,
+        room: usize,
+    ) -> (Vec<Row>, std::ops::Range<usize>) {
         let selected = self.learning.selected(rows);
-        let details = |row: &TableRow<'_>| self.detail_rows(row, look);
+        let details = |row: &TableRow<'_>| self.detail_rows(row, look, room.saturating_sub(1));
         let longest = rows.iter().map(|row| details(row).len()).max().unwrap_or(0);
         let mut body = Vec::new();
         let mut focus = 0..0;
@@ -261,18 +299,33 @@ impl SplitUi {
         )
     }
 
-    fn detail_rows(&self, row: &TableRow<'_>, look: &Look) -> Vec<Row> {
-        let mut rows = Vec::new();
+    /// The details of a split in at most `room` lines. A text without room for all its lines is
+    /// not there, and the facts get their lines first.
+    fn detail_rows(&self, row: &TableRow<'_>, look: &Look, room: usize) -> Vec<Row> {
         let (Some(split), Some(answer)) = (row.split, &self.learning.answer) else {
-            return rows;
+            return Vec::new();
         };
-        let mut texts = hint_words(&split.hint, answer.teaches_similar, look.clock);
-        texts.push(example_words(split, answer.teaches_similar));
-        texts.push(training_words(split.training.as_ref(), look.clock));
-        for text in texts {
-            indented(&mut rows, &text, look, look.theme.muted);
+        let mut details = hint_details(&split.hint, answer.teaches_similar, look.clock);
+        details.push(Detail::more(example_words(split, answer.teaches_similar)));
+        details.push(training_detail(split.training.as_ref(), look.clock));
+        let mut texts: Vec<_> = details
+            .iter()
+            .map(|detail| {
+                let mut lines = Vec::new();
+                indented(&mut lines, &detail.text, look, look.theme.muted);
+                (detail.is_fact, lines)
+            })
+            .collect();
+        let mut left = room;
+        for facts in [true, false] {
+            for (_, lines) in texts.iter_mut().filter(|(is_fact, _)| *is_fact == facts) {
+                match left.checked_sub(lines.len()) {
+                    Some(rest) => left = rest,
+                    None => lines.clear(),
+                }
+            }
         }
-        rows
+        texts.into_iter().flat_map(|(_, lines)| lines).collect()
     }
 
     fn table_keys(&self, look: &Look, rows: usize) -> Vec<Row> {
@@ -387,65 +440,68 @@ fn state_of(hint: &SplitHintState) -> (&'static str, Option<&HintTest>) {
     }
 }
 
-fn hint_words(hint: &SplitHintState, teaches_similar: bool, clock: &Clock) -> Vec<String> {
-    let text = match hint {
-        SplitHintState::Off if teaches_similar => "Press h to read what hints do.".to_owned(),
-        SplitHintState::Off => {
-            "Turn on :teach-similar first. Then you can allow hints here.".to_owned()
-        }
-        SplitHintState::Paused => {
-            "Paused while :teach-similar is off. Rail keeps the results of the tests.".to_owned()
-        }
-        SplitHintState::Planned => "Rail plans the test of the hint.".to_owned(),
-        SplitHintState::Few => "A test needs Jev's answers for at least 5 of your choices from \
-             senders with a clear habit. This split has fewer. Rail looks again after your next \
-             choice."
-            .to_owned(),
-        SplitHintState::Testing { answered, of } => format!(
-            "Jev answers {of} of your own choices again, with the hint and without it. \
-             {answered} of {of} are ready."
+/// What the page says about the hint of a split. The errors of a test are a fact.
+fn hint_details(hint: &SplitHintState, teaches_similar: bool, clock: &Clock) -> Vec<Detail> {
+    let (test, says) = match hint {
+        SplitHintState::Off if teaches_similar => (None, "Press h to read what hints do.".into()),
+        SplitHintState::Off => (
+            None,
+            "Turn on :teach-similar first. Then you can allow hints here.".into(),
+        ),
+        SplitHintState::Paused => (
+            None,
+            "Paused while :teach-similar is off. Rail keeps the results of the tests.".into(),
+        ),
+        SplitHintState::Planned => (None, "Rail plans the test of the hint.".into()),
+        SplitHintState::Few => (None, FEW.into()),
+        SplitHintState::Testing { answered, of } => (
+            None,
+            format!(
+                "Jev answers {of} of your own choices again, with the hint and without it. \
+                 {answered} of {of} are ready."
+            ),
         ),
         SplitHintState::InUse {
             form,
             since,
             test,
             live,
-        } => return use_words(*form, *since, test, live, clock),
-        SplitHintState::NotBetter { test } => format!(
-            "{} Rail asks your plain question and tests again after 10 more choices.",
-            test_words(test)
+        } => return use_details(*form, *since, test, live, clock),
+        SplitHintState::NotBetter { test } => (
+            Some(test),
+            "Rail asks your plain question and tests again after 10 more choices.".into(),
         ),
-        SplitHintState::TakenBack { since, test } => format!(
-            "{} Taken back: {}. You corrected more answers with the hint than without it. Rail \
-             asks your plain question. Press x for a new test.",
-            test_words(test),
-            clock.short(*since)
+        SplitHintState::TakenBack { since, test } => (
+            Some(test),
+            format!("Taken back: {}. {TAKEN_BACK}", clock.short(*since)),
         ),
-        SplitHintState::ModelChanged { test } => format!(
-            "{} Another model of Jev answers now. Rail asks your plain question until the hint \
-             has passed a new test. The test starts at the latest a day after the last one, or \
-             press x.",
-            test_words(test)
-        ),
+        SplitHintState::ModelChanged { test } => (Some(test), MODEL_CHANGED.into()),
     };
-    vec![text]
+    let test = test.map(|test| Detail::fact(test_words(test)));
+    test.into_iter().chain([Detail::more(says)]).collect()
 }
 
 /// The hint of a sender whose mail the person files is on the page word for word. The other
 /// direction is named beside it.
-fn use_words(
+fn use_details(
     form: HintForm,
     since: i64,
     test: &HintTest,
     live: &HintLive,
     clock: &Clock,
-) -> Vec<String> {
+) -> Vec<Detail> {
     vec![
-        format!("In use since: {}. {}", clock.short(since), test_words(test)),
-        live_words(live),
-        format!("Hint: \"{}\"", rail_core::splits::habit(form, true)),
-        "For senders whose mail you keep out of the split, the hint says \"do not belong\"."
-            .to_owned(),
+        Detail::fact(format!(
+            "In use since: {}. {}",
+            clock.short(since),
+            test_words(test)
+        )),
+        Detail::more(live_words(live)),
+        Detail::more(format!(
+            "Hint: \"{}\" For senders whose mail you keep out of the split, the hint says \"do \
+             not belong\".",
+            rail_core::splits::habit(form, true)
+        )),
     ]
 }
 
@@ -503,19 +559,20 @@ fn example_words(split: &SplitLearningRow, teaches_similar: bool) -> String {
     }
 }
 
-fn training_words(training: Option<&SplitTrainingReport>, clock: &Clock) -> String {
+fn training_detail(training: Option<&SplitTrainingReport>, clock: &Clock) -> Detail {
     let Some(training) = training else {
-        return "Local model: no training yet. It learns from your answers to its suggestions."
-            .to_owned();
+        return Detail::more(
+            "Local model: no training yet. It learns from your answers to its suggestions.",
+        );
     };
-    format!(
+    Detail::fact(format!(
         "Last training of the local model: {}, {}, {}, {} ms.{}",
         clock.short(training.finished_at),
         training_device(&training.status),
         counted(training.status.signed_examples as u64, "example"),
         text::thousands(training.milliseconds),
         training_fallback(&training.status)
-    )
+    ))
 }
 
 /// What the person agrees to. When the meaning of these words changes, the core's

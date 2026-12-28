@@ -446,7 +446,9 @@ hosted sorting. It lists each enabled split that has a question: the number of
 your choices, the state of its hint, and the errors of the last test with the
 hint and without it. The lines under the selected split say more about the hint.
 They also say how many choices compare new mail, and when the local model
-trained last, on which device, with how many examples and for how long.
+trained last, on which device, with how many examples and for how long. A small
+window leaves out the texts that do not fit. The errors of the last test and the
+last training stay the longest.
 
 | Hint | What it means |
 |---|---|

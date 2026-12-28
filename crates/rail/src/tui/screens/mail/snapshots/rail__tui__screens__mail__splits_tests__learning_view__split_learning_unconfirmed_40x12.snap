@@ -11,6 +11,6 @@ teach. r reads again.
 Press t.
   SPLIT             CHOICES  HINT
 > Billing             1,323  in use
-   In use since: Sep 18. Test: 1 of 20
+  Needs reply            12  too few
 h Stop hints   t Teach me   r Read again
 Up/Down Select   Esc Close

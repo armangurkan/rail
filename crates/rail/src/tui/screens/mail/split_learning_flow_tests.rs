@@ -427,7 +427,8 @@ fn a_change_without_a_confirmation_is_told_after_its_window_closed() {
     }
 }
 
-/// The page that opened later read its rows before the change ended.
+/// The page that opened later read its rows before the change ended. The list that Rail reads
+/// after the change has a newer view, so the page reads its rows once more.
 #[test]
 fn a_change_is_told_while_another_window_is_open() {
     let mut f = CaptureFixture::new();
@@ -435,11 +436,31 @@ fn a_change_is_told_while_another_window_is_open() {
     close(&mut f);
     drop(start(&mut f));
     assert!(f.screen.split.manager.is_some());
+    let old: Vec<_> = requests(&f)
+        .into_iter()
+        .filter(|read| *read != seq)
+        .collect();
+    let [read] = old.as_slice() else {
+        panic!("the read of the new window: {old:?}")
+    };
+    drop(f.screen.split_answer(*read, Ok(tested_rows())));
+    drop(listed(&mut f, listing()));
+    assert!(!reads_a_list(&f));
+
     drop(f.screen.split_answer(seq, Ok(allowed(&[]))));
     assert_eq!(
         f.screen.status.notice(),
         Some("Hints are off for w@example.com.")
     );
+    assert!(drawn(&f).contains("Hints for Jev: on"), "{}", drawn(&f));
+    assert!(reads_a_list(&f), "the list after the change");
+    let after = SplitListResponse {
+        view_revision: SplitViewRevision(1),
+        ..listing()
+    };
+    drop(listed(&mut f, after));
+    drop(answer(&mut f, rows(1, 30)));
+    assert!(drawn(&f).contains("Hints for Jev: off"), "{}", drawn(&f));
 }
 
 /// The page shows a failure beside its rows. The status line does not repeat it.
@@ -465,13 +486,19 @@ fn the_status_line_escapes_the_address_of_a_change() {
     let on = "Hints are on for w\\u{1b}[31m@example.com. Rail tests them before use.";
     let failed = "Rail could not confirm your yes to hints for w\\u{1b}[31m@example.com. \
                   Open Learning to check it.";
-    for (closes, result, told) in [
-        (false, Ok(allowed(&[ADDRESS])), on),
-        (true, Ok(allowed(&[ADDRESS])), on),
-        (true, Err(no_answer()), failed),
+    let off = "Hints are off for w\\u{1b}[31m@example.com.";
+    let goes_on = "Rail could not confirm the stop of hints for w\\u{1b}[31m@example.com. \
+                   Open Learning to check it.";
+    for (closes, before, result, told) in [
+        (false, rows(0, 3), Ok(allowed(&[ADDRESS])), on),
+        (true, rows(0, 3), Ok(allowed(&[ADDRESS])), on),
+        (true, rows(0, 3), Err(no_answer()), failed),
+        (false, tested_rows(), Ok(allowed(&[])), off),
+        (true, tested_rows(), Ok(allowed(&[])), off),
+        (true, tested_rows(), Err(no_answer()), goes_on),
     ] {
         let mut f = CaptureFixture::new();
-        let SplitReply::Learning(mut shown) = rows(0, 3) else {
+        let SplitReply::Learning(mut shown) = before else {
             unreachable!()
         };
         shown.accounts[0].account = ADDRESS.into();

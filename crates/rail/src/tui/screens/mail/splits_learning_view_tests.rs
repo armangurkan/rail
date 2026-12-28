@@ -98,9 +98,13 @@ fn learned() -> SplitLearningResponse {
     ])
 }
 
-/// The page of `learned` while two conversations wait for an answer.
 fn learned_page() -> SplitUi {
-    let mut ui = page(learned());
+    page_with_waiting_mail(learned())
+}
+
+/// The page with these rows while two conversations wait for an answer.
+fn page_with_waiting_mail(answer: SplitLearningResponse) -> SplitUi {
+    let mut ui = page(answer);
     let mut list = listing();
     list.definitions.push(definition(3, "Travel"));
     list.waiting = WaitingMail {
@@ -283,8 +287,8 @@ fn states() -> [(SplitHintState, &'static str, &'static str); 7] {
             },
             "taken back",
             "Test: 1 of 20 answers wrong with the hint, 18 of 20 without it. Taken back: Sep 18. \
-             You corrected more answers with the hint than without it. Rail asks your plain \
-             question. Press x for a new test.",
+             You corrected a larger part of the answers with the hint than of the plain ones. Rail \
+             asks your plain question. Press x for a new test.",
         ),
         (
             SplitHintState::ModelChanged { test: tested() },
@@ -591,7 +595,13 @@ fn a_larger_window_shows_the_text_from_its_start_again() {
 /// screen, also where only the keys after the end take two lines.
 #[test]
 fn a_narrow_window_shows_every_key_and_the_end_of_the_text() {
-    for width in [13, 20, 23, 24] {
+    let (two_lines, one_line) = ("y Allow hints Esc Back", "y Allow hints   Esc Back");
+    for (width, keys) in [
+        (13, two_lines),
+        (20, two_lines),
+        (23, two_lines),
+        (24, one_line),
+    ] {
         let mut ui = consent_page();
         let mut text = drawn(&ui, width, 12, Icons::Ascii);
         while !text.contains("y Allow hints") {
@@ -603,8 +613,7 @@ fn a_narrow_window_shows_every_key_and_the_end_of_the_text() {
             text = next;
         }
         assert!(
-            words(&text).ends_with("already sent. y Allow hints Esc Back")
-                || words(&text).ends_with("already sent. y Allow hints   Esc Back"),
+            words(&text).ends_with(&format!("already sent. {keys}")),
             "{width}\n{text}"
         );
     }

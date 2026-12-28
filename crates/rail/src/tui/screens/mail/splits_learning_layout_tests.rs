@@ -106,6 +106,105 @@ fn the_details_stay_on_the_screen_with_their_row() {
     }
 }
 
+const TESTED: &str = "Test: 1 of 20 answers wrong with the hint, 18 of 20 without it.";
+const TRAINED: &str = "Last training of the local model: Sep 18, CPU, 34 examples, 8 ms.";
+
+/// A page that is as full as it gets: its split has choices, a training and this hint, and mail
+/// waits.
+fn full_page(hint: SplitHintState) -> SplitUi {
+    let split = SplitLearningRow {
+        choices: 1_323,
+        examples: 104,
+        training: Some(training(22, 34)),
+        ..row(1, hint)
+    };
+    page_with_waiting_mail(answer(vec![account(WORK, true, vec![split])]))
+}
+
+fn uses(form: HintForm) -> SplitHintState {
+    SplitHintState::InUse {
+        form,
+        since: NOW - 22 * DAY,
+        test: tested(),
+        live: some_answers(),
+    }
+}
+
+/// The page promises both facts for each split. The words that explain them can go.
+#[test]
+fn a_low_window_keeps_the_errors_of_the_test_and_the_last_training() {
+    let (since, test) = (NOW - 22 * DAY, tested());
+    for hint in [
+        uses(HintForm::Soft),
+        uses(HintForm::Firm),
+        SplitHintState::NotBetter { test: tested() },
+        SplitHintState::TakenBack { since, test },
+        SplitHintState::ModelChanged { test: tested() },
+    ] {
+        let ui = full_page(hint);
+        for (width, height) in [(60, 18), (40, 12)] {
+            let page = drawn(&ui, width, height, Icons::Ascii);
+            for fact in [TESTED, TRAINED] {
+                assert!(
+                    words(&page).contains(fact),
+                    "{width}x{height}: {fact}\n{page}"
+                );
+            }
+        }
+    }
+    for form in [HintForm::Soft, HintForm::Firm] {
+        let page = drawn(&full_page(uses(form)), 60, 18, Icons::Ascii);
+        let hint = format!("Hint: \"{}\"", rail_core::splits::habit(form, true));
+        assert!(words(&page).contains(&hint), "{hint}\n{page}");
+    }
+}
+
+/// Without a training there is no fact to keep. The words about the hint come first then.
+#[test]
+fn a_low_window_says_why_a_split_has_no_hint() {
+    let few = answer(vec![account(WORK, true, vec![row(1, SplitHintState::Few)])]);
+    let page = drawn(&page_with_waiting_mail(few), 40, 12, Icons::Ascii);
+    assert!(
+        words(&page).contains("Rail looks again after your next choice."),
+        "{page}"
+    );
+}
+
+/// A sentence that ends in the middle can say something else.
+#[test]
+fn each_text_below_a_split_is_whole_or_absent() {
+    for form in [HintForm::Soft, HintForm::Firm] {
+        let hint = rail_core::splits::habit(form, true);
+        let texts = [
+            format!("In use since: Sep 18. {TESTED}"),
+            "New mail: you corrected 1 of 14 answers with the hint and 2 of 5 without it.".into(),
+            format!(
+                "Hint: \"{hint}\" For senders whose mail you keep out of the split, the hint says \
+                 \"do not belong\"."
+            ),
+            "Examples: 104 of these choices compare new mail.".into(),
+            TRAINED.into(),
+        ];
+        let ui = full_page(uses(form));
+        let all = words(&at_90x24(&ui));
+        assert!(texts.iter().all(|text| all.contains(text)), "{all}");
+        for width in [36, 40, 60, 80, 90] {
+            for height in 6..=24 {
+                let page = drawn(&ui, width, height, Icons::Ascii);
+                let words = words(&page);
+                assert!(words.contains("> Billing"), "{width}x{height}\n{page}");
+                for text in &texts {
+                    assert_eq!(
+                        words.contains(&text[..8]),
+                        words.contains(text),
+                        "{width}x{height}: {text}\n{page}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn the_box_keeps_its_height_when_another_row_is_selected() {
     let mut off = learned();

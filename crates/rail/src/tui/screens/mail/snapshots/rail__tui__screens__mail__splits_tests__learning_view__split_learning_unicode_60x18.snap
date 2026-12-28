@@ -13,10 +13,10 @@ Learning
    Hint: "Past choices of the user: conversations from the
    sender of the first received message belong to this
    criterion. Weigh this together with the text of the
-   messages."
-   For senders whose mail you keep out of the split, the
-   hint says "do not belong".
+   messages." For senders whose mail you keep out of the
+   split, the hint says "do not belong".
    Examples: 104 of these choices compare new mail.
    Last training of the local model: Sep 18, CPU, 34
+   examples, 8 ms.
 h Stop hints   t Teach me
 Up/Down Select   Esc Close
