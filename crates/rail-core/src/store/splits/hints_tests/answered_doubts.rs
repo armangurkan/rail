@@ -72,6 +72,7 @@ fn answers_against_jev_about_an_out_lesson_end_the_checks_too() {
             habit(&mut store, [100 + n, 200 + n], &sender, true);
             check(&mut store, 300 + n, &sender, 0.5, Some(0.95));
             file(&mut store.0, &store.1, 300 + n, store.2, included);
+            steps(&mut store.0);
         }
         assert_eq!(checks_the_next(&mut store), expected, "{included}");
     }
