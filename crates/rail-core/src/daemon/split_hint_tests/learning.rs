@@ -3,8 +3,11 @@
 
 use super::super::teach::published;
 use super::*;
+use crate::daemon::wire::Notification;
+use crate::ops::splits::SplitChangedNotice;
 use crate::provider::Body;
 use crate::splits::{HintArm, SplitViewRevision};
+use tokio::sync::broadcast::Receiver;
 
 const INCIDENT: &str =
     "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
@@ -39,6 +42,25 @@ impl Session {
         let request = SplitLearningRequest {};
         let answer = self.client.call::<op::SplitLearningRead>(&request).await;
         answer.unwrap()
+    }
+
+    /// Wait until the window behind these notices heard of what the page shows now.
+    async fn until_told(&self, notices: &mut Receiver<Notification>) {
+        let now = self.learning().await.view_revision.0;
+        let told = async {
+            loop {
+                let notice = notices.recv().await.unwrap();
+                if notice.method == op::names::SPLIT_CHANGED {
+                    let changed: SplitChangedNotice =
+                        serde_json::from_value(notice.params).unwrap();
+                    if changed.view_revision.0 >= now {
+                        break;
+                    }
+                }
+            }
+        };
+        let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+        assert!(told.is_ok(), "no notice names the view {now}");
     }
 
     /// Whether the account that Jev sorts has hints, and what its only split learned.
@@ -145,6 +167,27 @@ async fn the_learning_read_waits_until_the_worker_follows_a_changed_file() {
     drop(save);
     let told = tokio::time::timeout(Duration::from_secs(10), read).await;
     assert!(!told.unwrap().teaches_similar);
+    s.daemon.stop().await;
+}
+
+/// A window can open while a change of another one is on its way, and the answer can get lost. Its
+/// rows are old then, so it must hear of the change from the daemon.
+#[tokio::test]
+async fn each_change_of_hints_is_told_to_every_window() {
+    let s = Session::start_with_a_hint_that_does_not_help().await;
+    let other = s.daemon.connect().await;
+    let request = SplitListRequest::default();
+    other.call::<op::SplitList>(&request).await.unwrap();
+    let mut notices = other.notifications();
+    s.until_told(&mut notices).await;
+
+    assert!(s.reset(ACCOUNT, s.jev.split).await.unwrap());
+    s.until_told(&mut notices).await;
+    s.until(NOT_BETTER, 1).await;
+    assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    s.until_told(&mut notices).await;
+    assert_eq!(s.agree(ACCOUNT).await.unwrap(), [ACCOUNT]);
+    s.until_told(&mut notices).await;
     s.daemon.stop().await;
 }
 
