@@ -137,6 +137,36 @@ fn a_model_without_a_training_has_no_report() {
     assert_eq!(told(&db, &config, 1), None);
 }
 
+/// The model of the first split of account 1 lost its last example.
+#[test]
+fn a_model_without_a_training_takes_no_other_report_away() {
+    let (mut db, config) = voted_with_a_second_split();
+    let [first, second] = [0, 1].map(|at| config.definitions[at].id.to_string());
+    let status = SplitTrainingStatus {
+        backend: "cpu".into(),
+        device_name: None,
+        fallback_reason: None,
+        signed_examples: 34,
+    };
+    let fit = Some((status, Duration::from_millis(8)));
+    for (at, fit) in [
+        ((1, &*first), fit.as_ref()),
+        ((1, &*second), fit.as_ref()),
+        ((2, &*first), fit.as_ref()),
+        ((1, &*first), None),
+    ] {
+        write(&mut db, |tx| reward::record_training(tx, at, fit));
+    }
+    let sql = "SELECT account_id,split_id FROM split_trainings ORDER BY account_id";
+    let mut left = db.prepare(sql).unwrap();
+    let left: Vec<(i64, String)> = left
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(left, [(1, second), (2, first)]);
+}
+
 #[test]
 fn a_training_is_told_beside_its_split_and_account() {
     let (db, config) = voted_with_a_second_split();

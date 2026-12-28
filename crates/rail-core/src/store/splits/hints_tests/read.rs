@@ -5,7 +5,9 @@ use grants::follow_switch;
 
 use super::super::hints::consent as grants;
 use super::super::hints::read::{learning, seen};
-use super::doubts::{Store, alert_from, asked, check, disagreement, doubted};
+use super::doubts::{
+    Store, agree_again, alert_from, asked, check, disagreement, doubted, withdraw,
+};
 use super::live::compared;
 use super::plan::chosen;
 use super::*;
@@ -67,6 +69,35 @@ fn a_running_test_tells_how_many_answers_are_ready() {
     let failed = "UPDATE split_hint_tests SET state='failed',tries=3 WHERE thread_id=103";
     assert_eq!(conn.execute(failed, []).unwrap(), 1);
     assert_eq!(row(&conn).hint, Testing { answered: 2, of: 5 });
+}
+
+/// A test runs in both splits of account 1 and in the first split of account 2. No row tells the
+/// numbers of another one.
+#[test]
+fn a_running_test_is_told_for_its_own_split_and_account() {
+    let (mut conn, mut snapshot) = fixture();
+    without_a_limit(&mut conn, &mut snapshot);
+    let [first, second] = [0, 1].map(|at| snapshot.definitions[at].id);
+    allow(&conn, 1);
+    allow(&conn, 2);
+    for (account, split, ids) in [
+        (1, first, 11..=16),
+        (1, second, 21..=25),
+        (2, first, 31..=37),
+    ] {
+        for id in ids {
+            asked_and_answered(&mut conn, &snapshot, (account, id, NEWS), [0.1, 0.1]);
+            file(&mut conn, &snapshot, id, split, true);
+        }
+    }
+    steps(&mut conn);
+    let told = |account| -> Vec<SplitHintState> {
+        let rows = rows(&conn, account).into_iter();
+        rows.map(|row| row.hint).collect()
+    };
+    let testing = |of| Testing { answered: 0, of };
+    assert_eq!(told(1), [testing(6), testing(5)]);
+    assert_eq!(told(2), [testing(7), Few]);
 }
 
 #[test]
@@ -396,6 +427,20 @@ fn a_doubt_is_told_until_the_person_answers_it() {
             let told = detail(&conn, 20, split);
             assert_eq!(told.doubts_lesson, None, "{lesson} {answer}");
         }
+    }
+}
+
+/// A lesson that keeps the mail out of the split stays at the mail during the doubt, so only the
+/// hint can tell that the doubt has ended.
+#[test]
+fn a_doubt_is_told_only_while_its_hint_counts() {
+    for lesson in [true, false] {
+        let (mut conn, _, split) = questioned(lesson);
+        withdraw(&mut conn);
+        assert_eq!(detail(&conn, 20, split).doubts_lesson, None, "{lesson}");
+        agree_again(&mut conn, split);
+        let told = detail(&conn, 20, split);
+        assert_eq!(told.doubts_lesson, Some(lesson));
     }
 }
 

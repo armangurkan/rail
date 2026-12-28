@@ -158,6 +158,25 @@ fn split_list_names_waiting_mail_only_when_there_is_some() {
     assert_eq!(serde_json::to_value(&list).unwrap(), with);
 }
 
+/// The window of an older Rail can still be open. It refuses a field that it does not know.
+#[test]
+fn split_teach_names_hints_only_when_there_are_some() {
+    let epoch = json!({"generation": 3, "rebuild_id": "c610c160-41eb-4b47-aa1a-0a75731638d4"});
+    let rules = json!({"revision": revision(), "view_revision": 1, "rules_revision": 1,
+        "routing_sender": null, "applicable_rules": [], "resolutions": {}});
+    let without = json!({"thread": thread(), "epoch": epoch, "rules": rules});
+    let mut answer: SplitTeachReadResponse = serde_json::from_value(without.clone()).unwrap();
+    assert!(answer.hints.is_empty());
+    assert_eq!(serde_json::to_value(&answer).unwrap(), without);
+
+    let hints = json!({"10000000-0000-4000-8000-000000000001": {"included": true, "form": "firm",
+        "arm": "hint", "with": "in", "without": "out", "in_use": true, "doubts_lesson": null}});
+    answer.hints = serde_json::from_value(hints.clone()).unwrap();
+    let mut with = without;
+    with["hints"] = hints;
+    assert_eq!(serde_json::to_value(&answer).unwrap(), with);
+}
+
 /// A request or an answer can stand in the log.
 #[test]
 fn split_list_debug_hides_the_subject_of_waiting_mail() {
