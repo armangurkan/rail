@@ -1,0 +1,23 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: at_90x24(&page(paused))
+---
+
+
+
+
+
+
+ ┌ Learning ────────────────────────────────────────────────────────────────────────────┐
+ │   SPLIT                                    CHOICES  HINT         WRONG WITH  WITHOUT │
+ │ work@example.test   Hints for Jev: paused, :teach-similar is off                     │
+ │ > Billing                                    1,323  paused                           │
+ │    Paused while :teach-similar is off. Rail keeps the results of the tests.          │
+ │    Examples: 104 of these choices. They compare no mail while :teach-similar is off. │
+ │    Last training of the local model: Sep 18, CPU, 34 examples, 8 ms.                 │
+ │   Needs reply                                   12  paused                           │
+ │ home@example.test   Hints for Jev: off                                               │
+ │   Travel                                         0  off                              │
+ │ h Stop hints                                                                         │
+ │ Up/Down Select   Esc Close                                                           │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

@@ -12,7 +12,7 @@ mod resolve;
 pub mod service;
 pub mod setup;
 
-pub use hints::{HintArm, HintAsk, HintForm, LeasePurpose};
+pub use hints::{HintArm, HintAsk, HintForm, LeasePurpose, habit};
 pub(crate) use hints::{question_id, with_habit};
 pub use input::{canonical_input, definition_hash, question_hash};
 pub use mail_evidence::MailEvidence;

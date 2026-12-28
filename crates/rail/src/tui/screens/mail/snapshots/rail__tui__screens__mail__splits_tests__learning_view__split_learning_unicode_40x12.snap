@@ -1,0 +1,16 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: "drawn(&learned_page(), width, height, icons)"
+---
+Learning
+2 conversations wait for your answer.
+Press t.
+  SPLIT             CHOICES  HINT
+> Billing             1,323  in use
+   In use since: Sep 18. Test: 1 of 20
+   answers wrong with the hint, 18 of 20
+   without it.
+   New mail: you corrected 1 of 14
+   answers with the hint and 2 of 5
+h Stop hints   t Teach me
+Up/Down Select   Esc Close

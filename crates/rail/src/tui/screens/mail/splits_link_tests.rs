@@ -69,6 +69,15 @@ fn other_commands() -> Vec<SplitCommand> {
         SplitCommand::Retry(SplitRetryRequest {
             thread: Some(thread(1)),
         }),
+        SplitCommand::Learning(SplitLearningRequest {}),
+        SplitCommand::HintConsent(SplitHintConsentRequest {
+            account: "work@example.test".into(),
+            allow: false,
+        }),
+        SplitCommand::HintReset(SplitHintResetRequest {
+            account: "work@example.test".into(),
+            split_id: id(2),
+        }),
     ]
 }
 
@@ -227,6 +236,42 @@ fn split_prep_rules_reset_and_undo_preserve_subject_scope_and_token() {
     };
     assert_eq!(reply.view_revision, SplitViewRevision(9));
     assert_eq!(reply.rules_revision, RulesRevision(5));
+}
+
+#[test]
+fn split_learning_wire_calls_name_the_account_and_its_split() {
+    let commands = other_commands().split_off(7);
+    let [learning, stop, reset] = commands.as_slice() else {
+        panic!("one read and two changes")
+    };
+    assert_eq!(learning.method(), "split.learning.read");
+    assert_eq!(learning.params().unwrap(), json!({}));
+    assert_eq!(stop.method(), "split.hint.consent");
+    let account = "work@example.test";
+    assert_eq!(
+        stop.params().unwrap(),
+        json!({"account": account, "allow": false})
+    );
+    assert_eq!(reset.method(), "split.hint.reset");
+    assert_eq!(
+        reset.params().unwrap(),
+        json!({"account": account, "split_id": id(2)})
+    );
+
+    let answer = json!({"view_revision": 9, "teaches_similar": true, "accounts": []});
+    let Ok(SplitReply::Learning(answer)) = learning.decode(answer) else {
+        panic!("the answer of the page")
+    };
+    assert_eq!(answer.view_revision, SplitViewRevision(9));
+    assert!(answer.teaches_similar && answer.accounts.is_empty());
+    let Ok(SplitReply::HintConsent(answer)) = stop.decode(json!({"accounts": [account]})) else {
+        panic!("the accounts with hints")
+    };
+    assert_eq!(answer.accounts, [account]);
+    let Ok(SplitReply::HintReset(answer)) = reset.decode(json!({"reset": true})) else {
+        panic!("the answer about a new test")
+    };
+    assert!(answer.reset);
 }
 
 #[test]

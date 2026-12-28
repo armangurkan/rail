@@ -1,0 +1,19 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: text
+---
+
+
+
+
+
+
+
+
+
+
+  ┌ Stop hints for Jev ─────────────────────────────────────────────────────────────────┐
+  │ Stop hints for work@example.test? Rail asks your plain question again, and the test │
+  │ results of this account go. Your choices still teach.                               │
+  │ y Stop hints   Esc Back                                                             │
+  └─────────────────────────────────────────────────────────────────────────────────────┘

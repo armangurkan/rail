@@ -24,6 +24,10 @@ mod input;
 mod interactions;
 #[path = "splits_ipc_tests.rs"]
 mod ipc;
+#[path = "splits_learning_tests.rs"]
+mod learning;
+#[path = "splits_learning_view_tests.rs"]
+mod learning_view;
 #[path = "splits_link_tests.rs"]
 mod link;
 #[path = "splits_readiness_tests.rs"]

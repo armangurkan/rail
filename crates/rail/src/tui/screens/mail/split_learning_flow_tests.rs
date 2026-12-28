@@ -1,0 +1,327 @@
+//! The Learning page on the mail screen: how it opens, when its rows are read again, and the way
+//! from mail that waits for an answer to Teach me.
+
+use rail_core::ops::splits::{
+    SplitHintConsentResponse, SplitHintState, SplitLearningAccount, SplitLearningResponse,
+    SplitLearningRow, WaitingConversation, WaitingMail,
+};
+
+use super::*;
+use crate::tui::screens::mail::Focus;
+use crate::tui::{test_util::snapshot, theme::Theme};
+
+const ACCOUNT: &str = "w@example.com";
+const LOADING: &str = "Loading what your choices teach...";
+const UNREAD: &str = "Rail could not read what your choices teach. r reads again.";
+const UNAVAILABLE: &str = "Split inboxes are currently unavailable.";
+
+/// The list while these conversations wait for an answer about the second split.
+fn waiting(f: &CaptureFixture, numbers: &[usize]) -> SplitListResponse {
+    let first: Vec<_> = numbers
+        .iter()
+        .map(|number| WaitingConversation {
+            thread: f.targets[*number].clone(),
+            subject: format!("Waiting {number}"),
+            split_id: listing().definitions[1].id,
+        })
+        .collect();
+    let total = u32::try_from(first.len()).unwrap();
+    SplitListResponse {
+        waiting: WaitingMail { total, first },
+        ..listing()
+    }
+}
+
+/// The rows of the page at this view: one account, whose first split has these own choices.
+fn rows(view: i64, choices: u32) -> SplitReply {
+    SplitReply::Learning(SplitLearningResponse {
+        view_revision: SplitViewRevision(view),
+        teaches_similar: true,
+        accounts: vec![SplitLearningAccount {
+            account: ACCOUNT.into(),
+            hints_allowed: false,
+            splits: vec![SplitLearningRow {
+                split_id: listing().definitions[0].id,
+                choices,
+                examples: 0,
+                training: None,
+                hint: SplitHintState::Off,
+            }],
+        }],
+    })
+}
+
+fn drawn(f: &CaptureFixture) -> String {
+    snapshot(150, 40, |frame| f.screen.view(frame, &Theme::default()))
+}
+
+fn press(f: &mut CaptureFixture, code: KeyCode) -> Vec<Effect> {
+    f.screen.update(Msg::Key(key(code)))
+}
+
+/// The requests of the open window that wait for their answer.
+fn requests(f: &CaptureFixture) -> Vec<u64> {
+    let pending = f.screen.split.pending.iter();
+    pending
+        .filter(|(_, work)| matches!(work, Pending::Manage { .. }))
+        .map(|(seq, _)| *seq)
+        .collect()
+}
+
+fn reads_a_list(f: &CaptureFixture) -> bool {
+    let mut pending = f.screen.split.pending.values();
+    pending.any(|work| matches!(work, Pending::List { .. }))
+}
+
+fn answer(f: &mut CaptureFixture, reply: SplitReply) -> Vec<Effect> {
+    let requests = requests(f);
+    let [seq] = requests.as_slice() else {
+        panic!("one request of the window must be on its way: {requests:?}")
+    };
+    f.screen.split_answer(*seq, Ok(reply))
+}
+
+fn listed(f: &mut CaptureFixture, list: SplitListResponse) -> Vec<Effect> {
+    let seq = f.screen.split.latest_list;
+    f.screen.split_answer(seq, Ok(SplitReply::List(list)))
+}
+
+fn start(f: &mut CaptureFixture) -> Vec<Effect> {
+    let started = f.screen.split_action(Action::SplitLearning);
+    started.expect("an action of the split inboxes")
+}
+
+/// Open the page over this list, which stays the newest one.
+fn open(f: &mut CaptureFixture, list: &SplitListResponse) {
+    drop(f.screen.split_listed(list.clone()));
+    assert_eq!(start(f).len(), 2, "the rows of the page and a new list");
+    drop(listed(f, list.clone()));
+}
+
+/// The texts of the palette that name the page.
+fn entries(f: &CaptureFixture) -> Vec<String> {
+    let entries = f.screen.palette_entries();
+    let texts = entries.iter().map(|entry| entry.text.to_string());
+    texts.filter(|text| text.starts_with("Learning")).collect()
+}
+
+#[test]
+fn the_palette_opens_learning_and_says_when_mail_waits() {
+    let mut f = CaptureFixture::new();
+    assert_eq!(entries(&f), ["Learning: what your choices teach"]);
+    let list = waiting(&f, &[1]);
+    drop(f.screen.split_listed(list.clone()));
+    assert_eq!(entries(&f), ["Learning: mail waits for your answer"]);
+
+    open(&mut f, &list);
+    assert!(drawn(&f).contains(LOADING), "{}", drawn(&f));
+    drop(answer(&mut f, rows(0, 1_323)));
+    let page = drawn(&f);
+    for part in [
+        "1 conversation waits for your answer. Press t.",
+        "w@example.com   Hints for Jev: off",
+        "Split 1",
+        "1,323",
+    ] {
+        assert!(page.contains(part), "{part}\n{page}");
+    }
+}
+
+#[test]
+fn learning_is_not_offered_while_split_inboxes_are_off_or_a_message_is_written() {
+    let mut f = CaptureFixture::new();
+    for state in [SplitFeatureState::Ready, SplitFeatureState::Paused] {
+        drop(f.screen.split_listed(SplitListResponse {
+            feature_state: state,
+            ..listing()
+        }));
+        assert_eq!(entries(&f).len(), 1, "{state:?}");
+    }
+    f.screen.focus = Focus::Compose;
+    assert!(entries(&f).is_empty(), "a person writes a message");
+    assert!(start(&mut f).is_empty());
+
+    f.screen.focus = Focus::List;
+    drop(f.screen.split_listed(SplitListResponse {
+        feature_state: SplitFeatureState::Disabled,
+        ..listing()
+    }));
+    assert!(entries(&f).is_empty(), "split inboxes are off");
+    assert!(start(&mut f).is_empty());
+    assert!(f.screen.split.manager.is_none());
+}
+
+/// After a new connection the next list decides whether the page can open.
+#[test]
+fn learning_waits_for_the_first_list_of_a_new_connection() {
+    for (state, opens) in [
+        (SplitFeatureState::Ready, true),
+        (SplitFeatureState::Paused, true),
+        (SplitFeatureState::Disabled, false),
+    ] {
+        let mut f = CaptureFixture::new();
+        f.screen.split_disconnected();
+        drop(f.screen.split_reconnected());
+        assert_eq!(start(&mut f).len(), 1, "only the list");
+        assert!(f.screen.split.manager.is_none());
+
+        let sent = listed(
+            &mut f,
+            SplitListResponse {
+                feature_state: state,
+                ..listing()
+            },
+        );
+        assert_eq!(!sent.is_empty(), opens, "{state:?}");
+        assert_eq!(drawn(&f).contains(LOADING), opens, "{state:?}");
+        assert_eq!(
+            f.screen.status.notice() == Some(UNAVAILABLE),
+            !opens,
+            "{state:?}"
+        );
+    }
+}
+
+/// While Rail sorts, the store is ahead of each list that arrives.
+#[test]
+fn learning_opens_while_rail_sorts() {
+    let mut f = CaptureFixture::new();
+    f.screen.split_disconnected();
+    drop(f.screen.split_reconnected());
+    assert_eq!(start(&mut f).len(), 1, "only the list");
+    drop(f.screen.split_changed(SplitChangedNotice {
+        view_revision: SplitViewRevision(1),
+    }));
+    drop(f.screen.split_status_changed(SplitStatusNotice {
+        state: SplitFeatureState::Ready,
+        pending_count: 4,
+        error_count: 0,
+        next_retry_at: None,
+    }));
+    let sent = listed(&mut f, listing());
+    assert_eq!(sent.len(), 1, "the rows of the page");
+    assert!(drawn(&f).contains(LOADING), "{}", drawn(&f));
+    drop(answer(&mut f, rows(1, 3)));
+    assert!(drawn(&f).contains("Split 1"), "{}", drawn(&f));
+}
+
+#[test]
+fn a_learning_read_loads_no_new_list() {
+    let mut f = CaptureFixture::new();
+    open(&mut f, &listing());
+    let sent = answer(&mut f, rows(0, 3));
+    assert!(sent.is_empty());
+    assert!(!reads_a_list(&f));
+}
+
+#[test]
+fn a_new_list_reads_older_rows_again() {
+    let mut f = CaptureFixture::new();
+    open(&mut f, &listing());
+    drop(answer(&mut f, rows(0, 3)));
+
+    // The same list again: the rows are as new as the list.
+    drop(f.screen.read_split_snapshot());
+    assert!(listed(&mut f, listing()).is_empty());
+    assert!(requests(&f).is_empty());
+
+    drop(f.screen.split_changed(SplitChangedNotice {
+        view_revision: SplitViewRevision(1),
+    }));
+    drop(f.screen.read_split_snapshot());
+    drop(listed(
+        &mut f,
+        SplitListResponse {
+            view_revision: SplitViewRevision(1),
+            ..listing()
+        },
+    ));
+    drop(answer(&mut f, rows(1, 1_323)));
+    assert!(drawn(&f).contains("1,323"), "{}", drawn(&f));
+}
+
+#[test]
+fn a_lost_connection_is_named_and_the_next_list_reads_the_rows() {
+    let mut f = CaptureFixture::new();
+    open(&mut f, &listing());
+    let lost = requests(&f)[0];
+    f.screen.split_disconnected();
+    assert!(drawn(&f).contains(UNREAD), "{}", drawn(&f));
+    let error = OpError::internal("the connection closed");
+    assert!(f.screen.split_answer(lost, Err(error)).is_empty());
+    assert!(drawn(&f).contains(UNREAD), "{}", drawn(&f));
+
+    drop(f.screen.split_reconnected());
+    drop(f.screen.read_split_snapshot());
+    drop(listed(&mut f, listing()));
+    drop(answer(&mut f, rows(0, 1_323)));
+    let page = drawn(&f);
+    assert!(page.contains("1,323") && !page.contains(UNREAD), "{page}");
+}
+
+/// The answer to a yes says what happened, and the screen reads what the yes changed.
+#[test]
+fn a_yes_reads_the_rows_and_a_new_list() {
+    let mut f = CaptureFixture::new();
+    open(&mut f, &listing());
+    drop(answer(&mut f, rows(0, 3)));
+    assert!(press(&mut f, KeyCode::Char('h')).is_empty());
+    assert!(drawn(&f).contains("y Allow hints"), "{}", drawn(&f));
+    assert_eq!(press(&mut f, KeyCode::Char('y')).len(), 1);
+
+    let agreed = SplitHintConsentResponse {
+        accounts: vec![ACCOUNT.into()],
+    };
+    drop(answer(&mut f, SplitReply::HintConsent(agreed)));
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Hints are on for w@example.com. Rail tests them before use.")
+    );
+    assert_eq!(requests(&f).len(), 1, "the rows");
+    assert!(reads_a_list(&f));
+}
+
+/// Press `t` and answer what Teach me reads. The first conversation is selected in the list.
+async fn teach_the_waiting_mail(focus: Focus) -> (CaptureFixture, String) {
+    let mut f = CaptureFixture::new();
+    f.screen.focus = focus;
+    let list = waiting(&f, &[1, 0]);
+    open(&mut f, &list);
+    drop(answer(&mut f, rows(0, 3)));
+
+    let sent = press(&mut f, KeyCode::Char('t'));
+    let opening = drawn(&f);
+    assert!(
+        opening.contains("Teach me") && opening.contains("Waiting 1"),
+        "{opening}"
+    );
+    drop(deliver(&mut f.screen, execute(sent).await));
+    let seq = f.rules_seq();
+    let rules = selected_rules(&f.targets[1]);
+    drop(f.screen.split_answer(seq, Ok(rules)));
+    let page = drawn(&f);
+    (f, page)
+}
+
+#[tokio::test]
+async fn t_opens_teach_me_for_mail_that_is_not_selected() {
+    let (f, page) = teach_the_waiting_mail(Focus::List).await;
+    let (_, window) = f.screen.split.manager.as_ref().expect("Teach me is open");
+    assert_eq!(window.teach_thread(), Some(&f.targets[1]));
+    assert!(page.contains("Waiting 1"), "{page}");
+    assert!(
+        page.contains("> Pending   Split 2"),
+        "the split of the doubt\n{page}"
+    );
+}
+
+/// The palette opens the page from the sidebar too. Teach me needs the list.
+#[tokio::test]
+async fn t_from_the_sidebar_opens_teach_me_too() {
+    let (f, page) = teach_the_waiting_mail(Focus::Sidebar).await;
+    assert!(f.screen.focus == Focus::List);
+    assert!(
+        page.contains("Waiting 1") && page.contains("i Include once   e Exclude once"),
+        "{page}"
+    );
+}

@@ -18,6 +18,8 @@ mod creation;
 mod editor;
 #[path = "splits_keys.rs"]
 mod keys;
+#[path = "splits_learning.rs"]
+mod learning_page;
 #[path = "splits_renewal.rs"]
 mod renewal;
 mod replies;
@@ -56,6 +58,7 @@ pub(crate) enum Page {
     Teach,
     TeachBulk,
     Rules,
+    Learning,
     Delete { id: SplitId, confirm: bool },
     Discard { discard: bool },
 }
@@ -68,6 +71,8 @@ pub(crate) struct UiOutcome {
     pub refresh: bool,
     /// The caller falls back only if its active sidebar row has this identity.
     pub unavailable_split: Option<SplitId>,
+    /// The caller closes this window and opens Teach me for this conversation.
+    pub teach: Option<WaitingConversation>,
 }
 
 pub(crate) struct SplitNotice {
@@ -99,6 +104,7 @@ pub(crate) struct SplitUi {
     rules: Option<(ThreadRef, SplitRulesListResponse)>,
     teach: Option<teach::Teach>,
     bulk: Option<bulk_teach::BulkTeach>,
+    learning: learning_page::Learning,
     field_keys: FieldKeys,
     manage_focus: usize,
     rules_focus: usize,
@@ -140,6 +146,7 @@ impl SplitUi {
             rules: None,
             teach: None,
             bulk: None,
+            learning: learning_page::Learning::default(),
             field_keys,
             manage_focus,
             rules_focus: 0,
@@ -181,6 +188,7 @@ impl SplitUi {
             .as_ref()
             .is_some_and(|work| matches!(work.command, SplitCommand::TeachBulkApply(_)));
         self.bulk_connection_lost();
+        self.learning_connection_lost();
         self.pending = None;
         if let Some(route) = &mut self.route {
             route.forget_preview();
@@ -350,7 +358,13 @@ impl SplitUi {
                     command,
                     SplitCommand::TeachBulkRead(_) | SplitCommand::TeachBulkApply(_)
                 ));
-        if !self.can_send(during_view_refresh) {
+        // The daemon answers the Learning page from its own store, so no refresh holds it.
+        let is_free = if learning_page::of_learning(&command) {
+            !self.closed && self.pending.is_none()
+        } else {
+            self.can_send(during_view_refresh)
+        };
+        if !is_free {
             return None;
         }
         let ticket = next_ticket()?;

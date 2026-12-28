@@ -1,5 +1,6 @@
 //! Correlate dialog replies and project confirmed changes into the open split manager.
 
+use super::learning_page::of_learning;
 use super::*;
 
 impl SplitUi {
@@ -37,6 +38,9 @@ impl SplitUi {
     }
 
     fn reject_command(&mut self, command: &SplitCommand, error: SplitErrorCode) -> UiOutcome {
+        if of_learning(command) {
+            return self.learning_failed(command);
+        }
         self.error = Some(match command {
             SplitCommand::TeachBulkRead(_) | SplitCommand::TeachBulkApply(_) => {
                 self.bulk_failed();
@@ -84,6 +88,12 @@ impl SplitUi {
         code: Option<SplitErrorCode>,
         reason: &str,
     ) -> UiOutcome {
+        if let Some(work) = self
+            .pending
+            .take_if(|work| work.ticket == ticket && of_learning(&work.command))
+        {
+            return self.learning_failed(&work.command);
+        }
         let Some(work) = self.pending.as_ref().filter(|work| work.ticket == ticket) else {
             return self.retired_answer(ticket, code);
         };
@@ -140,6 +150,13 @@ impl SplitUi {
             (SplitCommand::Retry(_), SplitReply::Retry(_)) => {
                 committed("Retry requested.".into(), None)
             }
+            (SplitCommand::Learning(_), SplitReply::Learning(answer)) => self.learning_done(answer),
+            (SplitCommand::HintConsent(request), SplitReply::HintConsent(answer)) => {
+                self.hint_consent_done(request, &answer)
+            }
+            (SplitCommand::HintReset(_), SplitReply::HintReset(answer)) => {
+                self.hint_reset_done(&answer)
+            }
             (command, _) => self.invalid_reply(&command),
         }
     }
@@ -174,6 +191,9 @@ impl SplitUi {
     }
 
     fn invalid_reply(&mut self, command: &SplitCommand) -> UiOutcome {
+        if of_learning(command) {
+            return self.learning_failed(command);
+        }
         match command {
             SplitCommand::TeachBulkRead(_) | SplitCommand::TeachBulkApply(_) => self.bulk_failed(),
             SplitCommand::TeachRead(_)

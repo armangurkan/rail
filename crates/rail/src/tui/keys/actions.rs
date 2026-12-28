@@ -109,6 +109,7 @@ actions! {
     SplitToggle => "split_toggle", [Global], [], "Enable split inboxes (off by default, email content to TypeSafe)";
     SplitSetup => "split_setup", [Global], [], "Jev setup settings";
     SplitManage => "split_manage", [Global], [], "Manage split inboxes";
+    SplitLearning => "split_learning", [Global], [], "Learning: what your choices teach";
     SplitCleanup => "split_cleanup", [Global], [], "Delete saved split data or Jev key";
     SplitCreate => "split_create", [Global], [], "New split inbox";
     SplitEdit => "split_edit", [Global], [], "Edit this split inbox";

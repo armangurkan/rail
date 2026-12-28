@@ -2,7 +2,7 @@
 
 use rail_core::ops::{OpError, splits::*};
 
-use super::{Intent, MailScreen, Pending};
+use super::{Intent, MailScreen, Pending, SplitUi};
 use crate::tui::app::Effect;
 use crate::tui::data::splits_link::{SplitCommand, SplitReply};
 
@@ -262,6 +262,7 @@ impl MailScreen {
         let mut effects = self.refresh_split_rows();
         effects.extend(self.read_opening_teach());
         effects.extend(self.refresh_teach_membership());
+        effects.extend(self.read_window_again(SplitUi::renew_learning));
         self.refresh_palette_split_actions();
         if let Some(intent) = self.split.intent.take() {
             effects.extend(self.apply_split_intent(intent));
@@ -295,7 +296,7 @@ impl MailScreen {
     fn open_from_sorting_list(&mut self, mut snapshot: SplitListResponse) -> Vec<Effect> {
         if !matches!(
             self.split.intent,
-            Some(Intent::Create(_) | Intent::Manage | Intent::TeachBulk { .. })
+            Some(Intent::Create(_) | Intent::Manage | Intent::Learning | Intent::TeachBulk { .. })
         ) {
             return Vec::new();
         }
@@ -322,7 +323,7 @@ impl MailScreen {
             .split
             .intent
             .take()
-            .expect("pending creation or manager");
+            .expect("pending intent of a window");
         navigation.extend(self.open_split_manager(intent, snapshot));
         if let Some((_, manager)) = self.split.manager.as_mut() {
             manager.refresh_view();

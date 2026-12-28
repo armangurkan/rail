@@ -72,7 +72,7 @@ impl MailScreen {
             self.split.learned.early = Some(report);
         }
         self.teach_similar_reported(report.teaches_similar);
-        self.read_teach_again(SplitUi::learned)
+        self.read_window_again(SplitUi::learned)
     }
 
     /// Add to the standing notice of `choice` what it does. Another notice stays as it is.

@@ -490,25 +490,29 @@ impl ExampleRows {
     }
 }
 
-fn draw_sections(
+/// The heights of the header, the choices and the footer in a window of this height. They keep
+/// the answer keys and the selected split together on short screens.
+pub(super) fn section_heights(height: u16, header: usize, footer: usize) -> [u16; 3] {
+    let rows = |count: usize, most: u16| u16::try_from(count).unwrap_or(u16::MAX).min(most);
+    let footer = rows(footer, height.saturating_sub(1));
+    let above_footer = height - footer;
+    let header = rows(header, above_footer.saturating_sub(1));
+    [header, above_footer - header, footer]
+}
+
+pub(super) fn draw_sections(
     frame: &mut Frame,
     area: Rect,
     header: Vec<Row>,
     choices: Vec<Row>,
     footer: Vec<Row>,
 ) {
-    // Keep answer keys and the selected split together on short screens.
-    let footer_height = (footer.len() as u16).min(area.height.saturating_sub(1));
-    let above_footer = area.height - footer_height;
-    let header_height = (header.len() as u16).min(above_footer.saturating_sub(1));
-    let section = |offset, height| Rect::new(area.x, area.y + offset, area.width, height);
-    draw_rows(frame, section(0, header_height), header);
-    draw_rows(
-        frame,
-        section(header_height, above_footer - header_height),
-        choices,
-    );
-    draw_rows(frame, section(above_footer, footer_height), footer);
+    let heights = section_heights(area.height, header.len(), footer.len());
+    let mut y = area.y;
+    for (rows, height) in [header, choices, footer].into_iter().zip(heights) {
+        draw_rows(frame, Rect::new(area.x, y, area.width, height), rows);
+        y += height;
+    }
 }
 
 fn example_label(decision: RuleDecision) -> &'static str {

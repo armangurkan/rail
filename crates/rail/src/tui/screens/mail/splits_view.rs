@@ -11,6 +11,8 @@ use crate::tui::{clock::Clock, modals, text, theme::Theme};
 
 #[path = "splits_teach_bulk_view.rs"]
 mod bulk;
+#[path = "splits_learning_view.rs"]
+mod learning;
 #[path = "splits_view/manage.rs"]
 mod manage;
 #[path = "splits_teach_modal.rs"]
@@ -89,6 +91,10 @@ impl SplitUi {
         if area.width == 0 || area.height == 0 {
             return;
         }
+        if self.page == Page::Learning {
+            self.draw_learning(frame, area, theme, icons, clock);
+            return;
+        }
         if matches!(self.page, Page::Teach | Page::TeachBulk) {
             let modal = TeachModal::new(area, self.title());
             if self.page == Page::Teach {
@@ -164,6 +170,7 @@ impl SplitUi {
             Page::Teach => "Teach me",
             Page::TeachBulk => "Teach selected conversations",
             Page::Rules => "Why is this here?",
+            Page::Learning => self.learning.title(),
             Page::Delete { .. } => "Delete split",
             Page::Discard { .. } => "Discard changes?",
         }
@@ -177,7 +184,7 @@ impl SplitUi {
             }
             Page::Editor => self.editor_rows(rows, width, theme, icons),
             Page::Route => self.route_rows(rows, width, theme, icons),
-            Page::Teach | Page::TeachBulk => {}
+            Page::Teach | Page::TeachBulk | Page::Learning => {}
             Page::Rules => self.rules_rows(rows, width, theme, icons),
             Page::Delete { id, confirm } => {
                 let name = self

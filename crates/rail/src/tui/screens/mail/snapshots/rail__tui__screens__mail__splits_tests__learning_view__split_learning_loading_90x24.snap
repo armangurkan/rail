@@ -1,0 +1,19 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: at_90x24(&loading)
+---
+
+
+
+
+
+
+
+
+
+
+                          ┌ Learning ──────────────────────────┐
+                          │ Loading what your choices teach... │
+                          │                                    │
+                          │ Esc Close                          │
+                          └────────────────────────────────────┘

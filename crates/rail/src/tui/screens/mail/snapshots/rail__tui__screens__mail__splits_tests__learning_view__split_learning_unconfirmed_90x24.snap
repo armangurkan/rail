@@ -1,0 +1,27 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: "drawn(&ui, width, height, Icons::Ascii)"
+---
+
+
+ ┌ Learning ────────────────────────────────────────────────────────────────────────────┐
+ │ Rail could not confirm the stop. The table shows if hints are still on.              │
+ │ Rail could not read what your choices teach. r reads again.                          │
+ │ 2 conversations wait for your answer. Press t.                                       │
+ │   SPLIT                                    CHOICES  HINT         WRONG WITH  WITHOUT │
+ │ work@example.test   Hints for Jev: on                                                │
+ │ > Billing                                    1,323  in use             1/20    18/20 │
+ │    In use since: Sep 18. Test: 1 of 20 answers wrong with the hint, 18 of 20 without │
+ │    it.                                                                               │
+ │    New mail: you corrected 1 of 14 answers with the hint and 2 of 5 without it.      │
+ │    Hint: "Past choices of the user: conversations from the sender of the first       │
+ │    received message belong to this criterion. Weigh this together with the text of   │
+ │    the messages."                                                                    │
+ │    Examples: 104 of these choices compare new mail.                                  │
+ │    Last training of the local model: Sep 18, CPU, 34 examples, 8 ms.                 │
+ │   Needs reply                                   12  too few                          │
+ │ home@example.test   Hints for Jev: off                                               │
+ │   Travel                                         0  off                              │
+ │ h Stop hints   t Teach me   r Read again                                             │
+ │ Up/Down Select   Esc Close                                                           │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

@@ -1,0 +1,19 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: at_90x24(&failed)
+---
+
+
+
+
+
+
+
+
+
+              ┌ Learning ───────────────────────────────────────────────────┐
+              │ Rail could not read what your choices teach. r reads again. │
+              │                                                             │
+              │ r Read again                                                │
+              │ Esc Close                                                   │
+              └─────────────────────────────────────────────────────────────┘

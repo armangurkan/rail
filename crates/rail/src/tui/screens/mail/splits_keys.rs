@@ -58,6 +58,9 @@ impl SplitUi {
                 self.escape_key(key)
             };
         }
+        if self.page == Page::Learning {
+            return self.learning_key(key);
+        }
         // Rail renews the preview by itself; an Enter meanwhile waits for the renewed number.
         if self.page == Page::Route && key.code == KeyCode::Enter && self.keep_route_wish() {
             return UiOutcome::default();
@@ -86,6 +89,7 @@ impl SplitUi {
             Page::Teach => self.teach_key(key),
             Page::TeachBulk => self.bulk_key(key),
             Page::Rules => self.rules_key(key),
+            Page::Learning => self.learning_key(key),
             Page::Delete { id, confirm } => self.delete_key(key, id, confirm),
             Page::Discard { discard } => self.discard_key(key, discard),
         }
@@ -127,6 +131,9 @@ impl SplitUi {
     }
 
     fn escape_key(&mut self, key: KeyEvent) -> UiOutcome {
+        if self.page == Page::Learning && self.learning.step_back() {
+            return UiOutcome::default();
+        }
         if self.page == Page::Teach && self.close_example_prompt() {
             return UiOutcome::default();
         }
@@ -142,7 +149,11 @@ impl SplitUi {
         (self.pending.is_some() && !self.renewal_runs())
             || matches!(
                 self.page,
-                Page::Manage | Page::ChooseCriterion | Page::Teach | Page::TeachBulk
+                Page::Manage
+                    | Page::ChooseCriterion
+                    | Page::Teach
+                    | Page::TeachBulk
+                    | Page::Learning
             )
     }
 

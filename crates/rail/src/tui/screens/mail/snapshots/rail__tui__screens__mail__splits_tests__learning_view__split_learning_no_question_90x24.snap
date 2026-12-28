@@ -1,0 +1,20 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: at_90x24(&no_question)
+---
+
+
+
+
+
+
+
+
+
+ ┌ Learning ────────────────────────────────────────────────────────────────────────────┐
+ │   SPLIT                                    CHOICES  HINT         WRONG WITH  WITHOUT │
+ │ home@example.test   Hints for Jev: off                                               │
+ │ > No enabled split with a question.                                                  │
+ │ h Hints for Jev                                                                      │
+ │ Esc Close                                                                            │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

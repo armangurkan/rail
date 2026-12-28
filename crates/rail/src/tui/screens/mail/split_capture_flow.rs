@@ -332,10 +332,28 @@ impl MailScreen {
             );
             return self.read_split_snapshot();
         }
-        let thread = &targets[0];
-        let subject = self.teach_subject(thread);
+        let subject = self.teach_subject(&targets[0]);
+        self.open_teach_for(targets[0].clone(), source, subject)
+    }
+
+    /// Teach me for mail that waits for an answer, in the place of the open window.
+    pub(super) fn open_waiting_teach(&mut self, next: WaitingConversation) -> Vec<Effect> {
+        self.split.manager = None;
+        // The palette opens the window from the sidebar too, and there Teach me takes no answer.
+        if self.focus == Focus::Sidebar {
+            self.focus = Focus::List;
+        }
+        self.open_teach_for(next.thread, Some(next.split_id), Some(next.subject))
+    }
+
+    fn open_teach_for(
+        &mut self,
+        thread: ThreadRef,
+        source: Option<SplitId>,
+        subject: Option<String>,
+    ) -> Vec<Effect> {
         self.split.opening_teach = Some(OpeningTeach {
-            thread: thread.clone(),
+            thread,
             source,
             subject,
             error: None,

@@ -78,7 +78,8 @@ pub enum LeasePurpose {
 
 /// What Jev reads about the habit. The words hold no address, no number and nothing that a person
 /// wrote.
-pub(crate) const fn habit(form: HintForm, included: bool) -> &'static str {
+#[must_use]
+pub const fn habit(form: HintForm, included: bool) -> &'static str {
     match (form, included) {
         (HintForm::Soft, true) => {
             "Past choices of the user: conversations from the sender of the first received \

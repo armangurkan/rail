@@ -34,6 +34,7 @@ pub(super) enum Intent {
     Cleanup,
     Settings,
     Manage,
+    Learning,
     TeachBulk {
         threads: Vec<ThreadRef>,
         source: Option<SplitId>,
@@ -142,6 +143,8 @@ impl MailScreen {
                         || !snapshot.definitions.is_empty())
             }),
             Action::SplitManage => self.ctx.split_setup_recorded || can_create,
+            // Its way to Teach me needs the list or the reader, not a message.
+            Action::SplitLearning => can_create && self.focus != super::Focus::Compose,
             Action::SplitCreate => can_create,
             Action::SplitNext | Action::SplitPrevious => self.sidebar.split_rows().next().is_some(),
             Action::SplitEdit => {
@@ -165,6 +168,15 @@ impl MailScreen {
             {
                 "Repair Jev setup"
             }
+            Action::SplitLearning
+                if self
+                    .split
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| !snapshot.waiting.is_empty()) =>
+            {
+                "Learning: mail waits for your answer"
+            }
             _ => action.description(),
         }
     }
@@ -178,6 +190,7 @@ impl MailScreen {
             Action::SplitCleanup => Intent::Cleanup,
             Action::SplitSetup => Intent::Settings,
             Action::SplitManage => Intent::Manage,
+            Action::SplitLearning => Intent::Learning,
             Action::SplitCreate => Intent::Create(self.split_creation_target()),
             Action::SplitEdit => Intent::Edit,
             Action::SplitNext | Action::SplitPrevious => {
@@ -203,8 +216,10 @@ impl MailScreen {
         if self.reopens_left_setup(&intent) && self.reopen_split_setup(None) {
             return Vec::new();
         }
-        if matches!(intent, Intent::Create(_) | Intent::Manage)
-            && self.split.definitions_current
+        if matches!(
+            intent,
+            Intent::Create(_) | Intent::Manage | Intent::Learning
+        ) && self.split.definitions_current
             && let Some(snapshot) = self.split.snapshot.clone()
         {
             let mut effects = self.open_split_manager(intent, snapshot);
@@ -349,10 +364,10 @@ impl MailScreen {
     }
 
     pub(super) fn refresh_teach_membership(&mut self) -> Vec<Effect> {
-        self.read_teach_again(SplitUi::refresh_teach)
+        self.read_window_again(SplitUi::refresh_teach)
     }
 
-    pub(super) fn read_teach_again(
+    pub(super) fn read_window_again(
         &mut self,
         read: impl FnOnce(&mut SplitUi) -> Option<SplitEffect>,
     ) -> Vec<Effect> {
@@ -398,7 +413,7 @@ impl MailScreen {
                 self.offer_split_cleanup(&snapshot);
                 Vec::new()
             }
-            Intent::Create(_) if !self.split_enabled() => {
+            Intent::Create(_) | Intent::Learning if !self.split_enabled() => {
                 self.status
                     .notify("Split inboxes are currently unavailable.", self.tick);
                 Vec::new()
@@ -411,6 +426,7 @@ impl MailScreen {
                 Vec::new()
             }
             Intent::Manage
+            | Intent::Learning
             | Intent::Create(_)
             | Intent::CreateAfterSetup
             | Intent::Edit
@@ -425,7 +441,9 @@ impl MailScreen {
             manager.select(id);
         }
         let mut effects = Vec::new();
+        let mut first = UiOutcome::default();
         match intent {
+            Intent::Learning => first = manager.open_learning(),
             Intent::TeachBulk { threads, source } => manager.open_bulk_teach(threads, source),
             Intent::Create(Some(target)) => {
                 let thread = target.thread_id;
@@ -448,6 +466,7 @@ impl MailScreen {
         }
         self.split.manager = Some((instance, manager));
         self.chord.clear();
+        effects.extend(self.split_manager_outcome(instance, first));
         effects
     }
 
@@ -605,12 +624,12 @@ impl MailScreen {
         result: Result<SplitReply, OpError>,
     ) -> Vec<Effect> {
         // A current Preview is a read; invalidated snapshots still need refresh.
-        let teach_read = matches!(
+        let plain_read = matches!(
             &result,
-            Ok(SplitReply::TeachRead(_) | SplitReply::TeachBulkRead(_))
+            Ok(SplitReply::TeachRead(_) | SplitReply::TeachBulkRead(_) | SplitReply::Learning(_))
         );
         let refresh_after_success = result.is_ok()
-            && !teach_read
+            && !plain_read
             && (!self.split.snapshot_current || !matches!(&result, Ok(SplitReply::Preview(_))));
         let (notice_current, mut effects) = action_seq.map_or((true, Vec::new()), |seq| {
             self.split_commit_answer(seq, &result)
@@ -678,6 +697,9 @@ impl MailScreen {
         }
         if outcome.close {
             self.split.manager = None;
+        }
+        if let Some(next) = outcome.teach {
+            effects.extend(self.open_waiting_teach(next));
         }
         if outcome.refresh {
             effects.extend(self.read_split_snapshot());

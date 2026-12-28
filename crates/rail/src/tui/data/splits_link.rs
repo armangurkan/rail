@@ -54,6 +54,9 @@ pub(crate) enum SplitCommand {
     Reset(SplitRulesResetRequest),
     Undo(SplitUndoRequest),
     Retry(SplitRetryRequest),
+    Learning(SplitLearningRequest),
+    HintConsent(SplitHintConsentRequest),
+    HintReset(SplitHintResetRequest),
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +75,9 @@ pub(crate) enum SplitReply {
     Reset(SplitRulesResetResponse),
     Undo(SplitUndoResponse),
     Retry(SplitRetryResponse),
+    Learning(SplitLearningResponse),
+    HintConsent(SplitHintConsentResponse),
+    HintReset(SplitHintResetResponse),
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +135,9 @@ impl SplitCommand {
             Self::Reset(_) => op::SplitRulesReset::NAME,
             Self::Undo(_) => op::SplitUndo::NAME,
             Self::Retry(_) => op::SplitRetry::NAME,
+            Self::Learning(_) => op::SplitLearningRead::NAME,
+            Self::HintConsent(_) => op::SplitHintConsent::NAME,
+            Self::HintReset(_) => op::SplitHintReset::NAME,
         }
     }
 
@@ -153,6 +162,9 @@ impl SplitCommand {
             Self::Reset(request) => serde_json::to_value(request),
             Self::Undo(request) => serde_json::to_value(request),
             Self::Retry(request) => serde_json::to_value(request),
+            Self::Learning(request) => serde_json::to_value(request),
+            Self::HintConsent(request) => serde_json::to_value(request),
+            Self::HintReset(request) => serde_json::to_value(request),
         }
     }
 
@@ -181,6 +193,9 @@ impl SplitCommand {
             Self::Reset(_) => serde_json::from_value(value).map(SplitReply::Reset),
             Self::Undo(_) => serde_json::from_value(value).map(SplitReply::Undo),
             Self::Retry(_) => serde_json::from_value(value).map(SplitReply::Retry),
+            Self::Learning(_) => serde_json::from_value(value).map(SplitReply::Learning),
+            Self::HintConsent(_) => serde_json::from_value(value).map(SplitReply::HintConsent),
+            Self::HintReset(_) => serde_json::from_value(value).map(SplitReply::HintReset),
         }
     }
 
@@ -221,6 +236,15 @@ impl SplitCommand {
             }
             Self::Undo(request) => call::<op::SplitUndo>(connector, request, Undo).await,
             Self::Retry(request) => call::<op::SplitRetry>(connector, request, Retry).await,
+            Self::Learning(request) => {
+                call::<op::SplitLearningRead>(connector, request, Learning).await
+            }
+            Self::HintConsent(request) => {
+                call::<op::SplitHintConsent>(connector, request, HintConsent).await
+            }
+            Self::HintReset(request) => {
+                call::<op::SplitHintReset>(connector, request, HintReset).await
+            }
         }
     }
 }

@@ -115,8 +115,21 @@ fn name_accounts(text: &mut String, what: &str, accounts: &[String]) {
 }
 
 fn describe_training(text: &mut String, job: &rail_core::ops::daemon::SplitTrainingStatus) {
-    use crate::cmd::text::escape_field;
     use std::fmt::Write as _;
+
+    let plural = if job.signed_examples == 1 { "" } else { "s" };
+    let _ = write!(
+        text,
+        "\nLast Teach me update used {} ({} signed example{plural}).{}",
+        training_device(job),
+        job.signed_examples,
+        training_fallback(job)
+    );
+}
+
+/// The device of a training: `CPU`, or `Metal on Apple M5`.
+pub(crate) fn training_device(job: &rail_core::ops::daemon::SplitTrainingStatus) -> String {
+    use crate::cmd::text::escape_field;
 
     let backend = match job.backend.as_str() {
         "cpu" => "CPU",
@@ -125,23 +138,23 @@ fn describe_training(text: &mut String, job: &rail_core::ops::daemon::SplitTrain
         "dx12" => "DirectX 12",
         name => name,
     };
-    let _ = write!(
-        text,
-        "\nLast Teach me update used {}",
-        escape_field(backend, 32)
-    );
-    if let Some(device) = &job.device_name {
-        let _ = write!(text, " on {}", escape_field(device, 96));
+    let backend = escape_field(backend, 32);
+    match &job.device_name {
+        Some(device) => format!("{backend} on {}", escape_field(device, 96)),
+        None => backend,
     }
-    let plural = if job.signed_examples == 1 { "" } else { "s" };
-    let _ = write!(text, " ({} signed example{plural}).", job.signed_examples);
+}
+
+/// Why a training did not use a GPU, as a sentence after a space. Empty when nothing failed.
+pub(crate) fn training_fallback(job: &rail_core::ops::daemon::SplitTrainingStatus) -> String {
     match job.fallback_reason.as_deref() {
-        Some("no_hardware") => text.push_str(" Rail found no usable hardware GPU."),
-        Some("device_error") => text.push_str(" The GPU could not complete this update."),
-        Some(other) => {
-            let _ = write!(text, " CPU fallback ({}).", escape_field(other, 96));
-        }
-        None => {}
+        Some("no_hardware") => " Rail found no usable hardware GPU.".to_owned(),
+        Some("device_error") => " The GPU could not complete this update.".to_owned(),
+        Some(other) => format!(
+            " CPU fallback ({}).",
+            crate::cmd::text::escape_field(other, 96)
+        ),
+        None => String::new(),
     }
 }
 

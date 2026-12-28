@@ -1,0 +1,16 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: "drawn(&consent_page(), width, height, icons)"
+---
+Hints for Jev
+Rail can add a short hint to your
+question, for example "Past choices of
+the user: conversations from the sender
+of the first received message belong to
+this criterion." The hint comes from
+your own choices.
+With hints on, Jev also gets this for
+the account home@example.test:
+- how you filed earlier mail from the
+  sender of the mail: in the split, or
+Down Read on   Esc Back

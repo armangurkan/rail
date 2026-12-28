@@ -1,0 +1,16 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
+expression: "drawn(&ui, width, height, Icons::Ascii)"
+---
+Learning
+Rail could not confirm the stop. The
+table shows if hints are still on.
+Rail could not read what your choices
+teach. r reads again.
+2 conversations wait for your answer.
+Press t.
+  SPLIT             CHOICES  HINT
+> Billing             1,323  in use
+   In use since: Sep 18. Test: 1 of 20
+h Stop hints   t Teach me   r Read again
+Up/Down Select   Esc Close
