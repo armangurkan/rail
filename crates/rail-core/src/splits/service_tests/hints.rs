@@ -48,11 +48,16 @@ async fn lessons_and_hint() -> (Fixture, SplitId) {
     (fixture, split)
 }
 
-/// Jev answers at once here, and then one look of the worker takes only some of the mail.
+/// Jev answers at once here, and then one look of the worker takes only some of the mail. At the
+/// end the worker rests, so a test can write its mail step by step, and no look sees half of it.
 async fn all_answered(fixture: &Fixture) {
     let waiting = "SELECT count(*) FROM split_jobs WHERE suspended=0";
     for _ in 0..20 {
         if fixture.scalar(waiting) == 0 {
+            // The last answer asked for one more look. The first wake can go before that look,
+            // and the second one comes after it.
+            fixture.service.wake().await.unwrap();
+            fixture.service.wake().await.unwrap();
             return;
         }
         fixture.service.wake().await.unwrap();
