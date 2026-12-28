@@ -26,6 +26,8 @@ use crate::store::{Store, splits};
 use crate::sync::ProviderFactory;
 use crate::test_support::{daemon_context, logged};
 
+#[path = "split_hint_tests/approval.rs"]
+mod approval;
 #[path = "split_hint_tests/learning.rs"]
 mod learning;
 #[path = "split_hint_tests/new_test.rs"]
@@ -723,6 +725,11 @@ fn the_status_answers_when_the_store_cannot_be_read() {
     let words = "the accounts with hints could not be read";
     let lines: Vec<_> = log.lines().filter(|line| line.contains(words)).collect();
     assert!(!lines.is_empty(), "{log}");
+    let is_only_a_code = |line: &&str| {
+        let code = line.split_once(words).unwrap().1.strip_prefix(" code=");
+        code.is_some_and(|code| code.chars().all(char::is_alphabetic))
+    };
+    assert!(lines.iter().all(is_only_a_code), "{lines:?}");
     assert!(
         !lines.iter().any(|line| line.contains(ACCOUNT)),
         "{lines:?}"
