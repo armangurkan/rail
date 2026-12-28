@@ -24,7 +24,7 @@ mod transaction;
 pub use cleanup::confirm_cleanup;
 pub(crate) use cleanup::take_cleanup;
 pub(crate) use hint::take_hint;
-pub use hint::{confirm_hint, discard_hint};
+pub use hint::{HintChoice, confirm_hint, discard_hint};
 pub(crate) use transaction::{has_pending, prepare, settle};
 
 /// Increment whenever the disclosure, recipient or data uses change.

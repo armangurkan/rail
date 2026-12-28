@@ -2,9 +2,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use rail_core::daemon::Connector;
 use rail_core::ops::OpError;
+use tokio::sync::Notify;
 
 use super::fixture::Fixture;
 use super::*;
@@ -71,6 +74,17 @@ async fn change(fixture: &Fixture, ui: &mut SplitUi, change: SplitEffect) -> Opt
 fn key_press(fixture: &Fixture) -> PathBuf {
     let folder = &fixture.paths.runtime_dir;
     folder.join("split-hint-confirmation.json")
+}
+
+/// Waits for the record of a key press to come or to go, and leaves each request alone.
+async fn until_key_press(fixture: &Fixture, exists: bool) {
+    let look = async {
+        while key_press(fixture).exists() != exists {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let wait = tokio::time::timeout(Duration::from_secs(10), look).await;
+    wait.unwrap_or_else(|_| panic!("the record of a key press, wanted: {exists}"));
 }
 
 /// A folder stands in the place of the file that holds a confirmation.
@@ -164,6 +178,42 @@ async fn a_request_that_did_not_arrive_leaves_no_key_press_behind() {
         let (_, answer) = request.execute(&nobody).await;
         answer.expect_err("nobody listens");
         assert!(!key_press(&fixture).exists());
+    }
+}
+
+/// Rail closes, so nobody waits for the answer: while the request is open, or already while Rail
+/// writes the record.
+#[tokio::test]
+async fn a_request_that_is_cancelled_leaves_no_key_press_behind() {
+    let mut fixture = Fixture::new().await;
+    let yes = say_yes(&mut page(&fixture).await);
+    let wish = new_test(&fixture).await;
+    fixture.stop().await;
+    let asked = Arc::new(Notify::new());
+    let start = asked.clone();
+    let silent = Connector::new(
+        fixture.paths.clone(),
+        Arc::new(move || {
+            start.notify_one();
+            Ok(())
+        }),
+    );
+    for request in [yes, wish] {
+        let mut open = Box::pin(request.clone().execute(&silent));
+        tokio::select! {
+            _ = &mut open => panic!("nobody answers"),
+            () = asked.notified() => {}
+        }
+        assert!(key_press(&fixture).exists(), "the request took it along");
+        drop(open);
+        assert!(!key_press(&fixture).exists(), "nobody waits for the answer");
+
+        let mut writing = Box::pin(request.execute(&silent));
+        let first = std::future::poll_fn(|cx| Poll::Ready(writing.as_mut().poll(cx))).await;
+        assert!(first.is_pending());
+        until_key_press(&fixture, true).await;
+        drop(writing);
+        until_key_press(&fixture, false).await;
     }
 }
 

@@ -15,7 +15,7 @@ use crate::ops::{
 };
 use crate::paths::Paths;
 use crate::provider::mock::{MockProvider, envelope};
-use crate::splits::hosted_consent::{confirm_hint, record_fixture_consent};
+use crate::splits::hosted_consent::{HintChoice, confirm_hint, record_fixture_consent};
 use crate::splits::jev::JevError;
 use crate::splits::service::{SplitEvaluator, SystemClock};
 use crate::splits::{
@@ -396,13 +396,13 @@ impl Session {
 
     /// Say yes, as the window does after the person agreed.
     async fn agree(&self, account: &str) -> Result<Vec<String>, OpError> {
-        confirm_hint(&self.paths, account).unwrap();
+        confirm_hint(&self.paths, account, HintChoice::Allow).unwrap();
         self.request(account, true).await
     }
 
     /// Ask for a new test, as the window does after the person pressed its key.
     async fn reset(&self, account: &str, split_id: SplitId) -> Result<bool, OpError> {
-        confirm_hint(&self.paths, account).unwrap();
+        confirm_hint(&self.paths, account, HintChoice::NewTest(split_id)).unwrap();
         self.request_reset(account, split_id).await
     }
 
@@ -519,7 +519,7 @@ async fn one_confirmation_counts_once() {
 #[tokio::test]
 async fn a_confirmation_for_another_account_is_refused_and_used_up() {
     let s = Session::start().await;
-    confirm_hint(&s.paths, OTHER).unwrap();
+    confirm_hint(&s.paths, OTHER, HintChoice::Allow).unwrap();
     assert_eq!(refused(s.request(ACCOUNT, true).await), not_confirmed());
     assert_eq!(refused(s.request(OTHER, true).await), not_confirmed());
     assert_eq!(s.count(APPROVED), 0);

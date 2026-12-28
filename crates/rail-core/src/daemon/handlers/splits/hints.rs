@@ -5,7 +5,7 @@
 //! or asks for a new test, and each of these requests uses one up.
 
 use super::*;
-use crate::splits::hosted_consent;
+use crate::splits::hosted_consent::{self, HintChoice};
 
 const NO_YES: &str = "agree to the hints in Rail first";
 const NO_NEW_TEST: &str = "start the new test in Rail first";
@@ -17,7 +17,7 @@ pub(in crate::daemon::handlers) async fn hint_consent(
     let ctx = &call.ctx;
     let account = address(&request.account)?;
     if request.allow {
-        take_confirmation(ctx, account.clone(), NO_YES).await?;
+        take_confirmation(ctx, account.clone(), HintChoice::Allow).await?;
         let (_edit, config, _) = active_config(ctx).await?;
         let account_id = sorted_account(ctx, &config, account).await?;
         let enabled = config.general.teach_similar;
@@ -67,10 +67,10 @@ pub(in crate::daemon::handlers) async fn hint_reset(
 ) -> Result<SplitHintResetResponse, OpError> {
     let ctx = &call.ctx;
     let account = address(&request.account)?;
-    take_confirmation(ctx, account.clone(), NO_NEW_TEST).await?;
+    let split_id = request.split_id;
+    take_confirmation(ctx, account.clone(), HintChoice::NewTest(split_id)).await?;
     let (_edit, config, _) = active_config(ctx).await?;
     let account_id = sorted_account(ctx, &config, account).await?;
-    let split_id = request.split_id;
     match write(
         ctx,
         SplitWrite::ResetHint {
@@ -118,21 +118,25 @@ pub(in crate::daemon::handlers) async fn accounts_with_hints(ctx: &DaemonContext
 }
 
 /// Use the confirmation of the window up. That stays so when a later step refuses the request.
-/// `without` says what the person has to do when there is none.
+/// Without one for exactly this choice, the answer says what the person has to do.
 async fn take_confirmation(
     ctx: &DaemonContext,
     account: String,
-    without: &'static str,
+    choice: HintChoice,
 ) -> Result<(), OpError> {
     let paths = ctx.paths.clone();
     ctx.blocking(move || {
-        let confirmed = hosted_consent::take_hint(&paths, &account).map_err(|e| {
+        let confirmed = hosted_consent::take_hint(&paths, &account, choice).map_err(|e| {
             OpError::io(ErrorCode::Config, "reading the confirmation for hints", &e)
         })?;
-        if !confirmed {
-            return Err(OpError::invalid_input(without).with_detail("setup_required"));
+        if confirmed {
+            return Ok(());
         }
-        Ok(())
+        let without = match choice {
+            HintChoice::Allow => NO_YES,
+            HintChoice::NewTest(_) => NO_NEW_TEST,
+        };
+        Err(OpError::invalid_input(without).with_detail("setup_required"))
     })
     .await
 }

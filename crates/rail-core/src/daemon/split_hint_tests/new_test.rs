@@ -17,7 +17,7 @@ async fn a_program_without_the_key_press_of_the_person_starts_no_new_test() {
         refused(s.request_reset(ACCOUNT, split).await),
         no_new_test()
     );
-    confirm_hint(&s.paths, OTHER).unwrap();
+    confirm_hint(&s.paths, OTHER, HintChoice::NewTest(split)).unwrap();
     assert_eq!(
         refused(s.request_reset(ACCOUNT, split).await),
         no_new_test()
@@ -25,6 +25,25 @@ async fn a_program_without_the_key_press_of_the_person_starts_no_new_test() {
     assert_eq!(refused(s.request_reset(OTHER, split).await), no_new_test());
     assert_eq!(s.count(NOT_BETTER), 1, "the result stays");
     assert_eq!(s.hints().len(), sent, "and nothing goes to Jev");
+    s.daemon.stop().await;
+}
+
+/// A yes for the account starts no new test, a new test is no yes, and each split has its own.
+#[tokio::test]
+async fn a_key_press_counts_only_for_its_own_choice() {
+    let s = Session::start_with_a_hint_that_does_not_help().await;
+    let split = s.jev.split;
+    for other in [HintChoice::Allow, HintChoice::NewTest(SplitId::new())] {
+        confirm_hint(&s.paths, ACCOUNT, other).unwrap();
+        let reset = s.request_reset(ACCOUNT, split).await;
+        assert_eq!(refused(reset), no_new_test(), "{other:?}");
+    }
+    assert_eq!(s.count(NOT_BETTER), 1, "the result stays");
+
+    assert!(s.request(ACCOUNT, false).await.unwrap().is_empty());
+    confirm_hint(&s.paths, ACCOUNT, HintChoice::NewTest(split)).unwrap();
+    assert_eq!(refused(s.request(ACCOUNT, true).await), not_confirmed());
+    assert_eq!(s.count(APPROVED), 0);
     s.daemon.stop().await;
 }
 

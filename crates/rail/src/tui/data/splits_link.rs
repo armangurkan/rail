@@ -6,7 +6,8 @@ use rail_core::daemon::Connector;
 use rail_core::ops::op::{self, Operation};
 use rail_core::ops::splits::*;
 use rail_core::ops::{ErrorCode, OpError};
-use rail_core::splits::hosted_consent;
+use rail_core::paths::Paths;
+use rail_core::splits::hosted_consent::{self, HintChoice};
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -243,7 +244,8 @@ impl SplitCommand {
             Self::HintConsent(request) => allow_or_stop(connector, request).await,
             Self::HintReset(request) => {
                 let reset = call::<op::SplitHintReset>(connector, request, HintReset);
-                with_key_press(connector, &request.account, reset).await
+                let choice = HintChoice::NewTest(request.split_id);
+                with_key_press(connector, &request.account, choice, reset).await
             }
         }
     }
@@ -273,40 +275,59 @@ async fn allow_or_stop(
 ) -> Result<SplitReply, OpError> {
     let change = call::<op::SplitHintConsent>(connector, request, SplitReply::HintConsent);
     if request.allow {
-        with_key_press(connector, &request.account, change).await
+        with_key_press(connector, &request.account, HintChoice::Allow, change).await
     } else {
         change.await
     }
 }
 
+/// The record of a key press, until the daemon answered. It goes when the request fails, and also
+/// when nobody waits for the answer any more, because Rail closes: no later request may use it.
+struct KeyPress(Option<Paths>);
+
+impl KeyPress {
+    fn record(paths: Paths, account: &str, choice: HintChoice) -> std::io::Result<Self> {
+        hosted_consent::confirm_hint(&paths, account, choice)?;
+        Ok(Self(Some(paths)))
+    }
+
+    /// The daemon took the record.
+    fn used(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for KeyPress {
+    fn drop(&mut self) {
+        let discarded = self
+            .0
+            .take()
+            .map(|paths| hosted_consent::discard_hint(&paths));
+        if let Some(Err(error)) = discarded {
+            tracing::warn!(kind = ?error.kind(), "the record of a key press stays until it expires");
+        }
+    }
+}
+
 /// Only the page Learning queues a yes or a new test, after the person pressed the key for it.
 /// Rail records the key press out of band, because a request body alone cannot prove that a
-/// person acted. `request` starts only after that. When it fails, the record goes too: no later
-/// request may use this key press.
+/// person acted. `request` starts only after that.
 async fn with_key_press(
     connector: &Connector,
     account: &str,
+    choice: HintChoice,
     request: impl Future<Output = Result<SplitReply, OpError>>,
 ) -> Result<SplitReply, OpError> {
     let (paths, person) = (connector.paths().clone(), account.to_owned());
-    on_disk(move || hosted_consent::confirm_hint(&paths, &person)).await?;
-    let answer = request.await;
-    if answer.is_err() {
-        let paths = connector.paths().clone();
-        if let Err(error) = on_disk(move || hosted_consent::discard_hint(&paths)).await {
-            tracing::warn!(code = ?error.code, "the record of a key press stays until it expires");
-        }
-    }
-    answer
-}
-
-async fn on_disk(
-    work: impl FnOnce() -> std::io::Result<()> + Send + 'static,
-) -> Result<(), OpError> {
-    tokio::task::spawn_blocking(work)
+    let key_press = tokio::task::spawn_blocking(move || KeyPress::record(paths, &person, choice))
         .await
         .map_err(|_| OpError::internal("hint confirmation task interrupted"))?
-        .map_err(|_| OpError::internal("could not record the confirmation for hints"))
+        .map_err(|_| OpError::internal("could not record the confirmation for hints"))?;
+    let answer = request.await;
+    if answer.is_ok() {
+        key_press.used();
+    }
+    answer
 }
 
 async fn call_rules(
