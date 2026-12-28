@@ -164,22 +164,22 @@ it has now or gets later. With hints on, Jev also receives:
   Jev gets this mail only when it must answer for another split, or when nothing
   on your computer files it any more. Rail sends it to find lessons that are
   wrong.
-- for a test before use, up to 20 conversations for each split that you filed
+- for a test before use, for each split up to 20 conversations that you filed
   yourself and that Jev received before. They can be outside your Inbox now. A
   new test sends them again: after a change of your question, after more
   choices, after a change of Jev, when you allow hints again, or when you press
   `x`. In one test a conversation goes to Jev up to three times, when Jev gives
   no answer or changes its model.
 
-Rail sends a test, or asks about a lesson, only while at least half of your
-daily limit is left for new mail. To turn hints off, press `h` in **Learning**,
-then `y`. Rail then sends no hint and none of this extra mail, and Jev's answers
-without the hint count again. Rail deletes the approval, the results of the
-tests and each test that still runs. What Jev said about single conversations
-stays in the database without an effect, until Jev answers about them again.
-Rail cannot call back what it sent. An approval for hints ends with the approval
-of the account for hosted sorting. It stands in Rail's database, so an older
-copy of the database brings back the approval of that time. [Using
+If the day has a limit, Rail sends a test, or asks about a lesson, only while at
+least half of it is left for new mail. To turn hints off, press `h` in
+**Learning**, then `y`. Rail then sends no hint and none of this extra mail, and
+Jev's answers without the hint count again. Rail deletes the approval, the
+results of the tests and each test that still runs. What Jev said about single
+conversations stays in the database without an effect, until Jev answers about
+them again. Rail cannot call back what it sent. An approval for hints ends with
+the approval of the account for hosted sorting. It stands in Rail's database, so
+an older copy of the database brings back the approval of that time. [Using
 hints](reading.md#hints-for-jev)
 
 TypeSafe says it does not train Jev on customer inputs or outputs. Its standard

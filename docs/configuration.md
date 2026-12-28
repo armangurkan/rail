@@ -227,7 +227,8 @@ A build that has `teach_similar` but not the window **Learning** ignores [hints 
 Jev](reading.md#hints-for-jev). To go back to such a build:
 
 1. Open **Learning** (`:learning`).
-2. For each account with the line `Hints for Jev: on`, press `h`, then `y`.
+2. For each account with the line `Hints for Jev: on` or `Hints for Jev: paused`, press `h`, then
+   `y`.
 3. Quit every Rail window.
 4. Run `rail daemon stop`.
 5. Install the older build and start it.
