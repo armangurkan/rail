@@ -239,9 +239,7 @@ impl SplitCommand {
             Self::Learning(request) => {
                 call::<op::SplitLearningRead>(connector, request, Learning).await
             }
-            Self::HintConsent(request) => {
-                call::<op::SplitHintConsent>(connector, request, HintConsent).await
-            }
+            Self::HintConsent(request) => confirm_and_allow(connector, request).await,
             Self::HintReset(request) => {
                 call::<op::SplitHintReset>(connector, request, HintReset).await
             }
@@ -264,6 +262,26 @@ async fn confirm_and_cleanup(
     .map_err(|_| OpError::internal("split cleanup confirmation task interrupted"))?
     .map_err(|_| OpError::internal("could not record split cleanup confirmation"))?;
     call::<op::SplitCleanup>(connector, request, |_| SplitReply::Cleanup).await
+}
+
+/// Only the page Learning queues this effect, after the person read the text and pressed the key
+/// for yes. The yes is recorded out of band, because a request body alone cannot prove that a
+/// person agreed. A stop needs no proof.
+async fn confirm_and_allow(
+    connector: &Connector,
+    request: &SplitHintConsentRequest,
+) -> Result<SplitReply, OpError> {
+    if request.allow {
+        let paths = connector.paths().clone();
+        let account = request.account.clone();
+        tokio::task::spawn_blocking(move || {
+            rail_core::splits::hosted_consent::confirm_hint(&paths, &account)
+        })
+        .await
+        .map_err(|_| OpError::internal("hint confirmation task interrupted"))?
+        .map_err(|_| OpError::internal("could not record the confirmation for hints"))?;
+    }
+    call::<op::SplitHintConsent>(connector, request, SplitReply::HintConsent).await
 }
 
 async fn call_rules(

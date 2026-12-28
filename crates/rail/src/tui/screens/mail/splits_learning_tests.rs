@@ -98,7 +98,7 @@ fn screen(ui: &SplitUi) -> String {
     screen_of(ui, 90, 24, Icons::Ascii)
 }
 
-fn press(ui: &mut SplitUi, letter: char) -> UiOutcome {
+pub(super) fn press(ui: &mut SplitUi, letter: char) -> UiOutcome {
     ui.key(key(KeyCode::Char(letter)))
 }
 
@@ -127,7 +127,7 @@ fn sends_nothing(outcome: &UiOutcome) -> bool {
 }
 
 /// Reads the text of the consent step to its end, as a person does.
-fn read_on(ui: &mut SplitUi) {
+pub(super) fn read_on(ui: &mut SplitUi) {
     for _ in 0..80 {
         if screen(ui).contains("y Allow hints") {
             return;

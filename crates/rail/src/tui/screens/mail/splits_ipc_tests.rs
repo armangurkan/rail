@@ -9,6 +9,8 @@ use crate::tui::screens::mail::splits::UiOutcome;
 mod controls;
 #[path = "splits_ipc_fixture.rs"]
 mod fixture;
+#[path = "splits_ipc_hint_tests.rs"]
+mod hints;
 
 use fixture::Fixture;
 
