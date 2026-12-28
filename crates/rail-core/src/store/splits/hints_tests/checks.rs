@@ -27,8 +27,12 @@ fn lesson_and_hint(splits: usize) -> (Connection, SplitSnapshot, SplitId) {
 }
 
 fn alert(conn: &mut Connection, id: i64, at: i64) {
+    alert_for(conn, 1, id, at);
+}
+
+fn alert_for(conn: &mut Connection, account: i64, id: i64, at: i64) {
     let subject = format!("Pager alert {id}");
-    arrive(conn, 1, id, NEWS, [&subject, ALERT], at);
+    arrive(conn, account, id, NEWS, [&subject, ALERT], at);
 }
 
 #[test]
@@ -184,6 +188,25 @@ fn each_split_is_checked_from_the_start_of_its_own_hint() {
     assert_eq!(source(&conn, 20, second), ResolutionSource::Personal);
     let claimed = ask(&mut conn, &snapshot, 20).unwrap();
     assert!(claimed.lease.question_hashes.keys().eq([&first]));
+}
+
+/// A split belongs to all accounts, but the hint of each account has its own test.
+#[test]
+fn each_account_is_checked_from_the_start_of_its_own_hint() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    for id in [31, 32] {
+        alert_for(&mut conn, 2, id, NOW - 100);
+        teach(&mut conn, &snapshot, id, split);
+    }
+    allow(&conn, 2);
+    put_in_use_for(&conn, 2, split, HintForm::Soft);
+    let start = "UPDATE split_hint_uses SET decided_at=?1 WHERE account_id=2";
+    conn.execute(start, [NOW - 10]).unwrap();
+    alert_for(&mut conn, 2, 40, NOW - 30);
+    assert_eq!(source(&conn, 40, split), ResolutionSource::Personal);
+    assert!(!waits(&conn, 40), "only the hint of account 1 is older");
+    alert_for(&mut conn, 2, 41, NOW);
+    assert!(waits(&conn, 41), "a newer mail is checked");
 }
 
 #[test]

@@ -256,6 +256,7 @@ fn no_trained_vote_files_a_mail_that_comes_back_after_the_return_of_its_doubt() 
 fn a_new_approval_takes_the_mail_back_from_a_trained_vote() {
     let (mut db, config) = questioned(None);
     withdraw(&mut db);
+    assert_eq!(state(&db, &config), (Personal, Some(1)));
     approve(&mut db, &config);
     assert_eq!(hints::steps(&mut db), 1);
     look_again(&mut db);

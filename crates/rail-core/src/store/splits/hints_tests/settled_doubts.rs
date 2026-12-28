@@ -3,7 +3,7 @@
 use ResolutionKind::{Included, Uncertain};
 use ResolutionSource::{Model, Personal};
 
-use super::doubts::{agree_again, check, doubted, verdict, withdraw};
+use super::doubts::{agree_again, check, disagreement, doubted, verdict, withdraw};
 use super::waiting::questioned_in_two_splits;
 use super::*;
 
@@ -60,4 +60,29 @@ fn the_end_of_a_hint_leaves_the_doubt_about_another_split() {
     assert_eq!(steps(&mut conn), 1);
     assert_eq!(verdict(&conn, 20, split), (Personal, Included));
     assert_eq!(verdict(&conn, 20, other), (Model, Uncertain));
+}
+
+/// When a doubt comes back, the lessons of all splits decide the mail again. One of them can have
+/// gone since, after an undo. The step clears its record, and the later look at the Inbox queues
+/// only mail with a record. So the step itself must queue the mail.
+#[test]
+fn a_doubt_that_comes_back_opens_a_question_that_a_lesson_no_longer_answers() {
+    let mut store = disagreement(true);
+    let other = store.1.definitions[1].id;
+    for id in [11, 12] {
+        teach(&mut store.0, &store.1, id, other);
+    }
+    check(&mut store, 20, NEWS, 0.5, Some(0.05));
+    let (mut conn, _, split) = store;
+    withdraw(&mut conn);
+    assert_eq!(verdict(&conn, 20, split), (Personal, Included));
+    assert_eq!(verdict(&conn, 20, other), (Personal, Included));
+    let undone = "DELETE FROM split_personal_examples WHERE split_id=?1";
+    assert_eq!(conn.execute(undone, [other.to_string()]).unwrap(), 2);
+    assert!(!waits(&conn, 20));
+    agree_again(&mut conn, split);
+    assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
+    let open = (ResolutionSource::None, ResolutionKind::Pending);
+    assert_eq!(verdict(&conn, 20, other), open);
+    assert!(waits(&conn, 20), "Jev is asked about the other split");
 }

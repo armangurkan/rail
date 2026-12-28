@@ -3,7 +3,7 @@
 use ResolutionKind::{Included, Uncertain};
 use ResolutionSource::{Model, Personal};
 
-use super::doubts::{asked, check, disagreement, doubted, verdict};
+use super::doubts::{alert_from, asked, check, disagreement, doubted, verdict};
 use super::*;
 use crate::store::splits::hints::doubts::waiting;
 
@@ -99,6 +99,8 @@ fn a_mail_still_waits_when_the_lesson_that_filed_it_is_gone() {
     let (mut conn, snapshot, split) = doubted();
     let choice = (11, split);
     teach_at(&mut conn, &snapshot, choice, RuleDecision::Exclude, NOW + 1);
+    alert_from(&mut conn, 21, NEWS, NOW);
+    assert_ne!(source(&conn, 21, split), Personal, "no lesson files it");
     look(&mut conn, 20);
     assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
     assert_eq!(asked(&conn), (vec![20], 1));
