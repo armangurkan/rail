@@ -436,8 +436,8 @@ the next test. The preview for a group of conversations does not show where Jev
 disagrees.
 
 To stop the hints of an account, press `h` in **Learning**, then `y`. Your
-choices still teach. While `:teach-similar` is off, Rail gives no hint and keeps
-the results of the tests.
+choices still teach, and they file the mail that waited for your answer. While
+`:teach-similar` is off, Rail gives no hint and keeps the results of the tests.
 
 ### The window Learning
 

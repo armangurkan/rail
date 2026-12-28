@@ -233,9 +233,9 @@ Jev](reading.md#hints-for-jev). To go back to such a build:
 5. Install the older build and start it.
 
 Without steps 1 and 2 the older build keeps the answers that Jev gave with a hint, until the mail
-or the question changes. It sends no hint. If you want to delete the split data, do it before you
-install the older build, because that build does not know all of the data and refuses the
-deletion.
+or the question changes. It sends no hint. It files the mail that waits for your answer as your
+choices say. If you want to delete the split data, do it before you install the older build,
+because that build does not know all of the data and refuses the deletion.
 
 A build that has split inboxes but not `teach_similar` refuses that key in `[general]`. It would
 also treat what Rail learned from your choices as saved examples. Rail deletes this only while
