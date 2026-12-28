@@ -7,6 +7,7 @@ use rusqlite::functions::FunctionFlags;
 use super::*;
 use crate::config::splits::UNLIMITED_DAILY_REQUESTS;
 use crate::store::splits::hints::answers::{self, checks, unasked_check, unasked_checks};
+use crate::store::splits::hints::read::seen;
 
 /// A hint is in use in the first split, and two lessons file mail with these words into it.
 fn lesson_and_hint(splits: usize) -> (Connection, SplitSnapshot, SplitId) {
@@ -420,6 +421,30 @@ fn a_check_that_fails_for_good_shows_no_error_and_is_not_asked_again() {
     assert!(!shows_error(&conn, 20));
     look(&mut conn, 20);
     assert!(!waits(&conn, 20));
+}
+
+/// Jev refused one request. For the other mail Rail asked nothing, because half of the daily limit
+/// was gone. So a hint did nothing for these two.
+#[test]
+fn a_check_without_an_answer_is_not_told() {
+    let (mut conn, snapshot, split) = lesson_and_hint(1);
+    start_of_the_day(&conn, 4, 0);
+    alert(&mut conn, 20, NOW);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    alert(&mut conn, 21, NOW);
+    let claimed = ask(&mut conn, &snapshot, 21).unwrap();
+    refuse(&mut conn, &claimed);
+    alert(&mut conn, 22, NOW);
+    assert!(ask(&mut conn, &snapshot, 22).is_none());
+
+    let told: Vec<_> = seen(&conn, 20).unwrap().into_keys().collect();
+    assert_eq!(told, [split]);
+    for id in [21, 22] {
+        let ended = ("check".to_owned(), None, None, false);
+        assert_eq!(stored(&conn, id, split), Some(ended));
+        assert!(seen(&conn, id).unwrap().is_empty(), "{id}");
+    }
 }
 
 #[test]

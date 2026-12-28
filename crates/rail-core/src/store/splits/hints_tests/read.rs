@@ -280,7 +280,7 @@ fn the_details_name_the_answers_of_jev_in_words() {
             form: HintForm::Soft,
             arm: HintArm::Hint,
             with: Some(with),
-            without: Some(without),
+            without,
             in_use: true,
             doubts_lesson: None,
         };
@@ -302,7 +302,7 @@ fn a_plain_question_has_no_answer_with_the_hint() {
         form: HintForm::Soft,
         arm: HintArm::Plain,
         with: None,
-        without: Some(JevSays::Out),
+        without: JevSays::Out,
         in_use: false,
         doubts_lesson: None,
     };

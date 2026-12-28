@@ -118,7 +118,7 @@ async fn teach_me_tells_what_jev_said_with_the_hint_and_names_a_doubt() {
     let seen = s.seen("subject mail-6").await[&s.jev.split];
     assert_eq!((seen.included, seen.arm), (true, HintArm::Hint));
     assert_eq!(seen.with, Some(JevSays::In));
-    assert_eq!(seen.without, Some(JevSays::Out));
+    assert_eq!(seen.without, JevSays::Out);
     assert_eq!((seen.in_use, seen.doubts_lesson), (true, None));
 
     let doubt = "UPDATE split_hint_answers SET arm='check',hinted=0.05,doubted=1

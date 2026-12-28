@@ -176,7 +176,8 @@ fn testing(conn: &Connection, account: i64, split: &str) -> StoreResult<SplitHin
 }
 
 /// What a hint did for this conversation, in each split whose question had one. An answer about an
-/// older text, or to another question, says nothing about the mail on the screen.
+/// older text, or to another question, says nothing about the mail on the screen. A check that Rail
+/// gave up has no answer at all.
 pub(crate) fn seen(conn: &Connection, thread_id: i64) -> StoreResult<BTreeMap<SplitId, HintSeen>> {
     let mut told = BTreeMap::new();
     if !installed(conn)? {
@@ -190,7 +191,7 @@ pub(crate) fn seen(conn: &Connection, thread_id: i64) -> StoreResult<BTreeMap<Sp
          JOIN split_definitions d
            ON d.id=h.split_id AND d.question_hash=h.question_hash AND d.enabled=1
          LEFT JOIN split_memberships m ON m.thread_id=h.thread_id AND m.split_id=h.split_id
-         WHERE h.thread_id=?1"
+         WHERE h.thread_id=?1 AND h.plain IS NOT NULL"
     ))?;
     let mut rows = statement.query([thread_id])?;
     while let Some(row) = rows.next()? {
@@ -205,7 +206,7 @@ pub(crate) fn seen(conn: &Connection, thread_id: i64) -> StoreResult<BTreeMap<Sp
             form,
             arm,
             with: row.get::<_, Option<f64>>(4)?.map(says),
-            without: row.get::<_, Option<f64>>(5)?.map(says),
+            without: says(row.get(5)?),
             in_use: row.get(6)?,
             doubts_lesson: row.get(7)?,
         };

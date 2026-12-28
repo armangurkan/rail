@@ -170,18 +170,19 @@ pub enum JevSays {
     Unsure,
 }
 
-/// What a hint did for a conversation in one split.
+/// What a hint did for a conversation in one split. A question that got no answer is not told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HintSeen {
-    /// What the hint says about the sender: their mail belongs into this split, or not.
+    /// What the hint says about the sender: their mail belongs into this split, or not. A lesson
+    /// from similar mail can say the opposite.
     pub included: bool,
     pub form: HintForm,
     pub arm: HintArm,
     /// The answer with the hint. Nothing stands here when Jev gave none.
     pub with: Option<JevSays>,
     /// The answer to the plain question.
-    pub without: Option<JevSays>,
+    pub without: JevSays,
     /// Whether the answer with the hint has an effect now.
     pub in_use: bool,
     /// Jev is certain against a lesson of the person, or against the local model, and the person
