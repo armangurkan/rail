@@ -213,6 +213,36 @@ async fn a_list_is_read_again_when_one_save_overtakes_it_twice() {
     s.daemon.stop().await;
 }
 
+/// Rail refuses the edit of a window that shows older settings, so the file stays as it is. The list
+/// of another window is still right then, and it does not wait for one more question for the key.
+#[tokio::test]
+async fn a_list_does_not_wait_for_the_key_after_an_edit_that_rail_refuses() {
+    let s = Session::start().await;
+    let key = &s.daemon.runtime.before_key_read;
+    let edits = &s.daemon.runtime.before_settings_lock;
+    key.armed.store(true, Ordering::SeqCst);
+    edits.armed.store(true, Ordering::SeqCst);
+    let (client, mut edit) = (s.client.clone(), s.new_split());
+    edit.expected_revision = ConfigRevision::from_bytes(b"older settings");
+    let saving = tokio::spawn(async move { client.call::<op::SplitPut>(&edit).await });
+    in_time(edits.reached.notified(), "the edit begins").await;
+    let client = s.other.clone();
+    let asking =
+        tokio::spawn(async move { client.call::<op::SplitList>(&Default::default()).await });
+    in_time(key.reached.notified(), "the list needs the key").await;
+
+    edits.armed.store(false, Ordering::SeqCst);
+    edits.release.notify_one();
+    let refused = in_time(saving, "the edit").await.unwrap();
+    let listed = in_time(asking, "the list, while nobody gives the key").await;
+
+    assert_eq!(refused.unwrap_err().detail.unwrap().get(), "conflict");
+    assert_eq!(listed.unwrap().unwrap().revision, s.listed.revision);
+    key.armed.store(false, Ordering::SeqCst);
+    key.release.notify_one();
+    s.daemon.stop().await;
+}
+
 /// "Why is this here?" reads through the same way as a preview, and names no settings itself.
 #[tokio::test]
 async fn the_rules_are_read_again_when_one_save_overtakes_them_twice() {

@@ -128,6 +128,19 @@ fn the_end_of_a_hint_brings_every_plain_answer_back() {
     }
 }
 
+/// Rail asks no question for a split that is off. So its hint is not in use, and the answers with
+/// this hint do not count.
+#[test]
+fn a_split_that_is_switched_off_gets_its_plain_answers_back() {
+    let (mut conn, mut snapshot, split, ids) = filed_with_a_hint(2);
+    switch_off(&mut conn, &mut snapshot, split);
+    assert_eq!(steps(&mut conn), 1);
+    for id in ids {
+        assert_eq!(decides(&conn, id, split), Some(0.1));
+        assert!(!stored(&conn, id, split).unwrap().3);
+    }
+}
+
 /// The approval for hints ends with the consent for hosted sorting. The rows stay, because the
 /// plain answers must come back first.
 #[test]

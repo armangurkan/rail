@@ -131,6 +131,25 @@ fn reads_of_an_account(conn: &Connection) -> Arc<AtomicUsize> {
     reads
 }
 
+/// Rail asks this for each conversation that a lesson files. Without a hint in use for the present
+/// question, the search alone gives the answer.
+#[test]
+fn without_a_hint_in_use_rail_only_searches() {
+    for other in ["question_hash='earlier'", "state='taken_back'"] {
+        let (mut conn, _, split) = lesson_and_hint(1);
+        alert(&mut conn, 20, NOW);
+        assert_eq!(checks(&conn, 20).unwrap(), [split]);
+        let changed = conn.execute(&format!("UPDATE split_hint_uses SET {other}"), []);
+        assert_eq!(changed.unwrap(), 1);
+        conn.flush_prepared_statement_cache();
+        let reads = reads_of_an_account(&conn);
+
+        assert!(checks(&conn, 20).unwrap().is_empty(), "{other}");
+
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "{other}");
+    }
+}
+
 /// Two lessons filed the mail into two splits. Each split has its own check.
 #[test]
 fn only_the_split_without_an_answer_is_checked_again() {
@@ -207,6 +226,35 @@ fn each_account_is_checked_from_the_start_of_its_own_hint() {
     assert!(!waits(&conn, 40), "only the hint of account 1 is older");
     alert_for(&mut conn, 2, 41, NOW);
     assert!(waits(&conn, 41), "a newer mail is checked");
+}
+
+/// The clock of a mail server can be ahead of the clock of this Mac. So a message that Jev read with
+/// the earlier question can look newer than the hint for the new question.
+#[test]
+fn an_answer_to_the_earlier_question_is_no_check_for_the_new_one() {
+    let (mut conn, mut snapshot, split) = lesson_and_hint(1);
+    alert(&mut conn, 20, NOW + 60);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.8, Some(0.9)));
+    assert!(!waits(&conn, 20), "Jev checked this text");
+
+    snapshot.definitions[0].question = "Does this mail report a new problem?".to_owned();
+    snapshot.revision = ConfigRevision::from_bytes(b"a new question");
+    write(&mut conn, |tx| reconcile(tx, &snapshot));
+    for id in [11, 12] {
+        teach(&mut conn, &snapshot, id, split);
+    }
+    conn.execute("DELETE FROM split_hint_uses", []).unwrap();
+    put_in_use(&conn, split, HintForm::Soft);
+    look(&mut conn, 20);
+
+    assert_eq!(source(&conn, 20, split), ResolutionSource::Personal);
+    assert!(
+        stored(&conn, 20, split).is_some(),
+        "the earlier answer stays"
+    );
+    assert!(waits(&conn, 20), "Jev never saw the new question");
+    assert_eq!(checks(&conn, 20).unwrap(), [split]);
 }
 
 #[test]
