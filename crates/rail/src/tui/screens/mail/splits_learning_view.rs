@@ -307,7 +307,7 @@ impl SplitUi {
         };
         let mut details = hint_details(&split.hint, answer.teaches_similar, look.clock);
         details.push(Detail::more(example_words(split, answer.teaches_similar)));
-        details.push(training_detail(split.training.as_ref(), look.clock));
+        details.extend(training_details(split.training.as_ref(), look.clock));
         let mut texts: Vec<_> = details
             .iter()
             .map(|detail| {
@@ -559,20 +559,25 @@ fn example_words(split: &SplitLearningRow, teaches_similar: bool) -> String {
     }
 }
 
-fn training_detail(training: Option<&SplitTrainingReport>, clock: &Clock) -> Detail {
+/// The last training, and the reason why it used no GPU. A low window can drop the reason alone.
+fn training_details(training: Option<&SplitTrainingReport>, clock: &Clock) -> Vec<Detail> {
     let Some(training) = training else {
-        return Detail::more(
+        return vec![Detail::more(
             "Local model: no training yet. It learns from your answers to its suggestions.",
-        );
+        )];
     };
-    Detail::fact(format!(
-        "Last training of the local model: {}, {}, {}, {} ms.{}",
+    let mut details = vec![Detail::fact(format!(
+        "Last training of the local model: {}, {}, {}, {} ms.",
         clock.short(training.finished_at),
         training_device(&training.status),
         counted(training.status.signed_examples as u64, "example"),
-        text::thousands(training.milliseconds),
-        training_fallback(&training.status)
-    ))
+        text::thousands(training.milliseconds)
+    ))];
+    let reason = training_fallback(&training.status);
+    if !reason.is_empty() {
+        details.push(Detail::fact(reason.trim_start().to_owned()));
+    }
+    details
 }
 
 /// What the person agrees to. When the meaning of these words changes, the core's
