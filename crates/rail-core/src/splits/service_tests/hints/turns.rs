@@ -48,6 +48,61 @@ async fn mail_behind_mail_without_a_usable_text_goes_before_a_test() {
     fixture.shutdown().await;
 }
 
+/// The person archives mail while its question is open, and a test waits for this conversation.
+/// The lease can end before the question does, for example while the computer sleeps. Rail asks
+/// about one conversation only once at a time, so the test waits for the end of that question.
+#[tokio::test]
+async fn a_test_waits_for_the_open_question_about_its_conversation() {
+    let (mut fixture, split) = filed(&[1, 3]).await;
+    another_message(&fixture, 1).await;
+    fixture.service.wake().await.unwrap();
+    let mail = fixture.call().await;
+    assert!(mail.request.hinted.is_empty());
+    start_test(&fixture, split, &[(1, 0), (3, TOMORROW)]);
+    leave_the_inbox(&fixture, &[1]).await;
+    fixture.clock.set(NOW + 46);
+    fixture.no_call().await;
+    assert!(mail.complete());
+    let test = fixture.call().await;
+    assert!(is_test(&test, split));
+    assert!(test.complete());
+    fixture.until(|conn| answered(conn, 1)).await;
+    fixture.shutdown().await;
+}
+
+/// A stop calls two open questions back, and their leases still run. A test after a new yes finds
+/// no place then. The worker waits for the end of a lease, and does not look again and again.
+#[tokio::test]
+async fn the_worker_rests_while_questions_that_it_called_back_hold_every_place() {
+    let (mut fixture, split) = lessons_and_hint().await;
+    for id in [9, 11] {
+        incident_arrives(&fixture, id, 1, 0).await;
+    }
+    fixture.service.wake().await.unwrap();
+    let open = [fixture.call().await, fixture.call().await];
+    assert!(open.iter().all(|call| !call.request.hinted.is_empty()));
+    fixture.writer.split_at(STOP, NOW).await.unwrap();
+    fixture.service.recall_hints(1).await;
+    start_test(&fixture, split, &[(5, 0), (7, TOMORROW)]);
+    fixture.no_call().await;
+    // Each round tells its status at the end. So without news no round followed.
+    let mut rounds = fixture.service.subscribe_status();
+    rounds.borrow_and_update();
+    let next = tokio::time::timeout(Duration::from_millis(100), rounds.changed()).await;
+    assert!(next.is_err(), "a round without a cause");
+    fixture.clock.set(NOW + 46);
+    for _ in 0..2 {
+        let mail = fixture.call().await;
+        assert!(mail.request.hinted.is_empty(), "the mail goes first");
+        assert!(mail.complete());
+    }
+    fixture.service.wake().await.unwrap();
+    let test = fixture.call().await;
+    assert!(is_test(&test, split) && test.complete());
+    fixture.until(|conn| answered(conn, 5)).await;
+    fixture.shutdown().await;
+}
+
 /// A result rests for a day, and in that time the worker has nothing to do about it. So it looks
 /// again only after a change.
 #[tokio::test]
