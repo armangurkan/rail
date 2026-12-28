@@ -174,6 +174,21 @@ fn a_low_window_says_why_a_split_has_no_hint() {
     );
 }
 
+/// Why the CPU trained the model is a fact too: it gets its line before the words that explain.
+#[test]
+fn a_low_window_gives_the_reason_for_the_cpu_before_the_examples() {
+    let ui = full_page(uses(HintForm::Soft), Some("no_hardware"));
+    let lowest = |text: &str| {
+        (6..=24).find(|height| words(&drawn(&ui, 60, *height, Icons::Ascii)).contains(text))
+    };
+    let reason = lowest("Rail found no usable hardware GPU.");
+    let examples = lowest("Examples: 104 of these choices");
+    assert!(
+        reason.is_some() && reason < examples,
+        "{reason:?} {examples:?}"
+    );
+}
+
 /// A sentence that ends in the middle can say something else.
 #[test]
 fn each_text_below_a_split_is_whole_or_absent() {
