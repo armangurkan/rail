@@ -176,7 +176,6 @@ async fn the_switch_deletes_only_while_split_inboxes_are_on() {
     fixture.shutdown().await;
 }
 
-/// What a look at the work of a settled worker finds. The windows know nothing yet.
 /// The clock of the lessons, and what the worker knows when it has read each choice.
 fn all_read(fixture: &Fixture) -> (i64, Known) {
     let (lessons, stamp) = fixture.read(|conn| {
@@ -196,6 +195,7 @@ fn all_read(fixture: &Fixture) -> (i64, Known) {
     (lessons, known)
 }
 
+/// What a look at the work of a settled worker finds. The windows know nothing yet.
 async fn look(fixture: &Fixture) -> PendingWork {
     let (lessons, known) = all_read(fixture);
     let work = pending_work(fixture.db.clone(), NOW, Some(lessons), Some(known)).await;

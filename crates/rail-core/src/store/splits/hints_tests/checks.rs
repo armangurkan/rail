@@ -88,7 +88,6 @@ fn the_search_for_checks_is_prepared_once() {
     }
 }
 
-/// Two lessons filed the mail into two splits. Each split has its own check.
 /// A conversation can wait for a check in several splits. Rail reads it once for all of them, and
 /// it does not search for each split again.
 #[test]
@@ -128,6 +127,7 @@ fn reads_of_an_account(conn: &Connection) -> Arc<AtomicUsize> {
     reads
 }
 
+/// Two lessons filed the mail into two splits. Each split has its own check.
 #[test]
 fn only_the_split_without_an_answer_is_checked_again() {
     let (mut conn, snapshot, first) = lesson_and_hint(2);

@@ -164,7 +164,7 @@ fn every_sender_of_a_split_has_the_count_of_its_own_look() {
     }
 }
 
-/// The same as above, the other way round.
+/// Like `choices_in_two_directions_give_no_hint`, the other way round.
 #[test]
 fn one_choice_for_the_split_ends_a_habit_against_it() {
     let (mut conn, snapshot, split) = newsletters();
