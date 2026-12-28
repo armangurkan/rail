@@ -1,7 +1,12 @@
 //! Actual parent keys, widget busy state, and exact typed Undo correlation.
 
+use rail_core::ops::splits::{WaitingConversation, WaitingMail};
+use rail_core::splits::ThreadRef;
+
 use super::*;
+use crate::tui::keys::Keymap;
 use crate::tui::screens::mail::splits::{EditorField, test_teach_epoch, test_teach_reply};
+use crate::tui::{test_util::snapshot, theme::Theme};
 
 #[tokio::test]
 async fn split_parent_undo_key_stays_literal_after_disconnect_reopens_the_route() {
@@ -254,6 +259,88 @@ async fn split_teach_reinclude_after_undo_refreshes_the_captured_conversation() 
         if req.expected_rules_revision == RulesRevision(3) && req.thread == thread
         && req.split_id == split_id && req.expected_epoch == test_teach_epoch()));
     fixture.stop().await;
+}
+
+/// Another conversation waits for an answer beside the one in the window.
+fn another_waits(screen: &mut MailScreen, split_id: SplitId) -> ThreadRef {
+    let (_, ui) = screen.split.manager.as_mut().expect("the window is open");
+    let mut thread = ui.teach_thread().expect("a conversation").clone();
+    thread.thread_id += 1;
+    ui.snapshot.waiting = WaitingMail {
+        total: 1,
+        first: vec![WaitingConversation {
+            thread: thread.clone(),
+            subject: "Waiting".into(),
+            split_id,
+        }],
+    };
+    thread
+}
+
+fn opening(screen: &MailScreen) -> Option<&ThreadRef> {
+    let opening = screen.split.opening_teach.as_ref();
+    opening.map(|opening| &opening.thread)
+}
+
+fn shown(screen: &MailScreen) -> String {
+    snapshot(90, 24, |frame| screen.view(frame, &Theme::default()))
+}
+
+#[tokio::test]
+async fn split_teach_n_waits_for_a_running_undo() {
+    let mut fixture = Fixture::new().await;
+    let (thread, rules, split_id) = mount_selected(&mut fixture).await;
+    let screen = &mut fixture.screen;
+    let next = another_waits(screen, split_id);
+    let token = confirm_selected_include(screen, &thread, &rules, split_id);
+    let page = shown(screen);
+    assert!(page.contains("u Undo") && page.contains("n Next"), "{page}");
+
+    drop(screen.update(Msg::Key(key(KeyCode::Char('u')))));
+    let undo_seq = exact_undo(screen, token);
+    assert!(!shown(screen).contains("n Next"), "{}", shown(screen));
+    assert!(screen.update(Msg::Key(key(KeyCode::Char('n')))).is_empty());
+    assert_eq!(opening(screen), None);
+    let window = &screen.split.manager.as_ref().expect("the window stays").1;
+    assert_eq!(window.teach_thread(), Some(&thread));
+
+    let undone = SplitReply::Undo(SplitUndoResponse {
+        view_revision: SplitViewRevision(3),
+        rules_revision: RulesRevision(3),
+    });
+    drop(screen.split_answer(undo_seq, Ok(undone)));
+    drop(screen.update(Msg::Key(key(KeyCode::Char('n')))));
+    assert_eq!(opening(screen), Some(&next));
+    fixture.stop().await;
+}
+
+/// A person can use `n` for Undo. The window takes the key only while it offers the next mail.
+#[tokio::test]
+async fn split_teach_n_is_a_key_of_the_window_while_another_mail_waits() {
+    for undo_key in ["n", "n u"] {
+        for waits in [true, false] {
+            let mut fixture = Fixture::new().await;
+            let (thread, rules, split_id) = mount_selected(&mut fixture).await;
+            let text = format!("[keys]\n\"global.undo\" = \"{undo_key}\"\n");
+            let path = fixture.paths.config_file();
+            let config = rail_core::config::parse(&text, &path).unwrap();
+            let keymap = Keymap::from_config(&config.keys, config.general.keymap, &text, &path);
+            let screen = &mut fixture.screen;
+            screen.ctx.keymap = Arc::new(keymap.unwrap());
+            let next = waits.then(|| another_waits(screen, split_id));
+            let token = confirm_selected_include(screen, &thread, &rules, split_id);
+
+            drop(screen.update(Msg::Key(key(KeyCode::Char('n')))));
+            assert_eq!(opening(screen), next.as_ref(), "{undo_key}");
+            if !waits {
+                if undo_key != "n" {
+                    drop(screen.update(Msg::Key(key(KeyCode::Char('u')))));
+                }
+                exact_undo(screen, token);
+            }
+            fixture.stop().await;
+        }
+    }
 }
 
 fn selected_read_seq(screen: &MailScreen) -> u64 {

@@ -11,6 +11,8 @@ use crate::tui::{clock::Clock, modals, text, theme::Theme};
 
 #[path = "splits_teach_bulk_view.rs"]
 mod bulk;
+#[path = "splits_hint_rows.rs"]
+mod hint_rows;
 #[path = "splits_learning_view.rs"]
 mod learning;
 #[path = "splits_view/manage.rs"]

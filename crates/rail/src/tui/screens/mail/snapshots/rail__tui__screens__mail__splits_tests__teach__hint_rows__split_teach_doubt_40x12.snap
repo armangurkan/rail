@@ -1,0 +1,16 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_hint_rows_tests.rs
+expression: page
+---
+Teach me
+Conversation: April receipt
+Account: reader@example.test
+> Excluded  Updates
+  Your choices for similar mail say: in
+this split. Jev says: not in this split.
+Your answer decides.
+  Criterion: Invoices and receipts
+i Include   e Exclude
+t Teach similar mail
+n Next: 2 more wait for your answer
+Up/Down Select   r Rules   Esc Close

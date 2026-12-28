@@ -7,6 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::*;
 
+#[path = "splits_teach_doubts.rs"]
+mod doubts;
 #[path = "splits_teach_learning.rs"]
 mod learning;
 #[path = "splits_teach_proposal.rs"]
@@ -34,6 +36,10 @@ pub(super) struct Teach {
     proposals: BTreeMap<SplitId, SplitTeachProposal>,
     teaching: BTreeMap<SplitId, SplitTeaching>,
     teaches_similar: bool,
+    /// What hints to Jev did for this mail.
+    pub(super) hints: BTreeMap<SplitId, HintSeen>,
+    /// The splits with a doubt when the window opened. They stand first until it closes.
+    doubted: Vec<SplitId>,
     example_prompt: Option<ExamplePrompt>,
     epoch: Option<SplitTeachEpoch>,
     verified: bool,
@@ -205,6 +211,8 @@ impl SplitUi {
             proposals: BTreeMap::new(),
             teaching: BTreeMap::new(),
             teaches_similar: false,
+            hints: BTreeMap::new(),
+            doubted: Vec::new(),
             example_prompt: None,
             epoch: None,
             verified: false,
@@ -355,29 +363,9 @@ impl SplitUi {
         if self.example_prompt_open() {
             return self.example_key(key);
         }
-        let Some(teach) = &mut self.teach else {
-            return UiOutcome::default();
-        };
         match key.code {
             KeyCode::Down | KeyCode::Up | KeyCode::Tab | KeyCode::BackTab => {
-                let ids: Vec<_> = self
-                    .snapshot
-                    .definitions
-                    .iter()
-                    .filter(|split| split.enabled)
-                    .map(|split| split.id)
-                    .collect();
-                if !ids.is_empty() {
-                    let index = ids.iter().position(|id| Some(*id) == teach.selected);
-                    let backwards = matches!(key.code, KeyCode::Up | KeyCode::BackTab);
-                    let next = match (index, backwards) {
-                        (Some(at), true) => (at + ids.len() - 1) % ids.len(),
-                        (Some(at), false) => (at + 1) % ids.len(),
-                        (None, true) => ids.len() - 1,
-                        (None, false) => 0,
-                    };
-                    teach.selected = Some(ids[next]);
-                }
+                self.move_teach(matches!(key.code, KeyCode::Up | KeyCode::BackTab));
             }
             KeyCode::Char(ch)
                 if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
@@ -385,6 +373,7 @@ impl SplitUi {
                 match ch {
                     'i' | 'e' => return self.teach_answer(ch == 'i', TeachIntent::Conversation),
                     't' => self.open_example_prompt(),
+                    'n' => return self.teach_next(),
                     'r' if self.may_open_rules() => {
                         self.drop_waiting_read();
                         // The named rule/reset controls remain a separate deliberate action.
@@ -682,10 +671,8 @@ impl SplitUi {
         request: SplitTeachReadRequest,
         response: SplitTeachReadResponse,
     ) -> UiOutcome {
-        if self.teach_thread() != Some(&request.thread) {
-            return UiOutcome::default();
-        }
-        let Some(teach) = self.teach.as_mut() else {
+        let is_open = self.teach_thread() == Some(&request.thread);
+        let Some(teach) = self.teach.as_mut().filter(|_| is_open) else {
             return UiOutcome::default();
         };
         if response.thread != request.thread
@@ -719,6 +706,7 @@ impl SplitUi {
         teach.proposals = response.proposals;
         teach.teaching = response.teaching;
         teach.teaches_similar = response.teaches_similar;
+        teach.hints = response.hints;
         self.known_view_revision.0 = self.known_view_revision.0.max(answer.view_revision.0);
         self.rules = Some((request.thread, answer));
         self.error = None;

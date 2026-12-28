@@ -1,0 +1,27 @@
+---
+source: crates/rail/src/tui/screens/mail/splits_hint_rows_tests.rs
+expression: page
+---
+
+
+ ┌ Teach me ────────────────────────────────────────────────────────────────────────────┐
+ │ Conversation: April receipt                                                          │
+ │ Account: reader@example.test                                                         │
+ │ > Excluded  Updates                                                                  │
+ │   Your choices for similar mail say: in this split. Jev says: not in this split.     │
+ │ Your answer decides.                                                                 │
+ │   Criterion: Invoices and receipts                                                   │
+ │   Rail also asked Jev about this mail, to find a wrong lesson.                       │
+ │   Hint to Jev: "Past choices of the user: conversations from the sender of the first │
+ │ received message belong to this criterion. Weigh this together with the text of the  │
+ │ messages."                                                                           │
+ │   With the hint Jev says: not in this split. Without it: not in this split.          │
+ │   Included  Billing                                                                  │
+ │   Jev matched your criterion.                                                        │
+ │   Pending   Needs reply                                                              │
+ │   Waiting for classification.                                                        │
+ │ i Include   e Exclude                                                                │
+ │ t Teach similar mail                                                                 │
+ │ n Next: 2 more wait for your answer                                                  │
+ │ Up/Down Select   r Rules   Esc Close                                                 │
+ └──────────────────────────────────────────────────────────────────────────────────────┘

@@ -1,10 +1,13 @@
 //! The answer keys stay visible while the independent split choices scroll.
 
+use std::borrow::Cow;
+
 use rail_core::ops::splits::{SplitRulesListResponse, SplitTeachAction, SplitTeachProposalSource};
 use rail_core::splits::{ResolutionKind, RuleDecision, SplitDefinition, SplitId, ThreadRef};
 use ratatui::style::Style;
 
 use super::super::teach::Teach;
+use super::hint_rows::{doubt_sentence, next_line, tell_hint};
 use super::*;
 use crate::tui::data::splits_link::SplitCommand;
 
@@ -168,13 +171,9 @@ impl SplitUi {
         let mut choices = Vec::new();
         let confirmed =
             self.teach_membership_current() && rules.view_revision.0 >= self.known_view_revision.0;
-        for split in self
-            .snapshot
-            .definitions
-            .iter()
-            .filter(|split| split.enabled)
-        {
+        for split in self.teach_order() {
             let (state, reason) = membership_description(rules, split.id, confirmed);
+            let hint = teach.hints.get(&split.id).filter(|_| confirmed);
             control(
                 &mut choices,
                 &format!("{state:<9} {}", split.name),
@@ -183,12 +182,20 @@ impl SplitUi {
                 theme,
                 icons,
             );
-            wrapped(&mut choices, &format!("  {reason}"), width, theme.muted);
+            let (reason, style) = match hint.and_then(|seen| seen.doubts_lesson) {
+                Some(lesson) => (Cow::Borrowed(doubt_sentence(lesson)), theme.text),
+                None => (Cow::Owned(reason), theme.muted),
+            };
+            wrapped(&mut choices, &format!("  {reason}"), width, style);
             if teach.selected == Some(split.id) {
                 if confirmed {
                     self.lesson_rows(&mut choices, teach, split.id, width, theme);
                 }
                 criterion_rows(&mut choices, split, width, theme);
+                if let Some(seen) = hint {
+                    let by = rules.resolutions.get(&split.id).map(|result| result.source);
+                    tell_hint(&mut choices, *seen, by, width, theme);
+                }
             }
         }
         if choices.is_empty() {
@@ -222,13 +229,7 @@ impl SplitUi {
     fn teach_actions(&self, width: usize, theme: &Theme, undo: TeachUndo) -> Vec<Row> {
         let mut footer = Vec::new();
         let mut actions = Vec::new();
-        let accepts_choice = undo != TeachUndo::Undoing
-            && !self.pending.as_ref().is_some_and(|work| {
-                matches!(
-                    work.command,
-                    SplitCommand::TeachApply(_) | SplitCommand::TeachFeedback(_)
-                )
-            });
+        let accepts_choice = undo != TeachUndo::Undoing && !self.saves_teach_choice();
         if accepts_choice && self.teach_writable() {
             actions.extend(if self.teaches_similar() {
                 ["i Include", "e Exclude"]
@@ -252,6 +253,9 @@ impl SplitUi {
                 },
                 theme.accent,
             );
+        }
+        if accepts_choice && let Some((others, _)) = self.next_waiting() {
+            wrapped(&mut footer, &next_line(others), width, theme.accent);
         }
         wrapped(
             &mut footer,

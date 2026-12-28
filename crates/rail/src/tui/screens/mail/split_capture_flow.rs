@@ -44,6 +44,7 @@ struct CapturedTeaching {
     proposals: BTreeMap<SplitId, SplitTeachProposal>,
     teaching: BTreeMap<SplitId, SplitTeaching>,
     teaches_similar: bool,
+    hints: BTreeMap<SplitId, HintSeen>,
 }
 
 impl Capture {
@@ -567,6 +568,7 @@ impl MailScreen {
                         proposals: answer.proposals,
                         teaching: answer.teaching,
                         teaches_similar: answer.teaches_similar,
+                        hints: answer.hints,
                     }),
                 )
             }
@@ -614,6 +616,7 @@ impl MailScreen {
                 if let Some(teaching) = authority {
                     ui.set_teach_authority(teaching.epoch, teaching.lessons, teaching.proposals);
                     ui.set_teaching(teaching.teaching, teaching.teaches_similar);
+                    ui.set_hints(teaching.hints, capture.source.is_none());
                 }
                 ui.set_teach_subject(capture.subject);
                 self.split.opening_teach = None;

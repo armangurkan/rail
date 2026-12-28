@@ -529,7 +529,7 @@ impl MailScreen {
             return self.mail_action(Action::GlobalUndo).unwrap_or_default();
         }
         if teach_undo == TeachUndo::Undoing
-            && matches!(key.code, KeyCode::Char('i' | 'e' | 'r' | 't' | 'f'))
+            && matches!(key.code, KeyCode::Char('i' | 'e' | 'r' | 't' | 'f' | 'n'))
         {
             return Vec::new();
         }
@@ -572,6 +572,7 @@ impl MailScreen {
             KeyCode::Esc | KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab => true,
             _ if key.modifiers != KeyModifiers::NONE => false,
             KeyCode::Char('i' | 'e' | 'r' | 't' | 'u' | 'f') => true,
+            KeyCode::Char('n') => manager.next_waiting().is_some(),
             KeyCode::Enter
             | KeyCode::Left
             | KeyCode::Right

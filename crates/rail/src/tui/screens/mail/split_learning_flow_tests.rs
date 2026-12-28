@@ -2,9 +2,10 @@
 //! from mail that waits for an answer to Teach me.
 
 use rail_core::ops::splits::{
-    SplitHintConsentResponse, SplitHintState, SplitLearningAccount, SplitLearningResponse,
-    SplitLearningRow, WaitingConversation, WaitingMail,
+    HintSeen, JevSays, SplitHintConsentResponse, SplitHintState, SplitLearningAccount,
+    SplitLearningResponse, SplitLearningRow, WaitingConversation, WaitingMail,
 };
+use rail_core::splits::{HintArm, HintForm, ResolutionKind, ResolutionSource};
 
 use super::*;
 use crate::tui::screens::mail::Focus;
@@ -281,6 +282,22 @@ fn a_yes_reads_the_rows_and_a_new_list() {
     assert!(reads_a_list(&f));
 }
 
+/// Answer what Teach me reads for this conversation, and return the window.
+async fn taught(
+    f: &mut CaptureFixture,
+    sent: Vec<Effect>,
+    number: usize,
+    rules: SplitReply,
+) -> String {
+    drop(deliver(&mut f.screen, execute(sent).await));
+    let seq = f.rules_seq();
+    drop(f.screen.split_answer(seq, Ok(rules)));
+    let page = drawn(f);
+    let (_, window) = f.screen.split.manager.as_ref().expect("Teach me is open");
+    assert_eq!(window.teach_thread(), Some(&f.targets[number]), "{page}");
+    page
+}
+
 /// Press `t` and answer what Teach me reads. The first conversation is selected in the list.
 async fn teach_the_waiting_mail(focus: Focus) -> (CaptureFixture, String) {
     let mut f = CaptureFixture::new();
@@ -295,19 +312,14 @@ async fn teach_the_waiting_mail(focus: Focus) -> (CaptureFixture, String) {
         opening.contains("Teach me") && opening.contains("Waiting 1"),
         "{opening}"
     );
-    drop(deliver(&mut f.screen, execute(sent).await));
-    let seq = f.rules_seq();
     let rules = selected_rules(&f.targets[1]);
-    drop(f.screen.split_answer(seq, Ok(rules)));
-    let page = drawn(&f);
+    let page = taught(&mut f, sent, 1, rules).await;
     (f, page)
 }
 
 #[tokio::test]
 async fn t_opens_teach_me_for_mail_that_is_not_selected() {
-    let (f, page) = teach_the_waiting_mail(Focus::List).await;
-    let (_, window) = f.screen.split.manager.as_ref().expect("Teach me is open");
-    assert_eq!(window.teach_thread(), Some(&f.targets[1]));
+    let (_, page) = teach_the_waiting_mail(Focus::List).await;
     assert!(page.contains("Waiting 1"), "{page}");
     assert!(
         page.contains("> Pending   Split 2"),
@@ -324,4 +336,65 @@ async fn t_from_the_sidebar_opens_teach_me_too() {
         page.contains("Waiting 1") && page.contains("i Include once   e Exclude once"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn n_opens_the_next_waiting_conversation_and_then_none() {
+    const NEXT: &str = "n Next: 1 more waits for your answer";
+    let (mut f, page) = teach_the_waiting_mail(Focus::List).await;
+    assert!(page.contains(NEXT), "{page}");
+
+    let sent = press(&mut f, KeyCode::Char('n'));
+    let opening = drawn(&f);
+    assert!(
+        opening.contains("Teach me") && opening.contains("Waiting 0"),
+        "{opening}"
+    );
+    let rules = selected_rules(&f.targets[0]);
+    let page = taught(&mut f, sent, 0, rules).await;
+    assert!(
+        page.contains(NEXT),
+        "the first one is still without an answer\n{page}"
+    );
+
+    // The person answered the first one in another window.
+    let left = waiting(&f, &[0]);
+    drop(f.screen.read_split_snapshot());
+    drop(listed(&mut f, left));
+    assert!(!drawn(&f).contains("n Next"), "{}", drawn(&f));
+    assert!(press(&mut f, KeyCode::Char('n')).is_empty());
+    let (_, window) = f.screen.split.manager.as_ref().expect("the window stays");
+    assert_eq!(window.teach_thread(), Some(&f.targets[0]));
+}
+
+/// The person opens Teach me for mail in the Inbox, and names no split.
+#[tokio::test]
+async fn teach_me_opens_at_the_split_with_a_doubt() {
+    let doubt = HintSeen {
+        included: true,
+        form: HintForm::Soft,
+        arm: HintArm::Check,
+        with: Some(JevSays::Out),
+        without: JevSays::Out,
+        in_use: true,
+        doubts_lesson: Some(true),
+    };
+    for (doubted, selected) in [
+        (None, "> Pending   Split 1"),
+        (Some(1), "> Excluded  Split 2"),
+    ] {
+        let mut f = CaptureFixture::new();
+        let sent = f.screen.split_action(Action::SplitExplain).unwrap();
+        let SplitReply::TeachRead(mut answer) = selected_rules(&f.targets[0]) else {
+            unreachable!()
+        };
+        if let Some(split) = doubted.map(|split: usize| listing().definitions[split].id) {
+            answer.hints.insert(split, doubt);
+            let decided = answer.rules.resolutions.get_mut(&split).unwrap();
+            decided.kind = ResolutionKind::Excluded;
+            decided.source = ResolutionSource::Model;
+        }
+        let page = taught(&mut f, sent, 0, SplitReply::TeachRead(answer)).await;
+        assert!(page.contains(selected), "{selected}\n{page}");
+    }
 }
