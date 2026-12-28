@@ -24,6 +24,8 @@ type Filing = (ResolutionKind, ResolutionSource);
 /// The person puts the mail of this sender in the split, in both accounts.
 const RIVER: Sender = (0, "alerts@example.test");
 const LAKE: Sender = (1, "alerts@example.test");
+/// The person puts the mail of this sender in the split too.
+const SHOP: Sender = (0, "orders@example.test");
 /// The person keeps the mail of this sender out of the split.
 const NEWS: Sender = (0, "news@example.test");
 
@@ -38,10 +40,10 @@ const BOTH_OPINIONS: &str = "With the hint Jev says: in this split. Without it: 
 
 /// Each mail has a name of its own, and its words begin with this name. So no two mails are
 /// similar, and a request shows which mail it is about.
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 29] = [
     "amber", "birch", "cedar", "dusty", "ember", "frost", "ginger", "hazel", "ivory", "jasper",
     "kelp", "lilac", "maple", "nutmeg", "olive", "pepper", "quartz", "raven", "saffron", "thistle",
-    "umber", "velvet", "willow", "yarrow", "zephyr", "basil", "clover", "daisy",
+    "umber", "velvet", "willow", "yarrow", "zephyr", "basil", "clover", "daisy", "fennel",
 ];
 const PARTS: [&str; 8] = [
     "leaf", "stone", "field", "light", "gate", "wood", "brook", "hill",
@@ -296,16 +298,16 @@ impl Story {
     }
 }
 
-/// The person has put six mails in the split.
-async fn six_choices() -> Story {
-    let story = Story::start(Profile::learning(), &[RIVER; 6]).await;
+/// The person has put six mails of these senders in the split.
+async fn six_choices(senders: [Sender; 6]) -> Story {
+    let story = Story::start(Profile::learning(), &senders).await;
     story.file(1..=6, RuleDecision::Include).await;
     story
 }
 
 /// `six_choices`, then a yes in the window Learning, and a test that the hint passes.
-async fn hint_in_use() -> (Story, Terminal) {
-    let story = six_choices().await;
+async fn hint_in_use(senders: [Sender; 6]) -> (Story, Terminal) {
+    let story = six_choices(senders).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
     approve(&mut tui).await;
@@ -383,7 +385,7 @@ async fn opens(tui: &mut Terminal, view: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_without_a_yes_jev_gets_no_hint() {
-    let mut story = six_choices().await;
+    let mut story = six_choices([RIVER; 6]).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
     shows(&mut tui, "off > Operations 6 off").await;
@@ -395,7 +397,7 @@ async fn split_without_a_yes_jev_gets_no_hint() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_a_yes_starts_the_test_and_new_mail_follows_the_hint() {
-    let (mut story, mut tui) = hint_in_use().await;
+    let (mut story, mut tui) = hint_in_use([RIVER; 6]).await;
     for number in 1..=6 {
         assert_eq!(story.hints(number).await, [0, 2], "mail {number}");
     }
@@ -464,7 +466,7 @@ async fn split_mail_that_jev_questions_waits_in_the_inbox_for_an_answer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_a_stop_brings_the_plain_answers_back() {
-    let (mut story, mut tui) = hint_in_use().await;
+    let (mut story, mut tui) = hint_in_use([RIVER; 6]).await;
     story.receive(&[RIVER]).await;
     assert_eq!(story.sorted([7]).await, [true]);
     stop(&mut tui).await;
@@ -485,7 +487,7 @@ async fn split_a_stop_brings_the_plain_answers_back() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_hints_rest_while_choices_teach_nothing() {
-    let (mut story, mut tui) = hint_in_use().await;
+    let (mut story, mut tui) = hint_in_use([RIVER; 6]).await;
     close(&mut tui, "Learning").await;
     let row = "Stop filing similar mail after my choices";
     command(&mut tui, "teach-similar", row).await;
@@ -533,7 +535,7 @@ async fn split_a_yes_is_for_one_account_only() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_an_outage_during_the_test_stops_no_mail() {
-    let mut story = six_choices().await;
+    let mut story = six_choices([RIVER; 6]).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
     story.feels(Mood::IsOut);
@@ -550,6 +552,10 @@ async fn split_an_outage_during_the_test_stops_no_mail() {
     // A mail whose request failed rests for an hour, and the test goes on with the others.
     let ready = format!("{} of 6 are ready.", 6 - failed);
     reads(&mut tui, "Learning", &ready).await;
+    // Rail looks at the test before it asks about new mail, so the test really waits for the rest.
+    story.receive(&[RIVER]).await;
+    assert_eq!(story.sorted([9]).await, [false]);
+    assert_eq!(story.hints(9).await, [0]);
     shows(&mut tui, "on > Operations 6 testing").await;
     for number in 1..=6 {
         assert_eq!(story.hints(number).await, [0, 2], "mail {number}");
@@ -575,7 +581,7 @@ async fn split_too_few_choices_start_no_test() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_a_hint_that_is_not_better_stays_off_until_a_new_test() {
-    let mut story = six_choices().await;
+    let mut story = six_choices([RIVER; 6]).await;
     let mut tui = story.mail().await;
     learning(&mut tui).await;
     story.feels(Mood::IgnoresHints);
@@ -597,7 +603,8 @@ async fn split_a_hint_that_is_not_better_stays_off_until_a_new_test() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_corrections_take_a_hint_back() {
-    let (mut story, mut tui) = hint_in_use().await;
+    let senders = [RIVER, RIVER, RIVER, SHOP, SHOP, SHOP];
+    let (mut story, mut tui) = hint_in_use(senders).await;
     story.receive(&[RIVER; 20]).await;
     let new = 7..=26;
     let with_hint: Vec<usize> = new.clone().filter(|mail| !PLAIN.contains(mail)).collect();
@@ -605,25 +612,34 @@ async fn split_corrections_take_a_hint_back() {
     let inside: Vec<bool> = new.clone().map(|mail| with_hint.contains(&mail)).collect();
     assert_eq!(story.sorted(new).await, inside);
 
-    // 3 of 15 wrong answers are no larger part than 1 of 5 plain answers.
+    // The choices about this sender do not agree any more, so its other mail goes back to the
+    // plain answers.
     let (first, last) = with_hint.split_at(3);
     let out = RuleDecision::Exclude;
     story.file(first.iter().copied(), out).await;
-    shows(&mut tui, "on > Operations 9 in use 0/6 6/6").await;
-    story.file([last[0]], out).await;
-    shows(&mut tui, "on > Operations 10 taken back 0/6 6/6").await;
-    for number in &last[1..] {
+    for number in last {
         story.becomes(*number, OUT).await;
     }
-    story.receive(&[RIVER]).await;
-    assert_eq!(story.sorted([27]).await, [false]);
-    assert_eq!(story.hints(27).await, [0]);
+    // 3 of 15 wrong answers are no larger part than 1 of 5 plain answers, so the other sender keeps
+    // the hint. Rail judges the hint before it asks about new mail.
+    shows(&mut tui, "on > Operations 9 in use 0/6 6/6").await;
+    story.receive(&[SHOP]).await;
+    assert_eq!(story.sorted([27]).await, [true]);
+    assert_eq!(story.hints(27).await, [1]);
+
+    story.file([last[0]], out).await;
+    shows(&mut tui, "on > Operations 10 taken back 0/6 6/6").await;
+    story.becomes(27, OUT).await;
+    // Mail 28 is one in five, so it says nothing. Mail 29 would get the hint.
+    story.receive(&[SHOP; 2]).await;
+    assert_eq!(story.sorted(28..=29).await, [false, false]);
+    assert_eq!(story.hints(29).await, [0]);
     story.end(tui, "Learning").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_a_changed_question_needs_a_test_of_its_own() {
-    let (mut story, mut tui) = hint_in_use().await;
+    let (mut story, mut tui) = hint_in_use([RIVER; 6]).await;
     story.receive(&[RIVER]).await;
     assert_eq!(story.sorted([7]).await, [true]);
     let before = story.requests().await.len();
