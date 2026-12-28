@@ -465,10 +465,10 @@ last training stay the longest.
 The line **New mail** counts what came after the test: how many of Jev's answers
 you corrected, with the hint and without it.
 
-Select a split with `↑` or `↓`. `h` allows or stops the hints of its account,
-and `x` starts a new test when the last one has a result. `t` opens **Teach me**
-on mail that waits for your answer. When Rail could not read the numbers, `r`
-tries again. `Esc` closes the window.
+Select a split with `↑` or `↓`. `h` allows or stops the hints of its account.
+`x` starts a new test when the last one has ended and its hint is not in use.
+`t` opens **Teach me** on mail that waits for your answer. When Rail could not
+read the numbers, `r` tries again. `Esc` closes the window.
 
 ### Opening and folding
 

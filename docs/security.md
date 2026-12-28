@@ -197,10 +197,13 @@ word features of conversations that you filed yourself, and which names from the
 split's question their mail contains. After you turn `teach_similar` off, Rail
 deletes them. It does so only while split inboxes are on. With split inboxes
 off, they stay until you turn split inboxes on again or delete the split data.
-With hints approved, Rail also keeps for each conversation that Jev got with a
-hint, or to check a lesson, the address of the sender, whether your choices say
-that the mail belongs to the split, and Jev's answers with the hint and without
-it. For each split it keeps the numbers of the last test. Also without hints,
+With hints approved, Rail also keeps a record about each conversation for which
+a hint was in use: new mail that Jev got with the hint, the one conversation in
+five that it got without the hint, and mail that Jev had to check a lesson for,
+also when Rail did not ask in the end. The record holds the address of the
+sender, whether your choices say that the mail belongs to the split, and Jev's
+answers with the hint and without it. For each split Rail keeps the numbers of
+the last test. Also without hints,
 Rail keeps for each split when the local model trained last, on which device,
 with how many examples and how long it took.
 Treat these records as mail-derived data.
