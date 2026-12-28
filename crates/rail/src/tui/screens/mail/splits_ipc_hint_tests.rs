@@ -1,5 +1,11 @@
 //! The approval for hints, from the keys of the Learning page to the store of a real daemon.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rail_core::daemon::Connector;
+use rail_core::ops::OpError;
+
 use super::fixture::Fixture;
 use super::*;
 use crate::tui::data::splits_link::{SplitEffect, split_error_code};
@@ -61,13 +67,27 @@ async fn change(fixture: &Fixture, ui: &mut SplitUi, change: SplitEffect) -> Opt
     outcome.notice.map(|notice| notice.text)
 }
 
+/// The record of a key press of the person, until the daemon takes it.
+fn key_press(fixture: &Fixture) -> PathBuf {
+    let folder = &fixture.paths.runtime_dir;
+    folder.join("split-hint-confirmation.json")
+}
+
 /// A folder stands in the place of the file that holds a confirmation.
 fn block_confirmations(fixture: &Fixture) {
-    let file = fixture
-        .paths
-        .runtime_dir
-        .join("split-hint-confirmation.json");
-    std::fs::create_dir(file).unwrap();
+    std::fs::create_dir(key_press(fixture)).unwrap();
+}
+
+/// What `x` asks for in the first split.
+async fn new_test(fixture: &Fixture) -> SplitEffect {
+    let request = SplitHintResetRequest {
+        account: READER.into(),
+        split_id: fixture.list().await.definitions[0].id,
+    };
+    SplitEffect {
+        ticket: 0,
+        command: SplitCommand::HintReset(request),
+    }
 }
 
 #[tokio::test]
@@ -109,6 +129,42 @@ async fn a_yes_that_cannot_be_recorded_allows_nothing_and_is_told() {
         "{screen}"
     );
     assert!(allowed(&fixture).await.is_empty());
+}
+
+/// A new test sends mail to Jev again. So it takes the key press of the person with it.
+#[tokio::test]
+async fn a_new_test_takes_the_key_press_of_the_person_with_it() {
+    let fixture = Fixture::new().await;
+    let wish = new_test(&fixture).await;
+    let (_, answer) = wish.clone().execute(fixture.connector()).await;
+    let SplitReply::HintReset(answer) = answer.expect("the daemon found the key press") else {
+        panic!("the answer to a new test")
+    };
+    assert!(!answer.reset, "this split has no result yet");
+    assert!(!key_press(&fixture).exists(), "the daemon used it up");
+
+    block_confirmations(&fixture);
+    let (_, answer) = wish.execute(fixture.connector()).await;
+    let error = answer.expect_err("the key press was not recorded");
+    assert_eq!(error.message, "could not record the confirmation for hints");
+}
+
+/// The daemon is gone, so it took no key press. No later request may use one that failed.
+#[tokio::test]
+async fn a_request_that_did_not_arrive_leaves_no_key_press_behind() {
+    let mut fixture = Fixture::new().await;
+    let yes = say_yes(&mut page(&fixture).await);
+    let wish = new_test(&fixture).await;
+    fixture.stop().await;
+    let nobody = Connector::new(
+        fixture.paths.clone(),
+        Arc::new(|| Err(OpError::internal("no daemon starts here"))),
+    );
+    for request in [yes, wish] {
+        let (_, answer) = request.execute(&nobody).await;
+        answer.expect_err("nobody listens");
+        assert!(!key_press(&fixture).exists());
+    }
 }
 
 #[tokio::test]

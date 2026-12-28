@@ -28,6 +28,8 @@ use crate::test_support::{daemon_context, logged};
 
 #[path = "split_hint_tests/learning.rs"]
 mod learning;
+#[path = "split_hint_tests/new_test.rs"]
+mod new_test;
 
 const ACCOUNT: &str = "owner@example.test";
 /// An account of Rail whose mail is not sorted by Jev.
@@ -40,10 +42,13 @@ const NINTH_IS_PLAIN: &str = "00000000-0000-4000-8000-000000000015";
 const ANSWERED: &str = "SELECT count(*) FROM split_predictions";
 const APPROVED: &str = "SELECT count(*) FROM split_hint_accounts";
 const TESTED: &str = "SELECT count(*) FROM split_hint_uses WHERE state='in_use'";
+const NOT_BETTER: &str = "SELECT count(*) FROM split_hint_uses WHERE state='not_better'";
 const ACTIVE: &str = "SELECT count(*) FROM split_hint_accounts WHERE enabled=1";
 
 /// Jev says no to each plain question and yes to each question with a hint.
 struct Jev {
+    /// Jev says no also to a question with a hint.
+    is_deaf: AtomicBool,
     split: SplitId,
     /// The number of hints in each request, in the order of the requests.
     hints: Mutex<Vec<usize>>,
@@ -75,10 +80,18 @@ impl SplitEvaluator for Jev {
             let _open = Open(&self.open);
             std::future::pending::<()>().await;
         }
+        let with_hint = if self.is_deaf.load(Ordering::SeqCst) {
+            0.1
+        } else {
+            0.9
+        };
         let mut hinted: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
         for form in HintForm::ALL {
             if request.hinted.contains_key(&question_id(self.split, form)) {
-                hinted.entry(self.split).or_default().insert(form, 0.9);
+                hinted
+                    .entry(self.split)
+                    .or_default()
+                    .insert(form, with_hint);
             }
         }
         Ok(ValidatedBatch {
@@ -168,6 +181,7 @@ impl Session {
         configure(&paths, split);
         let mailbox = seed(&paths);
         let jev = Arc::new(Jev {
+            is_deaf: AtomicBool::default(),
             split,
             hints: Mutex::default(),
             is_silent: AtomicBool::default(),
@@ -201,6 +215,16 @@ impl Session {
         session.file_all().await;
         session.agree(ACCOUNT).await.unwrap();
         session.until_open(1).await;
+        session
+    }
+
+    /// The person agreed, and the test ended: Jev made as many errors with the hint.
+    async fn start_with_a_hint_that_does_not_help() -> Self {
+        let session = Self::start().await;
+        session.jev.is_deaf.store(true, Ordering::SeqCst);
+        session.file_all().await;
+        session.agree(ACCOUNT).await.unwrap();
+        session.until(NOT_BETTER, 1).await;
         session
     }
 
@@ -376,7 +400,14 @@ impl Session {
         self.request(account, true).await
     }
 
+    /// Ask for a new test, as the window does after the person pressed its key.
     async fn reset(&self, account: &str, split_id: SplitId) -> Result<bool, OpError> {
+        confirm_hint(&self.paths, account).unwrap();
+        self.request_reset(account, split_id).await
+    }
+
+    /// Ask for a new test, as any program on this computer can.
+    async fn request_reset(&self, account: &str, split_id: SplitId) -> Result<bool, OpError> {
         let request = SplitHintResetRequest {
             account: account.to_owned(),
             split_id,
@@ -697,17 +728,14 @@ fn the_status_answers_when_the_store_cannot_be_read() {
 
 #[tokio::test]
 async fn a_reset_forgets_the_result_and_starts_the_test_again() {
-    let s = Session::start().await;
-    s.file_all().await;
-    s.agree(ACCOUNT).await.unwrap();
-    s.until(TESTED, 1).await;
+    let s = Session::start_with_a_hint_that_does_not_help().await;
     let one_test = s.hints().len();
     assert_eq!(one_test, 2 * MAILS);
     assert!(!s.reset(ACCOUNT, SplitId::new()).await.unwrap());
-    assert_eq!(s.count(TESTED), 1, "another split keeps its result");
+    assert_eq!(s.count(NOT_BETTER), 1, "another split keeps its result");
     assert!(s.reset(ACCOUNT, s.jev.split).await.unwrap());
     let again = async {
-        while s.hints().len() < one_test + MAILS || s.count(TESTED) == 0 {
+        while s.hints().len() < one_test + MAILS || s.count(NOT_BETTER) == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };

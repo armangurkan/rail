@@ -22,6 +22,12 @@ fn uses(conn: &Connection) -> Vec<(i64, String)> {
 }
 
 /// A hint in use, and a new mail that it filed: Jev says 0.1 without it and 0.9 with it.
+/// Each hint in use made more errors than the plain question.
+fn take_every_hint_back(conn: &Connection) {
+    let sql = "UPDATE split_hint_uses SET state='taken_back' WHERE state='in_use'";
+    assert!(conn.execute(sql, []).unwrap() > 0);
+}
+
 fn filed_with_a_hint() -> (Connection, SplitSnapshot, SplitId, i64) {
     let (mut conn, mut snapshot, split) = hint_in_use();
     keep_only(&mut conn, &mut snapshot, split);
@@ -210,6 +216,7 @@ fn a_reset_touches_one_split_of_one_account() {
     allow(&conn, 2);
     put_in_use(&conn, other, HintForm::Soft);
     put_in_use_for(&conn, 2, split, HintForm::Soft);
+    take_every_hint_back(&conn);
     let before = view_revision(&conn);
     assert!(write(&mut conn, |tx| grants::reset(tx, 1, split)));
     let expected = [(1, other.to_string()), (2, split.to_string())];
@@ -220,7 +227,34 @@ fn a_reset_touches_one_split_of_one_account() {
     assert_eq!(view_revision(&conn), after);
 }
 
-/// Another program can damage the store. Rail then works without hints.
+/// The window offers a new test only after a result without a hint in use. Its key press can come
+/// late, when Rail has tested again and found a hint that helps.
+#[test]
+fn a_reset_ends_only_a_result_without_a_hint_in_use() {
+    let (mut conn, _, split) = hint_in_use();
+    for (state, has_form, ends) in [
+        ("in_use", true, false),
+        ("few", false, false),
+        ("testing", false, false),
+        ("not_better", false, true),
+        ("taken_back", true, true),
+        ("model_changed", true, true),
+    ] {
+        conn.execute("DELETE FROM split_hint_uses", []).unwrap();
+        put_in_use(&conn, split, HintForm::Soft);
+        let sql = "UPDATE split_hint_uses SET state=?1,form=iif(?2,form,NULL)";
+        assert_eq!(conn.execute(sql, params![state, has_form]).unwrap(), 1);
+        let before = view_revision(&conn);
+        assert_eq!(
+            write(&mut conn, |tx| grants::reset(tx, 1, split)),
+            ends,
+            "{state}"
+        );
+        assert_eq!(uses(&conn).is_empty(), ends, "{state}");
+        assert_eq!(view_revision(&conn) != before, ends, "{state}");
+    }
+}
+
 /// A second press of the key must not send the conversations of the test again.
 #[test]
 fn a_reset_during_a_test_changes_nothing() {
@@ -235,6 +269,7 @@ fn a_reset_during_a_test_changes_nothing() {
     assert_eq!(known(&conn, split), None);
 }
 
+/// Another program can damage the store. Rail then works without hints.
 #[test]
 fn a_store_without_the_tables_answers_no() {
     let (mut conn, _, split) = hint_in_use();

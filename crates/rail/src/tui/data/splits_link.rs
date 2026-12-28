@@ -6,6 +6,7 @@ use rail_core::daemon::Connector;
 use rail_core::ops::op::{self, Operation};
 use rail_core::ops::splits::*;
 use rail_core::ops::{ErrorCode, OpError};
+use rail_core::splits::hosted_consent;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -239,9 +240,10 @@ impl SplitCommand {
             Self::Learning(request) => {
                 call::<op::SplitLearningRead>(connector, request, Learning).await
             }
-            Self::HintConsent(request) => confirm_and_allow(connector, request).await,
+            Self::HintConsent(request) => allow_or_stop(connector, request).await,
             Self::HintReset(request) => {
-                call::<op::SplitHintReset>(connector, request, HintReset).await
+                let reset = call::<op::SplitHintReset>(connector, request, HintReset);
+                with_key_press(connector, &request.account, reset).await
             }
         }
     }
@@ -264,24 +266,47 @@ async fn confirm_and_cleanup(
     call::<op::SplitCleanup>(connector, request, |_| SplitReply::Cleanup).await
 }
 
-/// Only the page Learning queues this effect, after the person read the text and pressed the key
-/// for yes. The yes is recorded out of band, because a request body alone cannot prove that a
-/// person agreed. A stop needs no proof.
-async fn confirm_and_allow(
+/// A stop needs no proof that a person acted.
+async fn allow_or_stop(
     connector: &Connector,
     request: &SplitHintConsentRequest,
 ) -> Result<SplitReply, OpError> {
+    let change = call::<op::SplitHintConsent>(connector, request, SplitReply::HintConsent);
     if request.allow {
+        with_key_press(connector, &request.account, change).await
+    } else {
+        change.await
+    }
+}
+
+/// Only the page Learning queues a yes or a new test, after the person pressed the key for it.
+/// Rail records the key press out of band, because a request body alone cannot prove that a
+/// person acted. `request` starts only after that. When it fails, the record goes too: no later
+/// request may use this key press.
+async fn with_key_press(
+    connector: &Connector,
+    account: &str,
+    request: impl Future<Output = Result<SplitReply, OpError>>,
+) -> Result<SplitReply, OpError> {
+    let (paths, person) = (connector.paths().clone(), account.to_owned());
+    on_disk(move || hosted_consent::confirm_hint(&paths, &person)).await?;
+    let answer = request.await;
+    if answer.is_err() {
         let paths = connector.paths().clone();
-        let account = request.account.clone();
-        tokio::task::spawn_blocking(move || {
-            rail_core::splits::hosted_consent::confirm_hint(&paths, &account)
-        })
+        if let Err(error) = on_disk(move || hosted_consent::discard_hint(&paths)).await {
+            tracing::warn!(code = ?error.code, "the record of a key press stays until it expires");
+        }
+    }
+    answer
+}
+
+async fn on_disk(
+    work: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+) -> Result<(), OpError> {
+    tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| OpError::internal("hint confirmation task interrupted"))?
-        .map_err(|_| OpError::internal("could not record the confirmation for hints"))?;
-    }
-    call::<op::SplitHintConsent>(connector, request, SplitReply::HintConsent).await
+        .map_err(|_| OpError::internal("could not record the confirmation for hints"))
 }
 
 async fn call_rules(

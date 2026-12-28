@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::{HINT_CONSENT_VERSION, claim, invalid, write};
+use super::{HINT_CONSENT_VERSION, claim, invalid, remove, write};
 use crate::paths::Paths;
 use crate::splits::normalize_sender;
 
@@ -33,6 +33,15 @@ pub fn confirm_hint(paths: &Paths, account: &str) -> io::Result<()> {
     write(&paths.runtime_dir.join(FILE), &selection)
 }
 
+/// Take the confirmation back, because its request failed. The daemon may not have seen it, and no
+/// later request may use the key press of the person.
+///
+/// # Errors
+/// Returns an error if private storage is unavailable.
+pub fn discard_hint(paths: &Paths) -> io::Result<()> {
+    remove(&paths.runtime_dir.join(FILE))
+}
+
 /// Whether the person agreed to the words of today for exactly this account a moment ago. Each
 /// call uses the confirmation up.
 pub(crate) fn take_hint(paths: &Paths, account: &str) -> io::Result<bool> {
@@ -58,6 +67,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
         (dir, paths)
+    }
+
+    /// The request did not reach the daemon. Then no later request may use the key press.
+    #[test]
+    fn a_confirmation_that_was_discarded_allows_nothing() {
+        let (_dir, paths) = folder();
+        discard_hint(&paths).unwrap();
+        confirm_hint(&paths, WORK).unwrap();
+        discard_hint(&paths).unwrap();
+        assert!(!take_hint(&paths, WORK).unwrap());
+        assert_eq!(std::fs::read_dir(&paths.runtime_dir).unwrap().count(), 0);
+        discard_hint(&paths).unwrap();
     }
 
     #[test]

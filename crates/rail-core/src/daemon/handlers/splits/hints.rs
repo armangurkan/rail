@@ -1,10 +1,14 @@
 //! The approval of a person for hints in one account.
 //!
-//! With a hint, Jev learns more about the person. So the request alone is no yes: the window of
-//! Rail leaves a confirmation when the person agrees, and each yes uses one up.
+//! With a hint, Jev learns more about the person, and each test sends earlier mail to Jev again.
+//! So the request alone is no yes: the window of Rail leaves a confirmation when the person agrees
+//! or asks for a new test, and each of these requests uses one up.
 
 use super::*;
 use crate::splits::hosted_consent;
+
+const NO_YES: &str = "agree to the hints in Rail first";
+const NO_NEW_TEST: &str = "start the new test in Rail first";
 
 pub(in crate::daemon::handlers) async fn hint_consent(
     call: Call,
@@ -13,7 +17,7 @@ pub(in crate::daemon::handlers) async fn hint_consent(
     let ctx = &call.ctx;
     let account = address(&request.account)?;
     if request.allow {
-        take_confirmation(ctx, account.clone()).await?;
+        take_confirmation(ctx, account.clone(), NO_YES).await?;
         let (_edit, config, _) = active_config(ctx).await?;
         let account_id = sorted_account(ctx, &config, account).await?;
         let enabled = config.general.teach_similar;
@@ -63,6 +67,7 @@ pub(in crate::daemon::handlers) async fn hint_reset(
 ) -> Result<SplitHintResetResponse, OpError> {
     let ctx = &call.ctx;
     let account = address(&request.account)?;
+    take_confirmation(ctx, account.clone(), NO_NEW_TEST).await?;
     let (_edit, config, _) = active_config(ctx).await?;
     let account_id = sorted_account(ctx, &config, account).await?;
     let split_id = request.split_id;
@@ -112,16 +117,20 @@ pub(in crate::daemon::handlers) async fn accounts_with_hints(ctx: &DaemonContext
     })
 }
 
-/// Use the confirmation of the window up. That stays so when a later step refuses the yes.
-async fn take_confirmation(ctx: &DaemonContext, account: String) -> Result<(), OpError> {
+/// Use the confirmation of the window up. That stays so when a later step refuses the request.
+/// `without` says what the person has to do when there is none.
+async fn take_confirmation(
+    ctx: &DaemonContext,
+    account: String,
+    without: &'static str,
+) -> Result<(), OpError> {
     let paths = ctx.paths.clone();
     ctx.blocking(move || {
         let confirmed = hosted_consent::take_hint(&paths, &account).map_err(|e| {
             OpError::io(ErrorCode::Config, "reading the confirmation for hints", &e)
         })?;
         if !confirmed {
-            return Err(OpError::invalid_input("agree to the hints in Rail first")
-                .with_detail("setup_required"));
+            return Err(OpError::invalid_input(without).with_detail("setup_required"));
         }
         Ok(())
     })
