@@ -14,7 +14,7 @@ use crate::splits::{
     HintArm, HintAsk, LeaseToken, PreparedInput, ResolutionKind, RuleDecision, SplitId, ThreadRef,
     ValidatedBatch, kind_of_answer,
 };
-use crate::store::splits::common::{consented, runtime, thread_ref};
+use crate::store::splits::common::{runtime, thread_ref};
 use crate::store::splits::personal::{self, decision, sign};
 use crate::store::splits::rules::decision_word;
 use crate::store::splits::types::{SplitStoreError, StoreResult};
@@ -140,7 +140,7 @@ pub(in crate::store::splits) fn decide_again(
         return Ok(());
     };
     // Mail that comes back into the Inbox is decided then.
-    if !(consented(tx, thread.account_id)? && view::eligible_thread(tx, thread_id)?) {
+    if !view::eligible_thread(tx, thread_id)? {
         return Ok(());
     }
     let Some(input) = readable(tx, &thread)? else {

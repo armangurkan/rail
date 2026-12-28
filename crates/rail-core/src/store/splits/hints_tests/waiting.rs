@@ -67,11 +67,17 @@ pub(super) fn questioned_in_two_splits() -> (Connection, SplitSnapshot, [SplitId
     (conn, snapshot, [split, other])
 }
 
-/// The person answers for one split at a time, and the question about the other one stays.
+/// The list names always the same one of the two splits. The person answers for one split at a time,
+/// and the question about the other one stays.
 #[test]
 fn a_mail_that_jev_questions_in_two_splits_waits_once() {
     for is_second_first in [false, true] {
         let (mut conn, snapshot, mut splits) = questioned_in_two_splits();
+        let named = waiting(&conn, &[1]).unwrap().first;
+        assert_eq!(
+            Some(named[0].split_id),
+            splits.into_iter().min_by_key(SplitId::to_string)
+        );
         if is_second_first {
             splits.reverse();
         }

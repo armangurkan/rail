@@ -18,7 +18,7 @@ fn held(conn: &Connection) -> Vec<i64> {
 
 /// The lessons read each of these mails again, so one write takes only a few of them.
 #[test]
-fn one_write_ends_at_most_four_doubts() {
+fn one_write_ends_at_most_two_doubts() {
     let mut store = doubted();
     for id in 21..=25 {
         check(&mut store, id, NEWS, 0.5, Some(0.05));
@@ -26,7 +26,7 @@ fn one_write_ends_at_most_four_doubts() {
     let mut conn = store.0;
     assert_eq!(held(&conn).len(), 6);
     conn.execute("DELETE FROM split_hint_accounts", []).unwrap();
-    for left in [2, 0] {
+    for left in [4, 2, 0] {
         assert!(write(&mut conn, |tx| step(tx, NOW)));
         assert_eq!(held(&conn).len(), left);
     }

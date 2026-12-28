@@ -136,6 +136,14 @@ fn jev_against_a_lesson_keeps_the_mail_in_the_inbox() {
     assert_eq!(decides(&conn, 20, split), Some(0.5), "the plain answer");
     let answers = ("check".to_string(), Some(0.5), Some(0.05), true);
     assert_eq!(stored(&conn, 20, split), Some(answers));
+    let of_the_lesson = "SELECT personal_revision,personal_opposition,reward_version
+        FROM split_memberships WHERE thread_id=20 AND split_id=?1";
+    let left: [Option<i64>; 3] = conn
+        .query_row(of_the_lesson, [split.to_string()], |row| {
+            Ok([row.get(0)?, row.get(1)?, row.get(2)?])
+        })
+        .unwrap();
+    assert_eq!(left, [None; 3]);
     let mail = waiting(&conn, &[1]).unwrap();
     let named = &mail.first[0];
     assert_eq!((named.thread.thread_id, named.split_id), (20, split));

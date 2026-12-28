@@ -20,8 +20,9 @@ use crate::store::splits::types::StoreResult;
 /// write lock is held for longer than 10 ms.
 const PAGE: i64 = 16;
 
-/// The same for doubts. The lessons read each of these mails again.
-const DOUBTS: i64 = 4;
+/// The same for doubts. The lessons read each of these mails again and file it, and with four of
+/// them the write lock is held for longer than 10 ms.
+const DOUBTS: i64 = 2;
 
 /// The next work, in the order in which it is done.
 enum Work {
