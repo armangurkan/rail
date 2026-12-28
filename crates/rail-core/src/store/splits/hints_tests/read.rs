@@ -5,7 +5,7 @@ use grants::follow_switch;
 
 use super::super::hints::consent as grants;
 use super::super::hints::read::{learning, seen};
-use super::doubts::{Store, alert_from, check, disagreement, doubted};
+use super::doubts::{Store, alert_from, asked, check, disagreement, doubted};
 use super::live::compared;
 use super::plan::chosen;
 use super::*;
@@ -320,6 +320,39 @@ fn a_hint_that_was_taken_back_is_told_as_one_without_an_effect() {
     assert_eq!(conn.execute(ended, []).unwrap(), 1);
     steps(&mut conn);
     assert!(!detail(&conn, id, split).in_use);
+}
+
+/// The stop deletes what Rail found out about the hint. What Jev said about this mail stays.
+#[test]
+fn an_answer_is_told_after_the_stop_as_one_without_an_effect() {
+    let (mut conn, snapshot, split) = hint_in_use();
+    let id = conversation(split, false);
+    asked_and_answered(&mut conn, &snapshot, (1, id, NEWS), [0.1, 0.9]);
+    let before = detail(&conn, id, split);
+    assert!(before.in_use);
+    assert!(write(&mut conn, |tx| grants::stop(tx, 1)));
+    steps(&mut conn);
+    assert_eq!(known(&conn, split), None);
+    let expected = HintSeen {
+        in_use: false,
+        ..before
+    };
+    assert_eq!(detail(&conn, id, split), expected);
+}
+
+/// The sync brought a new message, and the worker did not read it yet. For this moment the details
+/// tell what Jev said about the text before, because the list still names the mail.
+#[test]
+fn a_doubt_is_told_as_long_as_the_list_names_its_mail() {
+    let (mut conn, _, split) = doubted();
+    let more = "UPDATE messages SET body_text=body_text||' It works again.' WHERE thread_id=20";
+    assert_eq!(conn.execute(more, []).unwrap(), 1);
+    touch(&mut conn, 20);
+    assert_eq!(asked(&conn), (vec![20], 1));
+    assert_eq!(detail(&conn, 20, split).doubts_lesson, Some(true));
+    look(&mut conn, 20);
+    assert_eq!(asked(&conn), (vec![], 0));
+    assert!(seen(&conn, 20).unwrap().is_empty());
 }
 
 /// The mail got a new message, the split got another question, or it is off.

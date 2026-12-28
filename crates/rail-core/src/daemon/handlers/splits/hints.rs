@@ -85,8 +85,8 @@ pub(in crate::daemon::handlers) async fn hint_reset(
     }
 }
 
-/// What the choices taught in each account. The read takes no lock of the edits, so it waits for no
-/// save of another window.
+/// What the choices taught in each account. While the worker follows the settings of now, the read
+/// takes no lock of the edits, so it waits for no save of another window.
 pub(in crate::daemon::handlers) async fn learning_read(
     call: Call,
     _request: SplitLearningRequest,

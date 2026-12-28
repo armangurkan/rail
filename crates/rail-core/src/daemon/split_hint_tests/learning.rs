@@ -3,9 +3,38 @@
 
 use super::super::teach::published;
 use super::*;
+use crate::provider::Body;
 use crate::splits::{HintArm, SplitViewRevision};
 
+const INCIDENT: &str =
+    "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
+const LESSONS: &str = "SELECT count(*) FROM split_personal_examples";
+
 impl Session {
+    /// The person filed incidents of one sender, so lessons file the next ones too. The hint of
+    /// their split is in use.
+    pub(super) async fn start_with_lessons_and_a_hint() -> Self {
+        let session = Self::start_about(SplitId::new(), INCIDENT).await;
+        session.file_all().await;
+        session.until(LESSONS, i64::try_from(MAILS).unwrap()).await;
+        session.agree(ACCOUNT).await.unwrap();
+        session.until(TESTED, 1).await;
+        session
+    }
+
+    /// One more incident of this sender arrives, and Jev answers the question about it.
+    pub(super) async fn receive_incident(&self, number: usize) {
+        let text = INCIDENT.to_owned();
+        let body = Body {
+            text,
+            ..Body::default()
+        };
+        self.mailbox.with(|mailbox| {
+            mailbox.bodies.insert(format!("mail-{number}"), body);
+        });
+        assert_eq!(self.receive(number..number + 1).await, [1]);
+    }
+
     async fn learning(&self) -> SplitLearningResponse {
         let request = SplitLearningRequest {};
         let answer = self.client.call::<op::SplitLearningRead>(&request).await;
@@ -103,10 +132,25 @@ async fn the_learning_read_answers_while_a_save_holds_the_edit_lock() {
     s.daemon.stop().await;
 }
 
-/// Jev says no to the plain question and yes with the hint. In the store, the answer becomes a
-/// doubt about a lesson that filed the mail.
+/// The file with the settings changed, and a save keeps the worker from following it. The read
+/// waits for the worker, so it never tells what an earlier file says.
 #[tokio::test]
-async fn teach_me_tells_what_jev_said_with_the_hint_and_names_a_doubt() {
+async fn the_learning_read_waits_until_the_worker_follows_a_changed_file() {
+    let s = Session::start().await;
+    let save = s.daemon.runtime.editing.lock().await;
+    s.write("[general]", "[general]\nteach_similar=false");
+    let mut read = Box::pin(s.learning());
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut read).await;
+    assert!(early.is_err(), "the read did not wait: {early:?}");
+    drop(save);
+    let told = tokio::time::timeout(Duration::from_secs(10), read).await;
+    assert!(!told.unwrap().teaches_similar);
+    s.daemon.stop().await;
+}
+
+/// Jev says no to the plain question and yes with the hint.
+#[tokio::test]
+async fn teach_me_tells_what_jev_said_with_the_hint() {
     let s = Session::start_with(NINTH_IS_PLAIN.parse().unwrap()).await;
     s.file_all().await;
     s.agree(ACCOUNT).await.unwrap();
@@ -120,12 +164,16 @@ async fn teach_me_tells_what_jev_said_with_the_hint_and_names_a_doubt() {
     assert_eq!(seen.with, Some(JevSays::In));
     assert_eq!(seen.without, JevSays::Out);
     assert_eq!((seen.in_use, seen.doubts_lesson), (true, None));
+    s.daemon.stop().await;
+}
 
-    let doubt = "UPDATE split_hint_answers SET arm='check',hinted=0.05,doubted=1
-        WHERE thread_id=(SELECT id FROM threads WHERE subject='subject mail-6')";
-    let store = Store::open(&s.paths.db_file()).unwrap();
-    assert_eq!(store.conn().execute(doubt, []).unwrap(), 1);
-    let seen = s.seen("subject mail-6").await[&s.jev.split];
+/// A lesson files the new mail. Jev says that it does not belong there, also with the hint.
+#[tokio::test]
+async fn teach_me_names_a_doubt_of_jev_about_a_lesson() {
+    let s = Session::start_with_lessons_and_a_hint().await;
+    s.jev.is_deaf.store(true, Ordering::SeqCst);
+    s.receive_incident(5).await;
+    let seen = s.seen("subject mail-5").await[&s.jev.split];
     assert_eq!((seen.arm, seen.with), (HintArm::Check, Some(JevSays::Out)));
     assert_eq!(seen.doubts_lesson, Some(true));
     s.daemon.stop().await;

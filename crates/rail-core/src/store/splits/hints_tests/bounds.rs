@@ -113,6 +113,29 @@ fn a_look_costs_the_same_with_four_times_as_many_answers() {
     assert_eq!(cost(&all.conn, &READS_ANSWERS), few);
 }
 
+/// The window about learning reads again after each change of the view.
+#[test]
+fn the_window_about_learning_costs_the_same_with_four_times_as_many_answers() {
+    let mut all = corrected_on_both_sides();
+    let answers = Answers {
+        split: all.split,
+        sender: SHOP,
+        arm: "hint",
+        decides: true,
+        at: NOW,
+    };
+    let [.., corrected, asked] = READS_ANSWERS;
+    let read = |conn: &Connection| {
+        steps_during(conn, &[corrected, asked], || {
+            learning(conn).unwrap();
+        })
+    };
+    answers.store(&mut all.conn, 10_000..11_200);
+    let few = read(&all.conn);
+    answers.store(&mut all.conn, 11_200..14_800);
+    assert_eq!(read(&all.conn), few);
+}
+
 /// Jev questioned a lot of mail. These doubts have no effect after an earlier hint and for a sender
 /// without a habit, and the others stand.
 #[test]

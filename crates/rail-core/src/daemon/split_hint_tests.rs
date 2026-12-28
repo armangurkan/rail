@@ -134,7 +134,7 @@ fn configure(paths: &Paths, split: SplitId) {
     record_fixture_consent(paths, &config.split_inboxes).unwrap();
 }
 
-fn seed(paths: &Paths) -> MockProvider {
+fn seed(paths: &Paths, text: &str) -> MockProvider {
     let config = crate::config::load(&paths.config_file()).unwrap();
     let provider = MockProvider::new();
     let mut store = Store::open(&paths.db_file()).unwrap();
@@ -150,8 +150,8 @@ fn seed(paths: &Paths) -> MockProvider {
         batch.upserts.push(mail);
     }
     store.apply(&batch, now).unwrap();
-    let text = "UPDATE messages SET body_text='The weekly report is ready.',body_fetched_at=?1";
-    store.conn().execute(text, [now]).unwrap();
+    let bodies = "UPDATE messages SET body_text=?1,body_fetched_at=?2";
+    store.conn().execute(bodies, (text, now)).unwrap();
     crate::store::mark_split_fixture_bodies(store.conn()).unwrap();
     provider
 }
@@ -175,11 +175,16 @@ impl Session {
         Self::start_with(SplitId::new()).await
     }
 
+    /// This mail has too few words for a lesson.
     async fn start_with(split: SplitId) -> Self {
+        Self::start_about(split, "The weekly report is ready.").await
+    }
+
+    async fn start_about(split: SplitId, text: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::all_in(dir.path());
         configure(&paths, split);
-        let mailbox = seed(&paths);
+        let mailbox = seed(&paths, text);
         let jev = Arc::new(Jev {
             is_deaf: AtomicBool::default(),
             split,
@@ -366,22 +371,26 @@ impl Session {
 
     /// Change the settings in the file, and wait until the store follows.
     async fn edit(&self, from: &str, to: &str, active: i64) {
-        let file = self.paths.config_file();
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(text.matches(from).count(), 1, "{from}");
-        std::fs::write(&file, text.replace(from, to)).unwrap();
+        self.write(from, to);
         super::teach::published(&self.client).await;
         self.until(ACTIVE, active).await;
     }
 
-    /// The person switches split inboxes off in the file.
-    fn switch_off(&self) {
+    /// The person changes the settings in the file. Nobody tells the daemon.
+    fn write(&self, from: &str, to: &str) {
         let file = self.paths.config_file();
         let text = std::fs::read_to_string(&file).unwrap();
-        let on = "[split_inboxes]\nenabled=true";
-        assert_eq!(text.matches(on).count(), 1);
-        let off = text.replace(on, "[split_inboxes]\nenabled=false");
-        std::fs::write(&file, off).unwrap();
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+    }
+
+    /// The person switches split inboxes off in the file.
+    fn switch_off(&self) {
+        let (on, off) = ("enabled=true", "enabled=false");
+        self.write(
+            &format!("[split_inboxes]\n{on}"),
+            &format!("[split_inboxes]\n{off}"),
+        );
     }
 
     /// Say yes or stop, as any program on this computer can.
@@ -471,22 +480,16 @@ async fn new_mail_is_sorted_with_the_hint_until_the_stop() {
     s.daemon.stop().await;
 }
 
-/// Jev answered with the hint about two new conversations. In the store, the second answer becomes
-/// a doubt about a lesson that filed its mail.
+/// The lessons file two new conversations. Jev agrees about the first one only.
 #[tokio::test]
 async fn the_list_names_the_mail_that_waits_for_a_word_of_the_person() {
-    let s = Session::start_with(NINTH_IS_PLAIN.parse().unwrap()).await;
-    s.file_all().await;
-    s.agree(ACCOUNT).await.unwrap();
-    s.until(TESTED, 1).await;
-    assert_eq!(s.receive(5..7).await, [1, 1]);
+    let s = Session::start_with_lessons_and_a_hint().await;
+    s.receive_incident(5).await;
     let listed = super::teach::published(&s.client).await;
     assert_eq!(listed.waiting, WaitingMail::default());
 
-    let doubt = "UPDATE split_hint_answers SET arm='check',hinted=0.05,doubted=1
-        WHERE thread_id=(SELECT id FROM threads WHERE subject='subject mail-6')";
-    let store = Store::open(&s.paths.db_file()).unwrap();
-    assert_eq!(store.conn().execute(doubt, []).unwrap(), 1);
+    s.jev.is_deaf.store(true, Ordering::SeqCst);
+    s.receive_incident(6).await;
     let waiting = super::teach::published(&s.client).await.waiting;
     assert_eq!((waiting.total, waiting.first.len()), (1, 1));
     let named = &waiting.first[0];
