@@ -1,5 +1,5 @@
 //! The approval in the less common cases: choices teach nothing, another spelling of the address,
-//! and a store that is busy.
+//! a store that is busy, and a worker that leaves.
 
 use super::*;
 
@@ -57,5 +57,32 @@ async fn the_store_knows_a_stop_before_rail_calls_a_request_back() {
     other.conn().execute_batch("ROLLBACK").unwrap();
     assert!(stop.await.unwrap().unwrap().accounts.is_empty());
     assert_eq!((s.count(APPROVED), s.open()), (0, 0));
+    s.daemon.stop().await;
+}
+
+/// A worker that leaves stays known until its requests have ended. If it did not, a stop in the
+/// same moment would find no worker, and answer while a request with a hint is still open.
+#[tokio::test]
+async fn a_stop_waits_for_the_requests_of_a_worker_that_leaves() {
+    let s = Session::start_with_an_open_test().await;
+    let gate = &s.daemon.runtime.before_requests_end;
+    gate.armed.store(true, Ordering::SeqCst);
+    s.switch_off();
+    let window = s.daemon.connect().await;
+    let request = SplitListRequest::default();
+    let listed = tokio::spawn(async move { window.call::<op::SplitList>(&request).await });
+    tokio::time::timeout(Duration::from_secs(10), gate.reached.notified())
+        .await
+        .expect("the daemon takes the worker away");
+
+    let mut stop = Box::pin(s.request(ACCOUNT, false));
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut stop).await;
+    assert!(early.is_err(), "the answer came with {} open", s.open());
+
+    gate.armed.store(false, Ordering::SeqCst);
+    gate.release.notify_one();
+    assert!(stop.await.unwrap().is_empty());
+    assert_eq!(s.open(), 0);
+    listed.await.unwrap().unwrap();
     s.daemon.stop().await;
 }

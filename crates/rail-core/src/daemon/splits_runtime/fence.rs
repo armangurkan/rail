@@ -50,6 +50,8 @@ impl SplitRuntime {
     pub(super) async fn take_actor(&self) -> Option<Running> {
         let mut running = self.running.lock().await;
         if let Some(active) = running.as_ref() {
+            #[cfg(test)]
+            self.before_requests_end.pass().await;
             active.service.withdraw().await;
         }
         running.take()
