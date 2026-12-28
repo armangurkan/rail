@@ -221,6 +221,46 @@ fn a_test_needs_the_consent_for_hints_and_a_running_test() {
     }
 }
 
+/// Another conversation can take the number of one that is gone. Its text is not the one that the
+/// person filed.
+#[test]
+fn the_text_of_a_later_conversation_with_this_number_is_not_read() {
+    let (conn, ..) = running_test(&[20]);
+    let mut gone = thread_ref(&conn, 20).unwrap().unwrap();
+    assert!(raw_filed_conversation(&conn, &gone).is_ok());
+    gone.incarnation = uuid::Uuid::new_v4();
+    let refused = raw_filed_conversation(&conn, &gone).unwrap_err();
+    assert_eq!(refused, SplitStoreError::Conflict);
+}
+
+/// The sync looked at the conversation again, and the worker prepares no mail outside the Inbox.
+/// The test read the text itself.
+#[test]
+fn a_test_needs_no_mail_that_the_queue_prepared() {
+    let (mut conn, _, split) = running_test(&[20]);
+    touch(&mut conn, 20);
+    let claimed = claim_test(&mut conn, 20, NOW).unwrap();
+    send(&mut conn, &claimed, NOW);
+    let batch = three_answers(&claimed, 0.2, Some(0.7), Some(0.9));
+    assert!(answer(&mut conn, &claimed, &batch));
+    assert_eq!(row(&conn, 20, split).0, "answered");
+}
+
+/// A message comes while the test asks about the conversation. The answer is about an older text.
+#[test]
+fn a_test_takes_no_answer_about_an_older_text() {
+    let (mut conn, _, split) = running_test(&[20]);
+    let claimed = claim_test(&mut conn, 20, NOW).unwrap();
+    send(&mut conn, &claimed, NOW);
+    touch(&mut conn, 20);
+    let batch = three_answers(&claimed, 0.2, Some(0.7), Some(0.9));
+    assert!(!answer(&mut conn, &claimed, &batch));
+    assert_eq!(
+        row(&conn, 20, split),
+        ("waiting".to_owned(), None, None, None)
+    );
+}
+
 #[test]
 fn a_test_rests_while_rail_may_not_ask() {
     for change in [

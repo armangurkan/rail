@@ -182,6 +182,35 @@ fn checks_do_not_count() {
     assert_eq!(all.choose(all.hinted[3..].to_vec(), false), "taken_back");
 }
 
+/// The plain answer to a check left the mail out, and the person puts it in.
+#[test]
+fn a_corrected_check_is_no_error_of_the_hint() {
+    let mut all = compared(6, 5);
+    for id in &all.hinted[..3] {
+        all.change(*id, "arm='check',in_use=0");
+    }
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), true), "in_use");
+}
+
+/// Three of three questions with the hint had a wrong answer. Twelve checks do not make that three
+/// of fifteen.
+#[test]
+fn checks_do_not_hide_the_errors_of_a_hint() {
+    let mut all = compared(15, 5);
+    for id in &all.hinted[3..] {
+        all.change(*id, "arm='check',in_use=0");
+    }
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "taken_back");
+}
+
+/// Four plain answers are too few, and the fifth came before the start of use.
+#[test]
+fn an_older_plain_answer_judges_no_hint() {
+    let mut all = compared(6, 5);
+    all.change(all.plain[0], "answered_at=1699999940");
+    assert_eq!(all.choose(all.hinted[..3].to_vec(), false), "in_use");
+}
+
 /// Two splits of the account have a hint in use. The person corrects the answers of one of them.
 #[test]
 fn only_the_hint_that_is_worse_is_taken_back() {

@@ -113,6 +113,17 @@ fn a_second_yes_keeps_the_results() {
     assert_eq!(known(&conn, split).unwrap().0, "in_use");
 }
 
+/// Each yes says again whether choices teach.
+#[test]
+fn a_later_yes_follows_the_switch_of_its_time() {
+    let (mut conn, _) = fixture();
+    for choices_teach in [false, true, false] {
+        write(&mut conn, |tx| grants::allow(tx, 1, choices_teach, NOW));
+        assert_eq!(allowed(&conn, 1).unwrap(), choices_teach);
+        assert_eq!(grants::accounts(&conn).unwrap(), [FIRST]);
+    }
+}
+
 #[test]
 fn older_words_do_not_count() {
     let (mut conn, _, split) = hint_in_use();

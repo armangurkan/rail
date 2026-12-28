@@ -209,6 +209,44 @@ fn one_changed_choice_leaves_the_other_split_in_its_test() {
     assert_eq!(asked, [other]);
 }
 
+/// The last answer of the test came, and the person takes a choice back before Rail compares.
+#[test]
+fn a_choice_that_was_taken_back_is_not_compared() {
+    let (mut conn, snapshot, split, filed) = two_choices();
+    for id in 22..=25 {
+        choose(&mut conn, &snapshot, id, split);
+    }
+    for id in 20..=25 {
+        let claimed = claim_test(&mut conn, id, NOW).unwrap();
+        send(&mut conn, &claimed, NOW);
+        let batch = three_answers(&claimed, 0.1, Some(0.9), Some(0.9));
+        assert!(answer(&mut conn, &claimed, &batch));
+    }
+    take_back(&mut conn, &snapshot, split, filed, Change::Undo);
+    steps(&mut conn);
+    let (state, _, _, numbers) = known(&conn, split).unwrap();
+    assert_eq!((state.as_str(), numbers), ("in_use", [5, 5, 0, 0]));
+}
+
+/// The person took mail out of the split, and takes this choice back. Then there is no choice, and
+/// not one that leaves the mail out.
+#[test]
+fn a_choice_against_the_split_that_was_taken_back_leaves_its_test() {
+    let (mut conn, snapshot, split) = running_test(&[]);
+    choose(&mut conn, &snapshot, 21, split);
+    mail(&mut conn, 1, 20, NEWS);
+    let filed = file(&mut conn, &snapshot, 20, split, false);
+    let claimed = ask(&mut conn, &snapshot, 20).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.9, None));
+    wait(&conn, 20, split);
+    steps(&mut conn);
+    assert_eq!(row(&conn, 20, split).0, "waiting");
+    take_back(&mut conn, &snapshot, split, filed.undo_token, Change::Undo);
+    assert_eq!(steps(&mut conn), 1);
+    let states = [20, 21].map(|id| row(&conn, id, split).0);
+    assert_eq!(states, ["failed", "waiting"]);
+}
+
 #[test]
 fn a_test_without_a_choice_that_stands_ends() {
     let (mut conn, snapshot, split, filed) = two_choices();

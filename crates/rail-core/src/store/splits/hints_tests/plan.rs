@@ -185,6 +185,87 @@ fn only_an_allowed_account_and_a_split_with_a_question_get_a_test() {
     }
 }
 
+/// Account 2 has a hint in use for the same split. Its result and its choices belong to no test of
+/// account 1.
+#[test]
+fn a_test_is_about_one_account() {
+    let (mut conn, snapshot, split) = chosen(5);
+    allow(&conn, 2);
+    for id in [201, 202] {
+        asked_and_answered(&mut conn, &snapshot, (2, id, NEWS), [0.1, 0.1]);
+        file(&mut conn, &snapshot, id, split, true);
+    }
+    put_in_use_for(&conn, 2, split, HintForm::Soft);
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("testing", 5));
+    assert_eq!(numbers(&conn, split), (101..=105).collect::<Vec<_>>());
+    let results: Vec<(i64, String, i64)> = conn
+        .prepare("SELECT account_id,state,decided_at FROM split_hint_uses ORDER BY account_id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let expected = [
+        (1, "testing".to_owned(), NOW),
+        (2, "in_use".to_owned(), NOW - 50),
+    ];
+    assert_eq!(results, expected);
+}
+
+/// The person filed mail of one sender into both splits.
+#[test]
+fn a_test_is_about_one_split() {
+    let (mut conn, mut snapshot) = fixture();
+    without_a_limit(&mut conn, &mut snapshot);
+    allow(&conn, 1);
+    let splits = [0, 1].map(|index| snapshot.definitions[index].id);
+    for (split, first) in splits.into_iter().zip([101, 201]) {
+        for id in first..first + 5 {
+            asked_and_answered(&mut conn, &snapshot, (1, id, NEWS), [0.1, 0.1]);
+            file(&mut conn, &snapshot, id, split, true);
+        }
+    }
+    assert_eq!(steps(&mut conn), 2);
+    for (split, first) in splits.into_iter().zip([101, 201]) {
+        assert_eq!(known(&conn, split), begun("testing", 5));
+        assert_eq!(
+            numbers(&conn, split),
+            (first..first + 5).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// No hint can say anything about this mail. It is still a choice of the person.
+#[test]
+fn mail_without_a_sender_is_counted_and_not_tested() {
+    let (mut conn, snapshot, split) = chosen(5);
+    seed(&conn, 1, 50);
+    conn.execute("UPDATE messages SET from_json='[]' WHERE thread_id=50", [])
+        .unwrap();
+    look(&mut conn, 50);
+    let claimed = ask(&mut conn, &snapshot, 50).unwrap();
+    assert!(reply(&mut conn, &claimed, 0.1, None));
+    file(&mut conn, &snapshot, 50, split, true);
+    assert_eq!(steps(&mut conn), 1);
+    assert_eq!(known(&conn, split), begun("testing", 6));
+    assert_eq!(numbers(&conn, split), (101..=105).collect::<Vec<_>>());
+}
+
+/// The answers about new mail judge a hint in use, and a test would send older mail again.
+#[test]
+fn more_choices_start_no_new_test_of_a_hint_in_use() {
+    let (mut conn, snapshot, split) = chosen(5);
+    put_in_use(&conn, split, HintForm::Soft);
+    for id in 106..=125 {
+        asked_and_answered(&mut conn, &snapshot, (1, id, NEWS), [0.9, 0.9]);
+        file(&mut conn, &snapshot, id, split, true);
+    }
+    assert_eq!(steps_at(&mut conn, NOW + REST), 0);
+    let expected = ("in_use".to_owned(), Some(1), 5, [0; 4]);
+    assert_eq!(known(&conn, split), Some(expected));
+}
+
 #[test]
 fn four_choices_are_too_few_and_a_fifth_starts_the_test() {
     let (mut conn, snapshot, split) = chosen(4);

@@ -1,4 +1,8 @@
 use super::*;
+use crate::ops::splits::{
+    SplitTeachAction, SplitTeachBulkApplyRequest, SplitTeachBulkItem, SplitTeachBulkReadRequest,
+    SplitTeachProposal,
+};
 
 /// What the earlier mail of this sender says about conversation 10.
 fn direction(conn: &Connection, split: SplitId, sender: &str) -> Option<bool> {
@@ -171,8 +175,7 @@ fn one_choice_for_the_split_ends_a_habit_against_it() {
     assert_eq!(direction(&conn, split, NEWS), None);
 }
 
-/// One action moves two mails from one split to another, so its four choices have one revision. A
-/// mark belongs to one of them.
+/// One action moves two mails from one split to another. A mark belongs to one of its four choices.
 #[test]
 fn a_mark_takes_out_one_choice_of_an_action() {
     let (mut conn, snapshot, split) = newsletters();
@@ -186,6 +189,46 @@ fn a_mark_takes_out_one_choice_of_an_action() {
     note(&conn, 11, split, Some("set_aside"));
     assert_eq!(counted(&conn, split, None), (0, 1));
     assert_eq!(counted(&conn, other, None), (2, 0));
+}
+
+/// One answer in Teach me can file several mails, and then all its choices have one revision. A
+/// mark still belongs to one mail.
+#[test]
+fn a_mark_takes_out_one_mail_of_an_answer_about_several() {
+    let (mut conn, snapshot, split) = newsletters();
+    let threads = [11, 12, 13].map(|id| thread_ref(&conn, id).unwrap().unwrap());
+    let shown = SplitTeachBulkReadRequest {
+        threads: threads.to_vec(),
+        split_id: split,
+        expected_revision: snapshot.revision.clone(),
+    };
+    let shown = teach_bulk_read(&conn, &shown).unwrap();
+    let is_answered = |shown: &SplitTeachProposal| shown.action != SplitTeachAction::Abstain;
+    let answer = SplitTeachBulkApplyRequest {
+        split_id: split,
+        decision: RuleDecision::Include,
+        expected_revision: shown.revision,
+        expected_rules_revision: shown.rules_revision,
+        expected_epoch: shown.epoch,
+        items: shown
+            .rows
+            .into_iter()
+            .map(|row| SplitTeachBulkItem {
+                thread: row.thread,
+                review_token: row.review_token,
+                proposal: row.proposal.filter(is_answered),
+            })
+            .collect(),
+    };
+    let proof = prepare_bulk_feedback(&conn, &answer).unwrap();
+    write(&mut conn, |tx| {
+        rules::teach_bulk_apply(tx, &answer, &proof, NOW)
+    });
+    let revisions = "SELECT count(DISTINCT revision) FROM split_rules";
+    let revisions: i64 = conn.query_row(revisions, [], |row| row.get(0)).unwrap();
+    assert_eq!((revisions, counted(&conn, split, None)), (1, (3, 0)));
+    note(&conn, 11, split, Some("set_aside"));
+    assert_eq!(counted(&conn, split, None), (2, 0));
 }
 
 /// A mail can come with a broken header. The person can file it, and it shows no habit.

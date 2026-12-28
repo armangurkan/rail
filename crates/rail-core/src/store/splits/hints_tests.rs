@@ -16,6 +16,8 @@ use crate::splits::*;
 
 #[path = "hints_tests/answered_doubts.rs"]
 mod answered_doubts;
+#[path = "hints_tests/apart.rs"]
+mod apart;
 #[path = "hints_tests/bounds.rs"]
 mod bounds;
 #[path = "hints_tests/checks.rs"]
@@ -264,6 +266,13 @@ fn keep_only(conn: &mut Connection, snapshot: &mut SplitSnapshot, split: SplitId
     let mut others = snapshot.definitions.iter().map(|definition| definition.id);
     let other = others.find(|id| *id != split).unwrap();
     switch_off(conn, snapshot, other);
+}
+
+/// Each split keeps its question, and the day has no limit.
+fn without_a_limit(conn: &mut Connection, snapshot: &mut SplitSnapshot) {
+    snapshot.daily_request_limit = UNLIMITED_DAILY_REQUESTS;
+    snapshot.revision = ConfigRevision::from_bytes(b"no limit for a day");
+    write(conn, |tx| reconcile(tx, snapshot));
 }
 
 /// A new mail of this sender comes, and Jev answers. Whether the question had a hint follows from
