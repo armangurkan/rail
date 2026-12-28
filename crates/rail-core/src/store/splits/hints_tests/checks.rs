@@ -228,8 +228,8 @@ fn each_account_is_checked_from_the_start_of_its_own_hint() {
     assert!(waits(&conn, 41), "a newer mail is checked");
 }
 
-/// The clock of a mail server can be ahead of the clock of this Mac. So a message that Jev read with
-/// the earlier question can look newer than the hint for the new question.
+/// The clock of a mail server can be ahead of the clock of this Mac. So a message that Jev read
+/// with the earlier question can look newer than the hint for the new question.
 #[test]
 fn an_answer_to_the_earlier_question_is_no_check_for_the_new_one() {
     let (mut conn, mut snapshot, split) = lesson_and_hint(1);

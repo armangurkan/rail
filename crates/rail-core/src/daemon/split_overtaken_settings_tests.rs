@@ -213,8 +213,8 @@ async fn a_list_is_read_again_when_one_save_overtakes_it_twice() {
     s.daemon.stop().await;
 }
 
-/// Rail refuses the edit of a window that shows older settings, so the file stays as it is. The list
-/// of another window is still right then, and it does not wait for one more question for the key.
+/// Rail refuses the edit of a window that shows older settings, so the file stays as it is. The
+/// list of another window is still right then. It does not wait for one more question for the key.
 #[tokio::test]
 async fn a_list_does_not_wait_for_the_key_after_an_edit_that_rail_refuses() {
     let s = Session::start().await;
