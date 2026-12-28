@@ -13,6 +13,7 @@ use super::fixture::Fixture;
 use super::*;
 use crate::tui::data::splits_link::{SplitEffect, split_error_code};
 use crate::tui::screens::mail::splits_tests::learning::{press, read_on, screen_of};
+use crate::tui::test_util::logged;
 
 const READER: &str = "reader@example.test";
 
@@ -215,6 +216,34 @@ async fn a_request_that_is_cancelled_leaves_no_key_press_behind() {
         drop(writing);
         until_key_press(&fixture, false).await;
     }
+}
+
+/// The next request within two minutes could use a record that stays, so the log tells it.
+#[test]
+fn a_key_press_that_cannot_be_taken_back_is_in_the_log() {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    let runtime = runtime.enable_all().build().unwrap();
+    let (error, log) = logged(|| {
+        runtime.block_on(async {
+            let mut fixture = Fixture::new().await;
+            let yes = say_yes(&mut page(&fixture).await);
+            fixture.stop().await;
+            let record = key_press(&fixture);
+            let folder_in_its_place = move || {
+                std::fs::remove_file(&record).unwrap();
+                std::fs::create_dir(&record).unwrap();
+                Err(OpError::internal("no daemon starts here"))
+            };
+            let nobody = Connector::new(fixture.paths.clone(), Arc::new(folder_in_its_place));
+            let (_, answer) = yes.execute(&nobody).await;
+            answer.expect_err("nobody listens")
+        })
+    });
+
+    assert_eq!(error.message, "no daemon starts here");
+    let told = "the record of a key press stays until it expires";
+    let line = log.lines().find(|line| line.contains(told)).expect(&log);
+    assert!(line.contains("WARN") && !line.contains(READER), "{line}");
 }
 
 #[tokio::test]
