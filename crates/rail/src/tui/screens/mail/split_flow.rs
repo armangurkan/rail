@@ -10,7 +10,9 @@ use rail_core::splits::{ConfigRevision, SplitId, ThreadRef};
 use super::MailScreen;
 use super::split_learned::{self, CHOICE_SAVED, Learned};
 use super::split_setup_flow::{SetupFlow, setup_mode};
-use super::splits::{CreationTarget, ManageAction, OpeningTeach, SplitUi, TeachUndo, UiOutcome};
+use super::splits::{
+    CreationTarget, HintChange, ManageAction, OpeningTeach, SplitUi, TeachUndo, UiOutcome,
+};
 use crate::tui::app::Effect;
 use crate::tui::data::ScopeChoice;
 use crate::tui::data::split_jobs::SplitEvent;
@@ -22,6 +24,7 @@ use crate::tui::keys::Action;
 #[path = "split_capture_flow.rs"]
 mod capture;
 mod cleanup;
+mod hints;
 mod renewal;
 mod snapshot;
 
@@ -88,6 +91,7 @@ pub(super) struct SplitState {
     pub intent: Option<Intent>,
     cleanup_after_disable: Option<ConfigRevision>,
     pending: BTreeMap<u64, Pending>,
+    hint_changes: BTreeMap<u64, HintChange>,
     latest_list: u64,
     pub known_revision: i64,
     epoch: u64,
@@ -272,9 +276,13 @@ impl MailScreen {
                 | SplitCommand::Delete(_)
                 | SplitCommand::Reorder(_)
         );
+        let hint_change = HintChange::of(&command);
         let Some(effect) = self.ctx.link.split_command(seq, command) else {
             return Vec::new();
         };
+        if let Some(change) = hint_change {
+            self.split.hint_changes.insert(seq, change);
+        }
         if changes_definitions {
             self.split.definitions_current = false;
         }
@@ -347,6 +355,7 @@ impl MailScreen {
                 action_seq,
                 creation,
             } => {
+                self.tell_hint_change(seq, instance, &result);
                 let mut effects = self.apply_created_split(creation, &result);
                 effects.extend(self.split_manager_reply(instance, ticket, action_seq, result));
                 effects

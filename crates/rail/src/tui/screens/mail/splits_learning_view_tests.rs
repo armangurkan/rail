@@ -277,17 +277,21 @@ fn states() -> [(SplitHintState, &'static str, &'static str); 7] {
              question and tests again after 10 more choices.",
         ),
         (
-            SplitHintState::TakenBack { since, test },
+            SplitHintState::TakenBack {
+                since,
+                test: tested(),
+            },
             "taken back",
-            "Taken back: Sep 18. You corrected more answers with the hint than without it. Rail \
-             asks your plain question. Press x for a new test.",
+            "Test: 1 of 20 answers wrong with the hint, 18 of 20 without it. Taken back: Sep 18. \
+             You corrected more answers with the hint than without it. Rail asks your plain \
+             question. Press x for a new test.",
         ),
         (
-            SplitHintState::ModelChanged { test },
+            SplitHintState::ModelChanged { test: tested() },
             "new model",
-            "Another model of Jev answers now. Rail asks your plain question until the hint has \
-             passed a new test. The test starts at the latest a day after the last one, or press \
-             x.",
+            "Test: 1 of 20 answers wrong with the hint, 18 of 20 without it. Another model of Jev \
+             answers now. Rail asks your plain question until the hint has passed a new test. The \
+             test starts at the latest a day after the last one, or press x.",
         ),
     ]
 }
@@ -296,12 +300,13 @@ fn states() -> [(SplitHintState, &'static str, &'static str); 7] {
 fn each_state_has_its_word_and_says_what_comes_next() {
     for (state, word, says) in states() {
         let allowed = state != SplitHintState::Off;
-        let numbers = matches!(
-            state,
-            SplitHintState::NotBetter { .. }
-                | SplitHintState::TakenBack { .. }
-                | SplitHintState::ModelChanged { .. }
-        );
+        let numbers = match state {
+            SplitHintState::NotBetter { .. } => Some(["9/12", "8/12"]),
+            SplitHintState::TakenBack { .. } | SplitHintState::ModelChanged { .. } => {
+                Some(["1/20", "18/20"])
+            }
+            _ => None,
+        };
         let ui = page(answer(vec![account(WORK, allowed, vec![row(1, state)])]));
         let text = at_90x24(&ui);
         let line = text.lines().find(|line| line.contains("> Billing"));
@@ -309,9 +314,7 @@ fn each_state_has_its_word_and_says_what_comes_next() {
         let cells: Vec<_> = line.trim_matches([' ', '│']).split_whitespace().collect();
         let mut expected = vec![">", "Billing", "12"];
         expected.extend(word.split_whitespace());
-        if numbers {
-            expected.extend(["9/12", "8/12"]);
-        }
+        expected.extend(numbers.into_iter().flatten());
         assert_eq!(cells, expected, "{text}");
         assert!(words(&text).contains(says), "{word}\n{text}");
     }
@@ -334,6 +337,7 @@ fn a_hint_in_use_names_its_test_its_new_mail_and_its_words() {
             "Hint: \"{}\"",
             rail_core::splits::habit(HintForm::Soft, true)
         ),
+        "For senders whose mail you keep out of the split, the hint says \"do not belong\".",
     ] {
         assert!(text.contains(says), "{says}\n{text}");
     }
@@ -483,9 +487,11 @@ fn sentences(address: &str) -> [String; 8] {
          this mail only when it must answer for another split, or when nothing on your computer \
          files it any more. Rail sends it to find lessons that are wrong."
             .into(),
-        "- for a test before use: up to 20 conversations for each split that Jev received \
-         before. They can be outside your Inbox now. Each new test sends them again: after a \
-         change of your question, after more choices, or after a change of Jev."
+        "- for a test before use: for each split up to 20 conversations that you filed yourself \
+         and that Jev received before. They can be outside your Inbox now. A new test sends them \
+         again: after a change of your question, after more choices, after a change of Jev, when \
+         you allow hints again, or when you press x. In one test a conversation goes to Jev up to \
+         three times, when Jev gives no answer or changes its model."
             .into(),
         "Rail uses a hint only where it made fewer errors than your plain question. One new \
          conversation in five still gets the plain question, so that Rail can compare."
@@ -579,6 +585,62 @@ fn a_larger_window_shows_the_text_from_its_start_again() {
         small.contains("Rail can add a short hint"),
         "the drawing holds the line inside the text\n{small}"
     );
+}
+
+/// The keys take two lines in a narrow window. The yes still needs the end of the text on the
+/// screen, also where only the keys after the end take two lines.
+#[test]
+fn a_narrow_window_shows_every_key_and_the_end_of_the_text() {
+    for width in [13, 20, 23, 24] {
+        let mut ui = consent_page();
+        let mut text = drawn(&ui, width, 12, Icons::Ascii);
+        while !text.contains("y Allow hints") {
+            assert!(text.contains("Down Read on"), "{width}\n{text}");
+            assert!(text.contains("Esc Back"), "{width}\n{text}");
+            press(&mut ui, KeyCode::Down);
+            let next = drawn(&ui, width, 12, Icons::Ascii);
+            assert_ne!(text, next, "{width}: the text goes on");
+            text = next;
+        }
+        assert!(
+            words(&text).ends_with("already sent. y Allow hints Esc Back")
+                || words(&text).ends_with("already sent. y Allow hints   Esc Back"),
+            "{width}\n{text}"
+        );
+    }
+    let mut stop = learned_page();
+    press(&mut stop, KeyCode::Char('h'));
+    let text = drawn(&stop, 20, 12, Icons::Ascii);
+    assert!(
+        text.contains("y Stop hints") && text.contains("Esc Back"),
+        "{text}"
+    );
+}
+
+/// A yes counts only after the last sentence was on the screen, however low the window is.
+#[test]
+fn a_low_window_makes_no_yes_possible_before_the_last_sentence() {
+    let says_yes = |ui: &mut SplitUi| ui.key(key(KeyCode::Char('y'))).effect.is_some();
+    for (width, height) in [(0, 24), (90, 0), (0, 0)] {
+        let mut ui = consent_page();
+        for _ in 0..80 {
+            drawn(&ui, width, height, Icons::Ascii);
+            press(&mut ui, KeyCode::Down);
+        }
+        drawn(&ui, width, height, Icons::Ascii);
+        assert!(!says_yes(&mut ui), "nothing is drawn at {width}x{height}");
+    }
+    for height in [1, 2, 3, 5] {
+        let mut ui = consent_page();
+        let mut lines = 0;
+        while !drawn(&ui, 90, height, Icons::Ascii).contains("already sent.") {
+            assert!(!says_yes(&mut ui), "{height} rows, line {lines}");
+            press(&mut ui, KeyCode::Down);
+            lines += 1;
+            assert!(lines < 80, "the text has an end");
+        }
+        assert!(says_yes(&mut ui), "{height} rows");
+    }
 }
 
 #[test]

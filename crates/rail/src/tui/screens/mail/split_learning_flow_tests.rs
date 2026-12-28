@@ -2,8 +2,9 @@
 //! from mail that waits for an answer to Teach me.
 
 use rail_core::ops::splits::{
-    HintSeen, JevSays, SplitHintConsentResponse, SplitHintState, SplitLearningAccount,
-    SplitLearningResponse, SplitLearningRow, WaitingConversation, WaitingMail,
+    HintSeen, HintTest, JevSays, SplitHintConsentResponse, SplitHintResetResponse, SplitHintState,
+    SplitLearningAccount, SplitLearningResponse, SplitLearningRow, WaitingConversation,
+    WaitingMail,
 };
 use rail_core::splits::{HintArm, HintForm, ResolutionKind, ResolutionSource};
 
@@ -280,6 +281,207 @@ fn a_yes_reads_the_rows_and_a_new_list() {
     );
     assert_eq!(requests(&f).len(), 1, "the rows");
     assert!(reads_a_list(&f));
+}
+
+/// The rows while hints are allowed and the hint of the first split failed its test.
+fn tested_rows() -> SplitReply {
+    let SplitReply::Learning(mut answer) = rows(0, 30) else {
+        unreachable!()
+    };
+    let account = &mut answer.accounts[0];
+    account.hints_allowed = true;
+    account.splits[0].hint = SplitHintState::NotBetter {
+        test: HintTest {
+            pairs: 20,
+            wrong_with: 3,
+            wrong_without: 2,
+        },
+    };
+    SplitReply::Learning(answer)
+}
+
+/// The accounts that allow hints after a yes or a stop.
+fn allowed(accounts: &[&str]) -> SplitReply {
+    SplitReply::HintConsent(SplitHintConsentResponse {
+        accounts: accounts.iter().map(ToString::to_string).collect(),
+    })
+}
+
+fn new_test(reset: bool) -> SplitReply {
+    SplitReply::HintReset(SplitHintResetResponse { reset })
+}
+
+fn no_answer() -> OpError {
+    OpError::internal("the connection closed")
+}
+
+/// Press these keys on the page with these rows. The change is on its way then: its request.
+fn change(f: &mut CaptureFixture, shown: SplitReply, keys: &str) -> u64 {
+    open(f, &listing());
+    drop(answer(f, shown));
+    for letter in keys.chars() {
+        drop(press(f, KeyCode::Char(letter)));
+        drop(drawn(f));
+    }
+    let requests = requests(f);
+    let [seq] = requests.as_slice() else {
+        panic!("one change must be on its way: {requests:?}")
+    };
+    *seq
+}
+
+/// The first Esc leaves the question about hints, if there is one. The next one closes the window.
+fn close(f: &mut CaptureFixture) {
+    for _ in 0..2 {
+        if f.screen.split.manager.is_some() {
+            drop(press(f, KeyCode::Esc));
+        }
+    }
+    assert!(f.screen.split.manager.is_none(), "{}", drawn(f));
+}
+
+/// The texts that `:errors` keeps.
+fn kept(f: &CaptureFixture) -> Vec<&str> {
+    let errors = f.screen.status.errors();
+    errors.map(|error| error.text.as_str()).collect()
+}
+
+/// A person who closed the window sees no rows. So the status line tells how the change ended.
+#[test]
+fn a_change_is_told_after_its_window_closed() {
+    for (keys, shown, reply, told) in [
+        (
+            "hy",
+            rows(0, 3),
+            allowed(&[ACCOUNT]),
+            "Hints are on for w@example.com. Rail tests them before use.",
+        ),
+        (
+            "hy",
+            tested_rows(),
+            allowed(&[]),
+            "Hints are off for w@example.com.",
+        ),
+        (
+            "x",
+            tested_rows(),
+            new_test(true),
+            "Rail plans a new test of the hint.",
+        ),
+    ] {
+        let mut f = CaptureFixture::new();
+        let seq = change(&mut f, shown, keys);
+        close(&mut f);
+        assert_eq!(f.screen.status.notice(), None, "{told}");
+        drop(f.screen.split_answer(seq, Ok(reply)));
+        assert_eq!(f.screen.status.notice(), Some(told));
+        assert!(kept(&f).is_empty(), "{told}");
+    }
+}
+
+/// The daemon had no result to forget: Rail plans a test already.
+#[test]
+fn a_new_test_that_changed_nothing_is_not_told() {
+    let mut f = CaptureFixture::new();
+    let seq = change(&mut f, tested_rows(), "x");
+    close(&mut f);
+    drop(f.screen.split_answer(seq, Ok(new_test(false))));
+    assert_eq!(f.screen.status.notice(), None);
+    assert!(kept(&f).is_empty());
+}
+
+/// A stop that did not arrive matters most: Jev still gets hints. `:errors` keeps the sentence.
+#[test]
+fn a_change_without_a_confirmation_is_told_after_its_window_closed() {
+    for (keys, shown, disagrees, told) in [
+        (
+            "hy",
+            rows(0, 3),
+            allowed(&["other@example.com"]),
+            "Rail could not confirm your yes to hints for w@example.com. \
+             Open Learning to check it.",
+        ),
+        (
+            "hy",
+            tested_rows(),
+            allowed(&[ACCOUNT]),
+            "Rail could not confirm the stop of hints for w@example.com. \
+             Open Learning to check it.",
+        ),
+        (
+            "x",
+            tested_rows(),
+            allowed(&[ACCOUNT]),
+            "Rail could not plan a new test of the hint. Open Learning to try again.",
+        ),
+    ] {
+        for result in [Ok(disagrees), Err(no_answer())] {
+            let mut f = CaptureFixture::new();
+            let seq = change(&mut f, shown.clone(), keys);
+            close(&mut f);
+            drop(f.screen.split_answer(seq, result));
+            assert_eq!(f.screen.status.notice(), Some(told));
+            assert!(f.screen.status.notice_is_error());
+            assert_eq!(kept(&f), [told]);
+        }
+    }
+}
+
+/// The page that opened later read its rows before the change ended.
+#[test]
+fn a_change_is_told_while_another_window_is_open() {
+    let mut f = CaptureFixture::new();
+    let seq = change(&mut f, tested_rows(), "hy");
+    close(&mut f);
+    drop(start(&mut f));
+    assert!(f.screen.split.manager.is_some());
+    drop(f.screen.split_answer(seq, Ok(allowed(&[]))));
+    assert_eq!(
+        f.screen.status.notice(),
+        Some("Hints are off for w@example.com.")
+    );
+}
+
+/// The page shows a failure beside its rows. The status line does not repeat it.
+#[test]
+fn an_open_page_tells_the_end_of_its_change_itself() {
+    let mut f = CaptureFixture::new();
+    let seq = change(&mut f, tested_rows(), "hy");
+    drop(press(&mut f, KeyCode::Esc));
+    drop(f.screen.split_answer(seq, Err(no_answer())));
+    let page = drawn(&f);
+    assert!(
+        page.contains("Rail could not confirm the stop. The table shows if hints are still on."),
+        "{page}"
+    );
+    assert_eq!(f.screen.status.notice(), None);
+    assert!(kept(&f).is_empty());
+}
+
+/// An address comes from the settings. The status line draws none of its control characters.
+#[test]
+fn the_status_line_escapes_the_address_of_a_change() {
+    const ADDRESS: &str = "w\u{1b}[31m@example.com";
+    let on = "Hints are on for w\\u{1b}[31m@example.com. Rail tests them before use.";
+    let failed = "Rail could not confirm your yes to hints for w\\u{1b}[31m@example.com. \
+                  Open Learning to check it.";
+    for (closes, result, told) in [
+        (false, Ok(allowed(&[ADDRESS])), on),
+        (true, Ok(allowed(&[ADDRESS])), on),
+        (true, Err(no_answer()), failed),
+    ] {
+        let mut f = CaptureFixture::new();
+        let SplitReply::Learning(mut shown) = rows(0, 3) else {
+            unreachable!()
+        };
+        shown.accounts[0].account = ADDRESS.into();
+        let seq = change(&mut f, SplitReply::Learning(shown), "hy");
+        if closes {
+            close(&mut f);
+        }
+        drop(f.screen.split_answer(seq, result));
+        assert_eq!(f.screen.status.notice(), Some(told), "closes: {closes}");
+    }
 }
 
 /// Answer what Teach me reads for this conversation, and return the window.

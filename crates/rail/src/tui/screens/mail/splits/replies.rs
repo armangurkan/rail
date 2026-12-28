@@ -151,12 +151,10 @@ impl SplitUi {
                 committed("Retry requested.".into(), None)
             }
             (SplitCommand::Learning(_), SplitReply::Learning(answer)) => self.learning_done(answer),
-            (SplitCommand::HintConsent(request), SplitReply::HintConsent(answer)) => {
-                self.hint_consent_done(request, &answer)
-            }
-            (SplitCommand::HintReset(_), SplitReply::HintReset(answer)) => {
-                self.hint_reset_done(&answer)
-            }
+            (
+                command @ (SplitCommand::HintConsent(_) | SplitCommand::HintReset(_)),
+                reply @ (SplitReply::HintConsent(_) | SplitReply::HintReset(_)),
+            ) => self.hint_change_done(&command, &reply),
             (command, _) => self.invalid_reply(&command),
         }
     }

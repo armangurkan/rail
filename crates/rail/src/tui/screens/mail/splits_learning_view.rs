@@ -7,11 +7,11 @@ use rail_core::ops::splits::{
     HintLive, HintTest, SplitHintState, SplitLearningAccount, SplitLearningRow, SplitTrainingReport,
 };
 use rail_core::splits::{
-    HINT_COUNTED, HINT_MIN_PAIRS, HINT_MORE_CHOICES, HINT_PLAIN_ONE_IN, HINT_TEST_CHOICES,
+    HINT_COUNTED, HINT_MIN_PAIRS, HINT_MORE_CHOICES, HINT_PLAIN_ONE_IN, HINT_TEST_CHOICES, HintForm,
 };
 use ratatui::style::{Modifier, Style};
 
-use super::super::learning_page::{Change, Step, TableRow};
+use super::super::learning_page::{HintChange, Offer, Step, TableRow};
 use super::teach::{draw_sections, section_heights};
 use super::*;
 use crate::cmd::daemon::{training_device, training_fallback};
@@ -96,7 +96,12 @@ impl SplitUi {
                 read,
             } => {
                 let body = consent_rows(account, look);
-                let start = read_on(line, read, &body, height, header.len());
+                // The keys after the end of the text can take more lines than those before it.
+                // The text leaves room for both, so a yes never hides its last line.
+                let keys = self.allow_keys(false, look).len();
+                let keys = keys.max(self.allow_keys(true, look).len());
+                let [_, room, _] = section_heights(height, header.len(), keys);
+                let start = read_on(line, read, body.len(), room);
                 Parts {
                     header,
                     body,
@@ -135,14 +140,14 @@ impl SplitUi {
     fn header_rows(&self, header: &mut Vec<Row>, look: &Look, has_rows: bool) {
         let mut failure = |text: &str| wrapped(header, text, look.width, look.theme.error);
         if let Some(unconfirmed) = &self.learning.unconfirmed {
-            failure(match unconfirmed.change {
-                Change::Allow => {
+            failure(match unconfirmed {
+                HintChange::Allow { .. } => {
                     "Rail could not confirm your yes. The table shows if hints are on."
                 }
-                Change::Stop => {
+                HintChange::Stop { .. } => {
                     "Rail could not confirm the stop. The table shows if hints are still on."
                 }
-                Change::NewTest => "Rail could not plan a new test. x tries again.",
+                HintChange::NewTest { .. } => "Rail could not plan a new test. x tries again.",
             });
         }
         if self.learning.read_failed {
@@ -278,9 +283,9 @@ impl SplitUi {
             return keys;
         }
         let offers = self.learning_offers();
-        let hints = offers.hints.map(|change| match change {
-            Change::Allow => "h Hints for Jev",
-            Change::Stop | Change::NewTest => "h Stop hints",
+        let hints = offers.hints.map(|offer| match offer {
+            Offer::Allow => "h Hints for Jev",
+            Offer::Stop => "h Stop hints",
         });
         let actions = [
             hints,
@@ -303,17 +308,20 @@ impl SplitUi {
             return self.step_keys("y Allow hints", look);
         }
         let mut keys = Vec::new();
-        plain(&mut keys, "Down Read on   Esc Back", look.theme.muted);
+        let names = [Some("Down Read on"), Some("Esc Back")];
+        key_rows(&mut keys, names, look.width, look.theme.muted);
         keys
     }
 
     fn step_keys(&self, yes: &str, look: &Look) -> Vec<Row> {
-        let mut keys = Vec::new();
-        if self.changes_hints() {
-            plain(&mut keys, "Saving...   Esc Back", look.theme.muted);
+        let (first, style) = if self.changes_hints() {
+            ("Saving...", look.theme.muted)
         } else {
-            plain(&mut keys, &format!("{yes}   Esc Back"), look.theme.accent);
-        }
+            (yes, look.theme.accent)
+        };
+        let mut keys = Vec::new();
+        let names = [Some(first), Some("Esc Back")];
+        key_rows(&mut keys, names, look.width, style);
         keys
     }
 }
@@ -402,32 +410,43 @@ fn hint_words(hint: &SplitHintState, teaches_similar: bool, clock: &Clock) -> Ve
             since,
             test,
             live,
-        } => {
-            return vec![
-                format!(
-                    "In use since: {}. {}",
-                    clock.short(*since),
-                    test_words(test)
-                ),
-                live_words(live),
-                format!("Hint: \"{}\"", rail_core::splits::habit(*form, true)),
-            ];
-        }
+        } => return use_words(*form, *since, test, live, clock),
         SplitHintState::NotBetter { test } => format!(
             "{} Rail asks your plain question and tests again after 10 more choices.",
             test_words(test)
         ),
-        SplitHintState::TakenBack { since, .. } => format!(
-            "Taken back: {}. You corrected more answers with the hint than without it. Rail asks \
-             your plain question. Press x for a new test.",
+        SplitHintState::TakenBack { since, test } => format!(
+            "{} Taken back: {}. You corrected more answers with the hint than without it. Rail \
+             asks your plain question. Press x for a new test.",
+            test_words(test),
             clock.short(*since)
         ),
-        SplitHintState::ModelChanged { .. } => "Another model of Jev answers now. Rail asks your \
-             plain question until the hint has passed a new test. The test starts at the latest a \
-             day after the last one, or press x."
-            .to_owned(),
+        SplitHintState::ModelChanged { test } => format!(
+            "{} Another model of Jev answers now. Rail asks your plain question until the hint \
+             has passed a new test. The test starts at the latest a day after the last one, or \
+             press x.",
+            test_words(test)
+        ),
     };
     vec![text]
+}
+
+/// The hint of a sender whose mail the person files is on the page word for word. The other
+/// direction is named beside it.
+fn use_words(
+    form: HintForm,
+    since: i64,
+    test: &HintTest,
+    live: &HintLive,
+    clock: &Clock,
+) -> Vec<String> {
+    vec![
+        format!("In use since: {}. {}", clock.short(since), test_words(test)),
+        live_words(live),
+        format!("Hint: \"{}\"", rail_core::splits::habit(form, true)),
+        "For senders whose mail you keep out of the split, the hint says \"do not belong\"."
+            .to_owned(),
+    ]
 }
 
 fn test_words(test: &HintTest) -> String {
@@ -514,9 +533,11 @@ fn consent_rows(account: &str, look: &Look) -> Vec<Row> {
         "- new mail that your lessons or the local model already filed. Without hints, Jev gets \
          this mail only when it must answer for another split, or when nothing on your computer \
          files it any more. Rail sends it to find lessons that are wrong.",
-        "- for a test before use: up to 20 conversations for each split that Jev received before. \
-         They can be outside your Inbox now. Each new test sends them again: after a change of \
-         your question, after more choices, or after a change of Jev.",
+        "- for a test before use: for each split up to 20 conversations that you filed yourself \
+         and that Jev received before. They can be outside your Inbox now. A new test sends them \
+         again: after a change of your question, after more choices, after a change of Jev, when \
+         you allow hints again, or when you press x. In one test a conversation goes to Jev up to \
+         three times, when Jev gives no answer or changes its model.",
         "Rail uses a hint only where it made fewer errors than your plain question. One new \
          conversation in five still gets the plain question, so that Rail can compare.",
         "Your approval for hosted sorting still applies: the same service, the same key and the \
@@ -552,16 +573,8 @@ fn stop_rows(account: &str, look: &Look) -> Vec<Row> {
 
 /// The first line of the text on the screen. The end of the text on the screen makes a yes
 /// possible, also when a larger window shows it later.
-fn read_on(
-    line: &Cell<usize>,
-    read: &Cell<bool>,
-    text: &[Row],
-    height: u16,
-    header: usize,
-) -> usize {
-    const KEYS: usize = 1;
-    let [_, room, _] = section_heights(height, header, KEYS);
-    let last = text.len().saturating_sub(usize::from(room));
+fn read_on(line: &Cell<usize>, read: &Cell<bool>, lines: usize, room: u16) -> usize {
+    let last = lines.saturating_sub(usize::from(room));
     line.set(line.get().min(last));
     read.set(read.get() || line.get() == last);
     line.get()

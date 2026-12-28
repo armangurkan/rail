@@ -6,6 +6,7 @@ use std::cell::Cell;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::*;
+use crate::tui::text;
 
 #[derive(Default)]
 pub(super) struct Learning {
@@ -18,7 +19,7 @@ pub(super) struct Learning {
     /// The connection ended during a change: the next list reads the rows again.
     read_due: bool,
     /// A change without an answer. The line about it ends when the rows show the change.
-    pub(super) unconfirmed: Option<Unconfirmed>,
+    pub(super) unconfirmed: Option<HintChange>,
 }
 
 /// The address of an account, and one of its splits.
@@ -41,51 +42,93 @@ pub(super) enum Step {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Change {
-    Allow,
-    Stop,
-    NewTest,
+/// A change of the hints that the daemon was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::tui::screens::mail) enum HintChange {
+    Allow { account: String },
+    Stop { account: String },
+    NewTest { account: String, split: SplitId },
 }
 
-pub(super) struct Unconfirmed {
-    pub(super) change: Change,
-    at: Place,
-}
+impl HintChange {
+    pub fn of(command: &SplitCommand) -> Option<Self> {
+        match command {
+            SplitCommand::HintConsent(request) => {
+                let account = request.account.clone();
+                Some(if request.allow {
+                    Self::Allow { account }
+                } else {
+                    Self::Stop { account }
+                })
+            }
+            SplitCommand::HintReset(request) => Some(Self::NewTest {
+                account: request.account.clone(),
+                split: request.split_id,
+            }),
+            _ => None,
+        }
+    }
 
-impl Unconfirmed {
-    fn of(command: &SplitCommand) -> Option<Self> {
-        let (change, account, split) = match command {
-            SplitCommand::HintConsent(request) if request.allow => {
-                (Change::Allow, &request.account, None)
-            }
-            SplitCommand::HintConsent(request) => (Change::Stop, &request.account, None),
-            SplitCommand::HintReset(request) => {
-                (Change::NewTest, &request.account, Some(request.split_id))
-            }
-            _ => return None,
+    /// What the person reads about the end of this change: nothing when there was no result to
+    /// forget, and an error when the daemon did not confirm the change.
+    pub fn told(&self, reply: Option<&SplitReply>) -> Result<Option<String>, String> {
+        let allows = |account: &String| match reply {
+            Some(SplitReply::HintConsent(answer)) => Some(answer.accounts.contains(account)),
+            _ => None,
         };
-        Some(Self {
-            change,
-            at: (account.clone(), split),
-        })
+        match self {
+            Self::Allow { account } if allows(account) == Some(true) => Ok(Some(format!(
+                "Hints are on for {}. Rail tests them before use.",
+                text::escape(account)
+            ))),
+            Self::Allow { account } => Err(format!(
+                "Rail could not confirm your yes to hints for {}. Open Learning to check it.",
+                text::escape(account)
+            )),
+            Self::Stop { account } if allows(account) == Some(false) => Ok(Some(format!(
+                "Hints are off for {}.",
+                text::escape(account)
+            ))),
+            Self::Stop { account } => Err(format!(
+                "Rail could not confirm the stop of hints for {}. Open Learning to check it.",
+                text::escape(account)
+            )),
+            Self::NewTest { .. } => match reply {
+                Some(SplitReply::HintReset(answer)) => Ok(answer
+                    .reset
+                    .then(|| "Rail plans a new test of the hint.".to_owned())),
+                _ => Err(
+                    "Rail could not plan a new test of the hint. Open Learning to try again."
+                        .to_owned(),
+                ),
+            },
+        }
     }
 
     /// Whether the rows still show the state before the change.
     fn is_open(&self, answer: &SplitLearningResponse) -> bool {
-        let (account, split) = &self.at;
-        let Some(account) = answer.accounts.iter().find(|row| row.account == *account) else {
+        let (Self::Allow { account } | Self::Stop { account } | Self::NewTest { account, .. }) =
+            self;
+        let mut accounts = answer.accounts.iter();
+        let Some(row) = accounts.find(|row| row.account == *account) else {
             return false;
         };
-        match self.change {
-            Change::Allow => !account.hints_allowed,
-            Change::Stop => account.hints_allowed,
-            Change::NewTest => account
+        match self {
+            Self::Allow { .. } => !row.hints_allowed,
+            Self::Stop { .. } => row.hints_allowed,
+            Self::NewTest { split, .. } => row
                 .splits
                 .iter()
-                .any(|row| Some(row.split_id) == *split && ends_with_a_result(&row.hint)),
+                .any(|row| row.split_id == *split && ends_with_a_result(&row.hint)),
         }
     }
+}
+
+/// What the key `h` offers for an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Offer {
+    Allow,
+    Stop,
 }
 
 /// Whether a person can ask for a new test: the last one ended, and its hint is not in use.
@@ -116,7 +159,7 @@ impl TableRow<'_> {
 
 /// What the keys of the table can do for the selected row.
 pub(super) struct Offers {
-    pub(super) hints: Option<Change>,
+    pub(super) hints: Option<Offer>,
     pub(super) new_test: bool,
     pub(super) teach: bool,
     pub(super) read: bool,
@@ -183,24 +226,24 @@ impl Learning {
     }
 
     /// What `h` offers for an account: a stop, or a yes while choices teach similar mail.
-    fn change_for(&self, account: &SplitLearningAccount) -> Option<Change> {
+    fn offer_for(&self, account: &SplitLearningAccount) -> Option<Offer> {
         let teaches = self.answer.as_ref().is_some_and(|all| all.teaches_similar);
         if account.hints_allowed {
-            Some(Change::Stop)
+            Some(Offer::Stop)
         } else {
-            teaches.then_some(Change::Allow)
+            teaches.then_some(Offer::Allow)
         }
     }
 
     /// Whether the rows still offer the change that the question on the screen is about.
     fn step_fits(&self) -> bool {
-        let (address, change) = match &self.step {
+        let (address, offer) = match &self.step {
             Step::Table => return true,
-            Step::Allow { account, .. } => (account, Change::Allow),
-            Step::Stop { account } => (account, Change::Stop),
+            Step::Allow { account, .. } => (account, Offer::Allow),
+            Step::Stop { account } => (account, Offer::Stop),
         };
         let mut accounts = self.answer.iter().flat_map(|answer| &answer.accounts);
-        accounts.any(|row| row.account == *address && self.change_for(row) == Some(change))
+        accounts.any(|row| row.account == *address && self.offer_for(row) == Some(offer))
     }
 
     fn take(&mut self, answer: SplitLearningResponse) {
@@ -266,7 +309,7 @@ impl SplitUi {
     pub(super) fn changes_hints(&self) -> bool {
         self.pending
             .as_ref()
-            .is_some_and(|work| Unconfirmed::of(&work.command).is_some())
+            .is_some_and(|work| HintChange::of(&work.command).is_some())
     }
 
     /// A change does not wait for a running read: the rows are read again after it.
@@ -281,7 +324,7 @@ impl SplitUi {
     pub(super) fn learning_offers(&self) -> Offers {
         let row = self.learning.selected_row();
         Offers {
-            hints: row.and_then(|row| self.learning.change_for(row.account)),
+            hints: row.and_then(|row| self.learning.offer_for(row.account)),
             new_test: row
                 .and_then(|row| row.split)
                 .is_some_and(|split| ends_with_a_result(&split.hint)),
@@ -339,15 +382,15 @@ impl SplitUi {
         outcome
     }
 
-    fn ask_before(&mut self, change: Option<Change>, account: String) {
-        self.learning.step = match change {
-            Some(Change::Allow) => Step::Allow {
+    fn ask_before(&mut self, offer: Option<Offer>, account: String) {
+        self.learning.step = match offer {
+            Some(Offer::Allow) => Step::Allow {
                 account,
                 line: Cell::default(),
                 read: Cell::default(),
             },
-            Some(Change::Stop) => Step::Stop { account },
-            Some(Change::NewTest) | None => Step::Table,
+            Some(Offer::Stop) => Step::Stop { account },
+            None => Step::Table,
         };
     }
 
@@ -372,34 +415,19 @@ impl SplitUi {
         }
     }
 
-    pub(super) fn hint_consent_done(
+    /// The rows are read again after each change. Without a result to forget they were old, and
+    /// nothing is said.
+    pub(super) fn hint_change_done(
         &mut self,
-        request: SplitHintConsentRequest,
-        answer: &SplitHintConsentResponse,
+        command: &SplitCommand,
+        reply: &SplitReply,
     ) -> UiOutcome {
-        if answer.accounts.contains(&request.account) != request.allow {
-            return self.learning_failed(&SplitCommand::HintConsent(request));
-        }
+        let told = HintChange::of(command).map(|change| change.told(Some(reply)));
+        let Some(Ok(text)) = told else {
+            return self.learning_failed(command);
+        };
         self.learning.step = Step::Table;
-        let account = request.account;
-        let text = if request.allow {
-            format!("Hints are on for {account}. Rail tests them before use.")
-        } else {
-            format!("Hints are off for {account}.")
-        };
-        UiOutcome {
-            effect: self.read_learning(),
-            ..committed(text, None)
-        }
-    }
-
-    /// Without a result to forget, the rows were old: they are read again and nothing is said.
-    pub(super) fn hint_reset_done(&mut self, answer: &SplitHintResetResponse) -> UiOutcome {
-        let done = if answer.reset {
-            committed("Rail plans a new test of the hint.".into(), None)
-        } else {
-            UiOutcome::default()
-        };
+        let done = text.map_or_else(UiOutcome::default, |text| committed(text, None));
         UiOutcome {
             effect: self.read_learning(),
             ..done
@@ -409,7 +437,7 @@ impl SplitUi {
     /// A failed read keeps the older rows. After a change without an answer the rows are read
     /// again, because only they can say what Rail stored.
     pub(super) fn learning_failed(&mut self, command: &SplitCommand) -> UiOutcome {
-        let Some(change) = Unconfirmed::of(command) else {
+        let Some(change) = HintChange::of(command) else {
             self.learning.read_failed = true;
             return UiOutcome::default();
         };
@@ -426,7 +454,7 @@ impl SplitUi {
         let Some(work) = self.pending.take_if(|work| of_learning(&work.command)) else {
             return;
         };
-        match Unconfirmed::of(&work.command) {
+        match HintChange::of(&work.command) {
             None => self.learning.read_failed = true,
             Some(change) => {
                 self.learning.step = Step::Table;

@@ -143,6 +143,8 @@ fn allow_home(ui: &mut SplitUi) -> SplitEffect {
         ui.key(key(KeyCode::Down));
     }
     assert!(sends_nothing(&press(ui, 'h')));
+    let text = screen(ui);
+    assert!(text.contains(HOME) && !text.contains(WORK), "{text}");
     read_on(ui);
     let effect = press(ui, 'y').effect.expect("the yes goes out");
     let SplitCommand::HintConsent(request) = &effect.command else {
@@ -155,6 +157,8 @@ fn allow_home(ui: &mut SplitUi) -> SplitEffect {
 /// Work is selected at the start and has an approval.
 fn stop_work(ui: &mut SplitUi) -> SplitEffect {
     assert!(sends_nothing(&press(ui, 'h')));
+    let text = screen(ui);
+    assert!(text.contains(WORK) && !text.contains(HOME), "{text}");
     let effect = press(ui, 'y').effect.expect("the stop goes out");
     let SplitCommand::HintConsent(request) = &effect.command else {
         panic!("the stop is a consent for hints")

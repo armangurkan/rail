@@ -38,6 +38,7 @@ mod view;
 pub(crate) use creation::CreationTarget;
 pub(crate) use editor::{Editor, EditorField};
 pub(crate) use keys::ManageAction;
+pub(super) use learning_page::HintChange;
 #[cfg(test)]
 pub(crate) use renewal::PREVIEW_RENEWAL_TICKS;
 pub(super) use replies::valid_outcomes;

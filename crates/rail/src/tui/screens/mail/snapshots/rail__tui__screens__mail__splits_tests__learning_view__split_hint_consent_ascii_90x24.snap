@@ -3,7 +3,6 @@ source: crates/rail/src/tui/screens/mail/splits_learning_view_tests.rs
 expression: "drawn(&consent_page(), width, height, icons)"
 ---
 
-
  ┌ Hints for Jev ───────────────────────────────────────────────────────────────────────┐
  │ Rail can add a short hint to your question, for example "Past choices of the user:   │
  │ conversations from the sender of the first received message belong to this           │
@@ -14,14 +13,15 @@ expression: "drawn(&consent_page(), width, height, icons)"
  │ - new mail that your lessons or the local model already filed. Without hints, Jev    │
  │   gets this mail only when it must answer for another split, or when nothing on your │
  │   computer files it any more. Rail sends it to find lessons that are wrong.          │
- │ - for a test before use: up to 20 conversations for each split that Jev received     │
- │   before. They can be outside your Inbox now. Each new test sends them again: after  │
- │   a change of your question, after more choices, or after a change of Jev.           │
+ │ - for a test before use: for each split up to 20 conversations that you filed        │
+ │   yourself and that Jev received before. They can be outside your Inbox now. A new   │
+ │   test sends them again: after a change of your question, after more choices, after  │
+ │   a change of Jev, when you allow hints again, or when you press x. In one test a    │
+ │   conversation goes to Jev up to three times, when Jev gives no answer or changes    │
+ │   its model.                                                                         │
  │ Rail uses a hint only where it made fewer errors than your plain question. One new   │
  │ conversation in five still gets the plain question, so that Rail can compare.        │
  │ Your approval for hosted sorting still applies: the same service, the same key and   │
  │ the same rules for the data.                                                         │
- │ This holds for each split of this account, also for later ones. You can turn hints   │
- │ off here at any time. Rail cannot call back what it already sent.                    │
- │ y Allow hints   Esc Back                                                             │
+ │ Down Read on   Esc Back                                                              │
  └──────────────────────────────────────────────────────────────────────────────────────┘
