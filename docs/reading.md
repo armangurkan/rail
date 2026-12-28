@@ -403,9 +403,9 @@ gets no hint.
 
 While a hint is in use, one new conversation in five still gets your plain
 question, so that Rail can compare. When you correct a larger part of the
-answers with the hint than of the plain ones, Rail takes the hint back. One or
-two corrections can be chance and are not enough. To start a new test, press `x`
-in **Learning**.
+answers with the hint than of the plain ones, Rail takes the hint back. A small
+difference can be chance and is not enough, for example one or two corrections.
+To start a new test, press `x` in **Learning**.
 
 A changed question starts a new test by itself, and so does another model behind
 Jev. Until the hint has passed that test, Jev's answers without it count. When a
