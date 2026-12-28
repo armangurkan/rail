@@ -67,8 +67,8 @@ pub(super) fn questioned_in_two_splits() -> (Connection, SplitSnapshot, [SplitId
     (conn, snapshot, [split, other])
 }
 
-/// The list names always the same one of the two splits. The person answers for one split at a time,
-/// and the question about the other one stays.
+/// The list names always the same one of the two splits. The person answers for one split at a
+/// time, and the question about the other one stays.
 #[test]
 fn a_mail_that_jev_questions_in_two_splits_waits_once() {
     for is_second_first in [false, true] {

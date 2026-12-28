@@ -324,16 +324,19 @@ fn each_state_has_its_word_and_says_what_comes_next() {
     }
 }
 
+/// What the page says about one split with a hint in use.
+fn told_about(live: HintLive) -> String {
+    let split = row(1, in_use(live));
+    words(&at_90x24(&page(answer(vec![account(
+        WORK,
+        true,
+        vec![split],
+    )]))))
+}
+
 #[test]
 fn a_hint_in_use_names_its_test_its_new_mail_and_its_words() {
-    let told = |live: HintLive| {
-        words(&at_90x24(&page(answer(vec![account(
-            WORK,
-            true,
-            vec![row(1, in_use(live))],
-        )]))))
-    };
-    let text = told(some_answers());
+    let text = told_about(some_answers());
     for says in [
         "In use since: Sep 18. Test: 1 of 20 answers wrong with the hint, 18 of 20 without it.",
         "New mail: you corrected 1 of 14 answers with the hint and 2 of 5 without it.",
@@ -372,7 +375,7 @@ fn a_hint_in_use_names_its_test_its_new_mail_and_its_words() {
              answers.",
         ),
     ] {
-        let text = told(live);
+        let text = told_about(live);
         assert!(text.contains(says), "{says}\n{text}");
     }
 }
