@@ -7,7 +7,7 @@ use crate::daemon::wire::Notification;
 use crate::ops::splits::SplitChangedNotice;
 use crate::provider::Body;
 use crate::splits::{HintArm, SplitViewRevision};
-use tokio::sync::broadcast::Receiver;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 const INCIDENT: &str =
     "Production checkout is failing. Requests are timing out. Page the on-call engineer.";
@@ -45,12 +45,17 @@ impl Session {
     }
 
     /// Wait until the window behind these notices heard of what the page shows now. The window must
-    /// listen since before the last change: nothing repeats an older notice.
+    /// listen since before the last change: nothing repeats an older notice. A slow window can miss
+    /// some older ones, but never the last one.
     async fn until_told(&self, notices: &mut Receiver<Notification>) {
         let now = self.learning().await.view_revision.0;
         let told = async {
             loop {
-                let notice = notices.recv().await.unwrap();
+                let notice = match notices.recv().await {
+                    Ok(notice) => notice,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => panic!("the daemon ended the connection"),
+                };
                 if notice.method == op::names::SPLIT_CHANGED {
                     let changed: SplitChangedNotice =
                         serde_json::from_value(notice.params).unwrap();

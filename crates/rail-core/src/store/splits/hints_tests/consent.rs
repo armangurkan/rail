@@ -239,13 +239,15 @@ fn a_reset_touches_one_split_of_one_account() {
 }
 
 /// The window offers a new test only after a result without a hint in use. Its key press can come
-/// late, when Rail has tested again and found a hint that helps.
+/// late, when Rail has tested again and found a hint that helps. Rail also writes `few` in two
+/// ways: with too few choices before a test, and with too few answers after one.
 #[test]
 fn a_reset_ends_only_a_result_without_a_hint_in_use() {
     let (mut conn, _, split) = hint_in_use();
     for (state, has_form, is_tested, ends) in [
         ("in_use", true, true, false),
         ("few", false, false, false),
+        ("few", false, true, false),
         ("testing", false, false, false),
         ("not_better", false, true, true),
         ("taken_back", true, true, true),
@@ -261,7 +263,7 @@ fn a_reset_ends_only_a_result_without_a_hint_in_use() {
         assert_eq!(
             write(&mut conn, |tx| grants::reset(tx, 1, split)),
             ends,
-            "{state}"
+            "{state}, tested: {is_tested}"
         );
         assert_eq!(uses(&conn).is_empty(), ends, "{state}");
         assert_eq!(view_revision(&conn) != before, ends, "{state}");
