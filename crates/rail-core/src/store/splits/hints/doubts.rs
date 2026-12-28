@@ -33,7 +33,8 @@ const NAMED: i64 = 2;
 
 /// Whether the doubts of Jev help in this split. When the person says too often that the lesson was
 /// right, they only disturb, and Rail asks no more checks there. The next test of the hint starts
-/// the count again. Doubts that ended count too, and of all doubts the newest ones.
+/// the count again. Doubts that ended count too. An answer about a doubt behind the newest ones
+/// does not count.
 pub(in crate::store::splits) fn help(
     conn: &Connection,
     account: i64,
@@ -306,9 +307,10 @@ pub(crate) fn waiting(conn: &Connection, accounts: &[i64]) -> StoreResult<Waitin
     Ok(mail)
 }
 
-/// From the newest doubts to their mail. A doubt waits while its lesson would still decide: a doubt
-/// that holds the mail in the Inbox released its lesson, and any other lesson came later. The
-/// lesson that keeps the mail out of the split stays at the mail.
+/// From the newest doubts to their mail. A doubt that holds the mail in the Inbox released its
+/// lesson, and any other lesson came later. The list does not ask the lessons again, so the mail
+/// also waits when its lesson is gone. A lesson that keeps the mail out of the split stays at the
+/// mail, and without it there is nothing to ask.
 pub(in crate::store::splits) fn waiting_sql() -> String {
     let inbox = view::inbox_eligible_sql();
     format!(

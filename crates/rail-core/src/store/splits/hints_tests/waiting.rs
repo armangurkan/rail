@@ -85,6 +85,22 @@ fn a_mail_that_jev_questions_in_two_splits_waits_once() {
     }
 }
 
+/// Two lessons filed alert 20, and one of them turned, so together they say nothing about it any
+/// more. The list does not ask them again. The mail waits until the person answers, or until the
+/// habit behind the hint ends.
+#[test]
+fn a_mail_still_waits_when_the_lesson_that_filed_it_is_gone() {
+    let (mut conn, snapshot, split) = doubted();
+    let choice = (11, split);
+    teach_at(&mut conn, &snapshot, choice, RuleDecision::Exclude, NOW + 1);
+    look(&mut conn, 20);
+    assert_eq!(verdict(&conn, 20, split), (Model, Uncertain));
+    assert_eq!(asked(&conn), (vec![20], 1));
+    file(&mut conn, &snapshot, 13, split, true);
+    steps(&mut conn);
+    assert_eq!(asked(&conn), (vec![], 0));
+}
+
 /// Jev said that the mail belongs into the split, and a lesson kept it out. Now the lessons say the
 /// same as Jev, or they say nothing. So there is nothing to ask.
 #[test]

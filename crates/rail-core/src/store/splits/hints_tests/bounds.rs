@@ -141,8 +141,6 @@ fn a_look_costs_the_same_with_four_times_as_many_doubts() {
     }
 }
 
-/// The hint decides about a lot of mail. Jev also checks a lot of mail and questions little of it,
-/// and most of these doubts end later.
 /// The plan names each column that makes a habit, so a step reads no doubt of another one.
 #[test]
 fn a_step_finds_the_doubts_of_one_habit_by_an_index() {
@@ -157,6 +155,8 @@ fn a_step_finds_the_doubts_of_one_habit_by_an_index() {
     assert!(plan.ends_with(columns), "{plan}");
 }
 
+/// The hint decides about a lot of mail. Jev also checks a lot of mail and questions little of it,
+/// and most of these doubts end later.
 #[test]
 fn the_waiting_mail_costs_the_same_with_four_times_as_many_answers() {
     let (mut conn, _, split) = doubted();
@@ -250,6 +250,7 @@ fn the_waiting_list_ends_after_two_hundred_newer_doubts_of_the_account() {
     assert_eq!(asked(&conn), (vec![20], 1));
     question_old_mail(&conn, 10_199..10_200, "answered_at+1");
     assert_eq!(asked(&conn), (vec![], 0));
+    // A doubt of another account takes no place of this one.
     let other = "UPDATE split_hint_answers SET account_id=2 WHERE thread_id=10199";
     assert_eq!(conn.execute(other, []).unwrap(), 1);
     assert_eq!(waiting(&conn, &[1, 2]).unwrap().total, 1);
@@ -275,20 +276,22 @@ fn the_use_of_doubts_costs_the_same_with_four_times_as_many_answers() {
     assert_eq!(cost(&conn), few);
 }
 
-/// Three answers were against Jev. They count as long as they are among the two hundred newest
-/// doubts of the split.
+/// Two answers were against Jev, and the person left a lot of later doubts without an answer. The
+/// third answer ends the checks only when all three are about the two hundred newest doubts of the
+/// split.
 #[test]
 fn answers_about_the_two_hundred_newest_doubts_say_whether_checks_help() {
-    let (mut conn, _, split) = doubted();
-    let helps = |conn: &Connection| help(conn, 1, &split.to_string()).unwrap();
-    question_old_mail(&conn, 10_000..10_003, EARLIER);
-    choose_many(&mut conn, split, 10_000..10_003);
-    assert!(!helps(&conn));
-    // Alert 20 is newer too.
-    question_old_mail(&conn, 10_003..10_199, "answered_at");
-    assert!(!helps(&conn));
-    question_old_mail(&conn, 10_199..10_200, "answered_at");
-    assert!(helps(&conn));
+    for (end, goes_on) in [(10_199, false), (10_200, true)] {
+        let (mut conn, _, split) = doubted();
+        let helps = |conn: &Connection| help(conn, 1, &split.to_string()).unwrap();
+        question_old_mail(&conn, 10_000..10_002, EARLIER);
+        choose_many(&mut conn, split, 10_000..10_002);
+        assert!(helps(&conn), "two answers");
+        // Alert 20 is one of the later doubts too.
+        question_old_mail(&conn, 10_002..end, "answered_at");
+        choose_many(&mut conn, split, 10_002..10_003);
+        assert_eq!(helps(&conn), goes_on, "{end}");
+    }
 }
 
 /// The person files a lot of other mail into the split, and Jev questions none of it.
