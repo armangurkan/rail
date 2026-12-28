@@ -277,11 +277,12 @@ impl Actor {
         (claim, result): AttemptResult,
     ) -> Result<(), OpError> {
         self.active.remove(&claim.lease.thread.thread_id);
-        // An answer can end inside a look, and then nothing else asks for the next one. Mail that
-        // waits wakes the worker by itself (`next_wake_at`), the next question of a test does not.
-        // After the gate closed nobody asks for a look here: whoever closed it relies on that.
+        // An answer can end inside a look, and then nothing else asks for the next one. A test that
+        // waited for this mail has no alarm of its own. A failed request about mail has one: its
+        // retry, or the look of each minute. Whoever closed the gate relies on no further look.
         let is_test = claim.lease.purpose == LeasePurpose::HintTest;
-        self.cycle_requested |= is_test && self.is_gate_open();
+        let is_answer = matches!(result, Some(Ok(_)));
+        self.cycle_requested |= (is_test || is_answer) && self.is_gate_open();
         let Some(result) = result else {
             return Ok(());
         };

@@ -22,6 +22,7 @@ use crate::store::splits::{self as repository, DirtyReason, SplitWrite};
 
 mod doubts;
 mod faults;
+mod goes_on;
 mod stop;
 mod taken_back;
 

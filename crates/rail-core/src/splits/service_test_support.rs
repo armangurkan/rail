@@ -99,6 +99,8 @@ pub(super) struct Evaluator {
     pub maximum: AtomicUsize,
     pub started: AtomicUsize,
     pub immediate: AtomicBool,
+    /// Each answer is ready before the look ends that asked for it, but not at once.
+    pub soon: AtomicBool,
     last_check: Mutex<Option<LastCheck>>,
 }
 
@@ -175,6 +177,10 @@ impl SplitEvaluator for Evaluator {
         if self.immediate.load(Ordering::SeqCst) {
             return Ok(answers(request));
         }
+        if self.soon.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+            return Ok(answers(request));
+        }
         let (reply, result) = oneshot::channel();
         self.calls
             .send(Call {
@@ -228,6 +234,7 @@ impl Fixture {
             maximum: AtomicUsize::new(0),
             started: AtomicUsize::new(0),
             immediate: AtomicBool::new(false),
+            soon: AtomicBool::new(false),
             last_check: Mutex::default(),
         });
         let clock = Clock::new();
