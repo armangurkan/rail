@@ -291,9 +291,11 @@ already in that account's Inbox in the background and checks new arrivals as the
 come in. A later alert with a changed incident number can match. A newsletter
 from the same address needs its own evidence. Your own filings and split rules
 come first. When matching examples agree, they decide, also against the opinion
-of the local model. When the match is weak or examples disagree, the local model
-can still file the conversation. Only your answers to its suggestions train this
-model. One answer can cover a whole kind of mail, also in other words:
+of the local model. With hints on, Jev can question them
+([Hints for Jev](#hints-for-jev)). When the match is weak or examples disagree,
+the local model can still file the conversation. Only your answers to its
+suggestions train this model. One answer can cover a whole kind of mail, also in
+other words:
 newsletters, promotions, drills, or notices about an outage or a recovery. Each
 mail must then contain the main words of the question. An address or a domain in
 the question must stand in **From**, **To** or **Cc** of each mail. With a
@@ -365,8 +367,10 @@ have hosted sorting active. Choose **Disable split inboxes** to stop sending
 mail to TypeSafe. In the cleanup dialog, press `Esc` to keep the key and data.
 To delete either item, press `k` to select the saved Jev key, `d` to select
 local split data for all accounts, or both. Press `y` to confirm. Local split
-data includes rules, predictions and learned examples. Deletion leaves your
-mail in place. TypeSafe handles any mail it already received.
+data includes rules, predictions, learned examples, the approvals for hints and
+the results of their tests. Deletion leaves your mail in place. TypeSafe handles
+any mail it already received. To stop only the hints, press `h` in
+**Learning**.
 
 You can reopen the dialog from **Delete saved split data or Jev key** while
 sorting is off. **Jev setup settings** lets you change the saved accounts
@@ -375,6 +379,94 @@ approval for the accounts you select. You can reuse a saved key. While Rail
 saves the setup, `Esc` returns to your mail. The save goes on, and the status
 line tells you the result.
 [Configuration](configuration.md#split-inboxes) and [data sent to Jev](security.md#jev-split-inboxes)
+
+### Hints for Jev
+
+Your own filings can also help Jev. A hint is one short sentence in your
+question. It says that you file mail from this sender into the split, or that
+you keep it out. Rail takes it from your choices about single conversations.
+
+Hints are off at first, and each account needs its own approval:
+
+1. Open **Learning** (`:learning`).
+2. Select a split of the account with `↑` or `↓`.
+3. Press `h`, and read what Jev then also receives. `↓` scrolls the text.
+4. At the end of the text, press `y`.
+
+[What Jev receives with hints](security.md#jev-split-inboxes)
+
+Rail tests a hint before it uses it. Jev answers up to 20 of your own choices in
+the split again, with the hint and without it. Rail uses the hint only when it
+made fewer errors than your plain question. A test needs answers for at least 5
+of your choices, from senders with a clear habit. So a split with few choices
+gets no hint.
+
+While a hint is in use, one new conversation in five still gets your plain
+question, so that Rail can compare. When you correct a larger part of the
+answers with the hint than of the plain ones, Rail takes the hint back. One or
+two corrections can be chance and are not enough. To start a new test, press `x`
+in **Learning**.
+
+A changed question starts a new test by itself, and so does another model behind
+Jev. Until the hint has passed that test, Jev's answers without it count. When a
+test found the hint no better, Rail tests again after 10 more choices. Rail
+starts a test of the same question by itself at most once a day.
+
+A hint for a sender needs two of your choices in one direction, and none in the
+other. When you file one mail of this sender the other way, Rail gives no hint
+for the sender any more. Mail that Jev filed with the hint then goes where Jev's
+answer without the hint puts it. The hint comes back when you undo that choice.
+Two kinds of choices do not count here: one or two choices against a habit of
+four (see [Split inboxes](#split-inboxes)), and a choice that you told Rail to
+forget.
+
+While a hint is in use, Jev can also find a wrong lesson. When your lessons or
+the local model decide about new mail from a sender with a clear habit, Rail
+asks Jev about it too. When Jev clearly says the opposite, the mail stays in
+your Inbox and waits for your answer. It can stand in the split for some seconds
+first, until Jev has answered. The palette then says **Learning: mail waits for
+your answer**. Open **Learning** and press `t`, or open **Teach me** on the
+conversation. The split in question stands first, with what your choices say and
+what Jev says. Press `i` or `e`. Your answer files the mail and teaches, like
+every other choice. `n` opens the next conversation that waits.
+
+After three answers against Jev in one split, when they are more than your
+answers for Jev, Rail asks Jev no more about your lessons in this split until
+the next test. The preview for a group of conversations does not show where Jev
+disagrees.
+
+To stop the hints of an account, press `h` in **Learning**, then `y`. Your
+choices still teach. While `:teach-similar` is off, Rail gives no hint and keeps
+the results of the tests.
+
+### The window Learning
+
+**Learning** (`:learning`) shows what your choices teach in each account with
+hosted sorting. It lists each enabled split that has a question: the number of
+your choices, the state of its hint, and the errors of the last test with the
+hint and without it. The lines under the selected split say more about the hint.
+They also say how many choices compare new mail, and when the local model
+trained last, on which device, with how many examples and for how long.
+
+| Hint | What it means |
+|---|---|
+| **off** | You have not allowed hints for this account. |
+| **paused** | `:teach-similar` is off. Rail keeps the results of the tests. |
+| **planned** | Rail plans the test of the hint. |
+| **too few** | Jev has answered fewer than 5 of your choices from senders with a clear habit. Rail looks again after your next choice. |
+| **testing** | Jev answers your own choices again, with the hint and without it. |
+| **in use** | The hint made fewer errors in its test. Jev gets it with new mail from senders with a clear habit. |
+| **not better** | The hint did not make fewer errors in its test. Rail tests again after 10 more choices. |
+| **taken back** | You corrected a larger part of the answers with the hint than of the plain ones. `x` starts a new test. |
+| **new model** | Another model of Jev answers now. The hint must pass a new test first. |
+
+The line **New mail** counts what came after the test: how many of Jev's answers
+you corrected, with the hint and without it.
+
+Select a split with `↑` or `↓`. `h` allows or stops the hints of its account,
+and `x` starts a new test when the last one has a result. `t` opens **Teach me**
+on mail that waits for your answer. When Rail could not read the numbers, `r`
+tries again. `Esc` closes the window.
 
 ### Opening and folding
 

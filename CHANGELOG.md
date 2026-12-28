@@ -100,6 +100,13 @@ All notable changes to Rail are recorded here. The format follows
   does, and the status line says it after a move. One choice against what you usually do moves
   only its own conversation. `:teach-similar` (`teach_similar = false` under `[general]`) turns
   this off. [Using split inboxes](docs/reading.md#split-inboxes)
+- **Hints for Jev.** With a separate approval for each account, Rail adds one short sentence to a
+  split's question that says how you filed earlier mail from the same sender. Rail tests a hint on
+  your own choices before it uses it, and takes it back when you correct its answers more often
+  than the plain ones. When Jev disagrees with what your choices teach, the mail waits for your
+  answer in **Teach me**. The new window **Learning** (`:learning`) shows what your choices teach
+  and how the tests ended, and there you allow or stop hints. [Hints for
+  Jev](docs/reading.md#hints-for-jev)
 
 ### Changed
 

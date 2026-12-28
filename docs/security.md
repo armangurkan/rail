@@ -146,12 +146,41 @@ retry can send the same mail again. Exact sender and domain rules, manual
 filing, learning from your choices, Teach me examples and CPU training run on
 your computer. Saving or undoing a lesson does not itself send the lesson or
 its training examples; hosted sorting can still evaluate eligible mail while it
-is enabled. A conversation that was filed on your computer can go to Jev once
-nothing local files it any more. This can happen when you undo or reset a
-filing or a rule, forget an example, file or teach similar mail the opposite
-way, or turn `teach_similar` off. It can also happen when an example leaves with
-its deleted conversation or makes room for a newer one, or when a newly trained
-model stops filing the conversation.
+is enabled. Without hints for Jev (see below), a conversation that was filed on
+your computer can go to Jev once nothing local files it any more. This can
+happen when you undo or reset a filing or a rule, forget an example, file or
+teach similar mail the opposite way, or turn `teach_similar` off. It can also
+happen when an example leaves with its deleted conversation or makes room for a
+newer one, or when a newly trained model stops filing the conversation.
+
+**Hints for Jev.** Hints are off until you approve them for an account in
+**Learning** (`:learning`). An approval covers one account, with each split that
+it has now or gets later. With hints on, Jev also receives:
+
+- in a question, one of four fixed texts. It says that conversations from the
+  sender of this mail belong to the split, or do not belong to it, by your
+  earlier choices. It holds no address, no name and no text of other mail.
+- new mail that your lessons or the local model already filed. Without hints,
+  Jev gets this mail only when it must answer for another split, or when nothing
+  on your computer files it any more. Rail sends it to find lessons that are
+  wrong.
+- for a test before use, up to 20 conversations for each split that you filed
+  yourself and that Jev received before. They can be outside your Inbox now. A
+  new test sends them again: after a change of your question, after more
+  choices, after a change of Jev, when you allow hints again, or when you press
+  `x`. In one test a conversation goes to Jev up to three times, when Jev gives
+  no answer or changes its model.
+
+Rail sends a test, or asks about a lesson, only while at least half of your
+daily limit is left for new mail. To turn hints off, press `h` in **Learning**,
+then `y`. Rail then sends no hint and none of this extra mail, and Jev's answers
+without the hint count again. Rail deletes the approval, the results of the
+tests and each test that still runs. What Jev said about single conversations
+stays in the database without an effect, until Jev answers about them again.
+Rail cannot call back what it sent. An approval for hints ends with the approval
+of the account for hosted sorting. It stands in Rail's database, so an older
+copy of the database brings back the approval of that time. [Using
+hints](reading.md#hints-for-jev)
 
 TypeSafe says it does not train Jev on customer inputs or outputs. Its standard
 service has no published fixed retention period. Rail cannot see or enforce
@@ -168,6 +197,12 @@ word features of conversations that you filed yourself, and which names from the
 split's question their mail contains. After you turn `teach_similar` off, Rail
 deletes them. It does so only while split inboxes are on. With split inboxes
 off, they stay until you turn split inboxes on again or delete the split data.
+With hints approved, Rail also keeps for each conversation that Jev got with a
+hint, or to check a lesson, the address of the sender, whether your choices say
+that the mail belongs to the split, and Jev's answers with the hint and without
+it. For each split it keeps the numbers of the last test. Also without hints,
+Rail keeps for each split when the local model trained last, on which device,
+with how many examples and how long it took.
 Treat these records as mail-derived data.
 When you approve hosted sorting again without an account that you had approved,
 Rail deletes that account's examples and word features. Your own filings stay,
@@ -179,9 +214,11 @@ database. A private
 file, `split-hosted-consent.json` in Rail's data directory, ties that approval
 to the selected credential. The daemon checks both records before sending mail.
 Changing the selected accounts in `config.toml` cannot grant consent. If the disclosure
-or the data Rail sends changes version, you must approve the account again.
-Rail exposes no MCP tool to grant hosted-sorting consent. A program with your
-full shell and filesystem access can act with your OS permissions.
+or the data Rail sends changes version, you must approve the account again. The
+same holds for hints when the meaning of their approval text changes.
+Rail exposes no MCP tool to grant hosted-sorting consent or to allow hints. A
+program with your full shell and filesystem access can act with your OS
+permissions.
 [The limit of agent permissions](mcp.md#the-honest-limit)
 
 The TypeSafe API key is separate from mail-provider tokens. Setup can store it

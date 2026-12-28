@@ -77,7 +77,10 @@ so an AI coding agent can help you set it up without ever seeing your secrets.
   subjects, snippets, up to 2,048 bytes of plain text per message, and From, To and Cc
   addresses, including other people's. It also includes your split questions and may
   include an extra question about the mail. Rail excludes attachments, HTML, raw headers
-  and the Bcc field. Sender rules and **Teach me** training run on your computer.
+  and the Bcc field. With a separate approval for each account, Jev also receives how you
+  filed earlier mail from the same sender, new mail that your lessons already filed, and,
+  for a test, up to 20 conversations for each split again.
+  Sender rules and **Teach me** training run on your computer.
   Before you apply a sender or domain rule, Rail previews how many conversations
   it affects, and renews that count by itself when new mail arrives.
   [What leaves your device](docs/security.md#jev-split-inboxes) ·

@@ -339,7 +339,7 @@ action's own description.
 | `split_toggle` | global | (none) | Enable split inboxes (off by default, email content to TypeSafe). | The palette offers Disable while enabled. |
 | `split_setup` | global | (none) | Jev setup settings. | Available after setup; repair when paused. |
 | `split_manage` | global | (none) | Manage split inboxes. | Available after setup. |
-| `split_learning` | global | (none) | Learning: what your choices teach. | Available while split inboxes are enabled, but not while you write a message. The palette says when mail waits for your answer. |
+| `split_learning` | global | (none) | Learning: what your choices teach. | Available while split inboxes are enabled, but not while you write a message. The palette says when mail waits for your answer. Press `h` to allow or stop hints for Jev, `x` for a new test, or `t` for **Teach me** when mail waits. |
 | `split_cleanup` | global | (none) | Delete saved split data or Jev key. | With hosted sorting off, press `k` to select the key or `d` to select all accounts’ split data. Press `y` to delete the selected items or `Esc` to keep everything. |
 | `split_create` | global | (none) | New split inbox. | With split inboxes enabled, use details from one selected message or start from scratch. |
 | `split_edit` | global | (none) | Edit this split inbox. | Available in an enabled custom split. |
@@ -347,7 +347,7 @@ action's own description.
 | `split_previous` | global | (none) | Previous split inbox. | Cycles through visible split rows. |
 | `split_move` | global | (none) | Move to split. | List or reader; at most 100 eligible conversations. |
 | `split_remove` | global | (none) | Remove from this split. | List or reader in a custom split. |
-| `split_explain` | global | (none) | Teach me. | Also searchable as **Why is this here?**. Select a split with Up/Down. Press `i` or `e` to file this conversation; similar mail follows. Press `t` then `i` or `e` to save an example that counts more than a choice, or `t` then `f` to forget what this conversation taught. Press `u` for Undo, `r` for routing rules or Esc to return. |
+| `split_explain` | global | (none) | Teach me. | Also searchable as **Why is this here?**. Select a split with Up/Down. Press `i` or `e` to file this conversation; similar mail follows. Press `t` then `i` or `e` to save an example that counts more than a choice, or `t` then `f` to forget what this conversation taught. Press `n` for the next conversation that waits for your answer, `u` for Undo, `r` for routing rules or Esc to return. |
 | `split_reset` | global | (none) | Reset conversation split choices. | Review one conversation's rules before resetting. |
 | `split_retry` | global | (none) | Retry split evaluation. | Queues one conversation when the service permits it. |
 | `list.open` | list | `enter` | Open the thread. |  |
